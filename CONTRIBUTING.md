@@ -137,3 +137,8 @@ The Linux GitHub Actions workflow runs these checks and uploads the CLI and
 its checksum. Its Telnet fixture uses the pinned `libscrapli` release asset;
 on a machine without network access, see the
 [native CLI dependency instructions](README.md#netgear-gs308t).
+
+For a public binary release, provide the corresponding source and build
+instructions for the exact revision, along with the project license and
+applicable third-party license and notice files. The separately downloaded
+`libscrapli` asset is not part of the CLI archive.

@@ -2,6 +2,8 @@
 
 Planned repository: https://github.com/cavanaug/switchctl
 
+The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
+
 `switchctl` manages supported Ethernet switches through a vendor-neutral
 interactive console and a versioned JSON API. Support is specific to the
 authenticated hardware and firmware profile. See the

@@ -50,7 +50,8 @@ jobs:
           jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
             "$RUNNER_TEMP/switchctl-response.json"
           (cd dist && sha256sum switchctl > SHA256SUMS)
-          tar -C dist -czf "$RUNNER_TEMP/switchctl-linux-amd64.tar.gz" switchctl SHA256SUMS
+          cp LICENSE dist/
+          tar -C dist -czf "$RUNNER_TEMP/switchctl-linux-amd64.tar.gz" switchctl SHA256SUMS LICENSE
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: switchctl-linux-amd64
