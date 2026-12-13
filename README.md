@@ -1,13 +1,23 @@
 # switchctl
 
-Planned repository: https://github.com/cavanaug/switchctl
+**Automate the managed switches you already own.**
 
+Affordable switches are a good fit for homelabs, small businesses, and
+schools. Automating them is harder: each model may have a different web
+interface or command syntax, and routine work often ends up as a checklist
+of clicks. **switchctl** — https://github.com/cavanaug/switchctl — was
+created to make those switches easier to manage from a terminal or a script.
+
+Use the interactive console to inspect a switch and troubleshoot ports or
+VLANs. Use the versioned JSON API to collect inventory and, on qualified
+profiles, plan configuration changes before applying them with verified
+readback. The same commands work across supported brands, and the
+[support matrix](docs/automation.md#supported-profiles) shows what each
+model, firmware revision, and transport can actually do.
+
+Start with an inventory read on one switch. When you're ready to automate,
+the JSON API gives your scripts and integrations the same interface.
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-`switchctl` manages supported Ethernet switches through a vendor-neutral
-interactive console and a versioned JSON API. Support is specific to the
-authenticated hardware and firmware profile. See the
-[support matrix](docs/automation.md#supported-profiles) before connecting.
 
 - **Operators:** [Connect and inspect](#quick-start), [stage and commit SODOLA changes](#stage-and-commit-sodola-changes), or [inspect a saved backup](#inspect-a-saved-backup).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and the read → plan → apply workflow.
@@ -15,13 +25,21 @@ authenticated hardware and firmware profile. See the
 
 ## Quick start
 
-If using a Linux x86-64 build from CI, extract `switchctl-linux-amd64.tar.gz`
-and run `sha256sum -c SHA256SUMS` in the extracted directory before running
-or installing the binary.
+Choose the archive for your platform:
 
-To build from source, use Go 1.26 or later on Linux. Run these commands
-from the directory containing `go.mod` (the `switchctl` directory in the
-combined checkout):
+| Platform | Archive |
+| --- | --- |
+| Linux x86-64 (amd64, glibc) | `switchctl-linux-amd64.tar.gz` |
+| Linux ARM64 (aarch64, glibc) | `switchctl-linux-arm64.tar.gz` |
+| macOS on Apple Silicon | `switchctl-darwin-arm64.tar.gz` |
+
+Extract the archive and verify it from the extracted directory with
+`sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
+The macOS build is not Developer ID signed or notarized; if your
+environment requires a notarized download, build from source locally instead.
+
+To build from source, use Go 1.26 or later on one of the platforms listed
+above. Run these commands from the directory containing `go.mod`:
 
 ```sh
 go test ./...
@@ -81,7 +99,7 @@ Telnet sends credentials in plaintext. Its typed commands include
 `show mac address-table` along with the identity, VLAN and switchport reads.
 
 **Scrapligo** — https://github.com/scrapli/scrapligo — handles Telnet sessions,
-prompts, and mode transitions. On Linux, the pinned version loads
+prompts, and mode transitions. The pinned version loads
 **libscrapli 0.0.8** — https://github.com/scrapli/libscrapli — and normally
 downloads the host's shared library to the user cache on first use.
 For an offline host, provision the matching release asset and set

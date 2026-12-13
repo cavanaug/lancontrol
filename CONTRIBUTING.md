@@ -1,6 +1,6 @@
 # Contributing a driver or profile
 
-Work on Linux with Go 1.26 or later from the directory containing `go.mod`.
+Use Go 1.26 or later from the directory containing `go.mod`.
 The suite uses local fixtures and does not require a physical switch or
 live credentials.
 Use [AGENTS.md](AGENTS.md) for repository guidance and the
@@ -133,12 +133,24 @@ go build -mod=readonly -o switchctl .
 ./switchctl --help
 ```
 
-The Linux GitHub Actions workflow runs these checks and uploads the CLI and
-its checksum. Its Telnet fixture uses the pinned `libscrapli` release asset;
-on a machine without network access, see the
+GitHub Actions runs these checks natively on Linux amd64, Linux arm64, and
+macOS arm64 and uploads a platform archive for each. Each job verifies the
+SHA-256 of the matching pinned `libscrapli` asset for the loopback Telnet
+fixture. For offline testing, see the
 [native CLI dependency instructions](README.md#netgear-gs308t).
 
-For a public binary release, provide the corresponding source and build
-instructions for the exact revision, along with the project license and
-applicable third-party license and notice files. The separately downloaded
-`libscrapli` asset is not part of the CLI archive.
+## Releases
+
+The first release tag is `v0.2.0`. Use `vMAJOR.MINOR.PATCH` for later
+releases. A pushed version tag runs the same native test matrix and
+creates a draft GitHub release only if all three jobs pass. Review the
+draft and publish it manually. Review the release notes before publishing,
+including any changes to the supported firmware or JSON API.
+
+The draft includes all three platform archives, a release `SHA256SUMS`
+file, and `switchctl-source.tar.gz` with the corresponding source and
+vendored Go dependencies from that revision. Each platform archive contains
+the binary, project license, and third-party notices. The separately
+downloaded `libscrapli` asset is not included. To build from the source
+archive without fetching Go dependencies, run `go build -mod=vendor .`
+from the extracted source directory.
