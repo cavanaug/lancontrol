@@ -1,0 +1,58 @@
+name: Build and test
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install the pinned native CLI test dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=libscrapli-x86_64-linux-gnu.so.0.0.8
+          gh release download v0.0.8 --repo scrapli/libscrapli \
+            --pattern "$asset" --dir "$RUNNER_TEMP"
+          echo "5be1fe16ddfc638d20c20a3932f9b09dee3dfa15912dfe03daf219f366042b8e  $RUNNER_TEMP/$asset" | sha256sum -c -
+          echo "LIBSCRAPLI_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+      - name: Check formatting and vet
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet -mod=readonly ./...
+      - name: Run offline device and API tests
+        run: go test -race -mod=readonly -count=1 ./...
+      - name: Build and smoke test the CLI
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o dist/switchctl .
+          dist/switchctl --help
+          status=0
+          env -u SWITCHCTL_PASSWORD dist/switchctl api device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
+          test "$status" = 1
+          jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
+            "$RUNNER_TEMP/switchctl-response.json"
+          (cd dist && sha256sum switchctl > SHA256SUMS)
+          tar -C dist -czf "$RUNNER_TEMP/switchctl-linux-amd64.tar.gz" switchctl SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: switchctl-linux-amd64
+          path: ${{ runner.temp }}/switchctl-linux-amd64.tar.gz
+          if-no-files-found: error

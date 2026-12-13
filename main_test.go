@@ -1,0 +1,154 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+)
+
+type testReadOnlySwitch struct{}
+
+func (testReadOnlySwitch) Identity() switches.Identity {
+	return switches.Identity{Brand: "Test", Model: "READ-ONLY", Hardware: "1", Firmware: "2"}
+}
+
+func (testReadOnlySwitch) Close() {}
+
+func (testReadOnlySwitch) VLANs(context.Context) ([]switches.VLAN, error) {
+	return []switches.VLAN{{ID: 42, Name: "Fixture"}}, nil
+}
+
+func TestConsoleUsesOnlyDriverCapabilities(t *testing.T) {
+	ctx := context.Background()
+	var out bytes.Buffer
+	driver := testReadOnlySwitch{}
+	c := console{
+		out:        &out,
+		allowApply: true,
+		device: &switches.Connection{
+			Session:  driver,
+			Family:   "test",
+			Services: switches.Services{VLAN: driver},
+		},
+	}
+	for _, command := range []string{"?", "show capabilities", "show vlan brief"} {
+		if err := c.execute(ctx, strings.Fields(command)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"show vlan", "Fixture", "show interfaces counters", "not implemented"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("console output did not include %q", want)
+		}
+	}
+	for _, command := range []string{"show interfaces counters", "configure terminal", "export config", "write memory"} {
+		err := c.execute(ctx, strings.Fields(command))
+		if err == nil || !strings.Contains(err.Error(), "not implemented") || !strings.Contains(err.Error(), "READ-ONLY") {
+			t.Fatalf("%q: expected profile-aware unsupported error, got %v", command, err)
+		}
+	}
+}
+
+type testNativeBackup []byte
+
+func (b testNativeBackup) NativeBackup(context.Context) ([]byte, error) {
+	return b, nil
+}
+
+func TestNativeExportPreservesBytesAndRefusesToOverwrite(t *testing.T) {
+	ctx := context.Background()
+	data := testNativeBackup{0, 1, 255, 10}
+	var out bytes.Buffer
+	c := console{
+		out: &out,
+		device: &switches.Connection{
+			Session:  testReadOnlySwitch{},
+			Services: switches.Services{Backup: data},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "export.bin")
+	args := []string{"export", "config", path}
+	if err := c.execute(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(saved, data) {
+		t.Fatalf("backup content was not preserved: %v", err)
+	}
+	if !strings.Contains(out.String(), "Exported 4 bytes") {
+		t.Fatal("missing export confirmation")
+	}
+	if err := c.execute(ctx, args); err == nil {
+		t.Fatal("export overwrote an existing file")
+	}
+	if err := os.Chmod(filepath.Dir(path), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.execute(ctx, []string{"export", "config", filepath.Join(filepath.Dir(path), "shared.bin")}); err == nil {
+		t.Fatal("export into a shared writable directory succeeded")
+	}
+}
+
+func TestShowConfigFromFile(t *testing.T) {
+	image := make([]byte, 2626)
+	for i := range 9 {
+		image[1229+i*2] = 32
+	}
+	for i := 1330; i < 1394; i++ {
+		image[i] = 0xff
+	}
+	copy(image[1330:], "\x00\x20")
+	copy(image[1396:], "\x00\x20Lab")
+	copy(image[1415:], "\x01\x01")
+	copy(image[1419:], "\x01\x00")
+	copy(image[30:], "unrelated-private-setting")
+	path := filepath.Join(t.TempDir(), "config.bin")
+	if err := os.WriteFile(path, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	args := []string{"show", "config", "--model", "SL-SWTGW218AS", "--file", path}
+	if err := run(context.Background(), args, os.Stdin, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	display := out.String()
+	if !strings.Contains(display, "vlan 32\n name \"Lab\"\n tagged ports 9\n untagged ports 1\n") ||
+		!strings.Contains(display, "interface port 9\n switchport pvid 32") ||
+		strings.Contains(display, "unrelated-private-setting") {
+		t.Fatalf("unexpected backup display:\n%s", display)
+	}
+}
+
+func TestConnectRejectsPasswordArgument(t *testing.T) {
+	var out bytes.Buffer
+	args := []string{"connect", "192.0.2.1", "admin", "not-a-cli-argument"}
+	err := run(context.Background(), args, os.Stdin, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "usage:") ||
+		strings.Contains(err.Error()+out.String(), "not-a-cli-argument") {
+		t.Fatalf("expected sanitized connect usage error, got %v and %q", err, out.String())
+	}
+}
+
+func TestBatchCommandFailureDoesNotSucceedOrPrintToStdout(t *testing.T) {
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer writer.Close()
+	if _, err := writer.WriteString("show version\n"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	var out, errOut bytes.Buffer
+	err = run(context.Background(), nil, input, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "no switch connected") || out.Len() != 0 {
+		t.Fatalf("expected batch failure with no stdout, got %v and %q", err, out.String())
+	}
+}

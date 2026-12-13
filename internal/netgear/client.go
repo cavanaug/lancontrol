@@ -1,0 +1,325 @@
+// Package netgear implements the Smart Managed Pro JSON web interface.
+package netgear
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/webmgmt"
+)
+
+const (
+	family  = "NETGEAR Smart Managed Pro JSON"
+	maxBody = 2 << 20
+)
+
+type profile struct {
+	identity    switches.Identity
+	ports, lags int
+	services    func(*device) switches.Services
+}
+
+var profiles = []profile{{
+	identity: switches.Identity{
+		Brand: "NETGEAR", Model: "GS308T", Hardware: "not reported", Firmware: "1.0.5.12", Boot: "1.0.0.1",
+	},
+	ports: 8, lags: 8,
+	services: func(d *device) switches.Services {
+		return switches.Services{Status: d, LLDP: d, VLAN: d, PortVLAN: d}
+	},
+}}
+
+type device struct {
+	origin     *url.URL
+	client     *http.Client
+	profile    profile
+	session    []byte
+	key        *rsa.PublicKey
+	portLabels []string
+}
+
+func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
+	origin, err := webmgmt.Origin(target, allowHTTP)
+	if err != nil {
+		return nil, err
+	}
+	client, err := webmgmt.Client(false)
+	if err != nil {
+		return nil, err
+	}
+	d := &device{origin: origin, client: client}
+	connected := false
+	defer func() {
+		if !connected {
+			d.Close()
+		}
+	}()
+
+	var login struct{ Model, Title string }
+	if err := d.get(ctx, "home_login", &login); err != nil {
+		var status httpStatus
+		if errors.Is(err, errBadJSON) || (errors.As(err, &status) && status.code < 500) {
+			return nil, switches.ErrNoMatch
+		}
+		return nil, err
+	}
+	recognized := false
+	for _, candidate := range profiles {
+		if login.Model == candidate.identity.Model && login.Title == "NETGEAR "+candidate.identity.Model {
+			recognized = true
+			break
+		}
+	}
+	if !recognized {
+		return nil, switches.ErrNoMatch
+	}
+	_, password, err := credentials(false)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.login(ctx, password); err != nil {
+		return nil, err
+	}
+
+	var info struct {
+		Model    string `json:"txtVerModelName"`
+		Firmware string `json:"txtSwVer"`
+		Boot     string `json:"txtBootVer"`
+	}
+	if err := d.get(ctx, "sys_info", &info); err != nil {
+		return nil, fmt.Errorf("read authenticated NETGEAR identity: %w", err)
+	}
+	for _, candidate := range profiles {
+		id := candidate.identity
+		if info.Model == login.Model && info.Model == id.Model && info.Firmware == id.Firmware && info.Boot == id.Boot {
+			if d.profile.ports != 0 {
+				return nil, errors.New("ambiguous NETGEAR device profile")
+			}
+			d.profile = candidate
+		}
+	}
+	if d.profile.ports == 0 {
+		return nil, fmt.Errorf("%w: NETGEAR %s authenticated model, firmware, or bootloader", switches.ErrUnsupported, login.Model)
+	}
+	if err := d.loadPortLabels(ctx); err != nil {
+		return nil, err
+	}
+	connected = true
+	return &switches.Connection{
+		Session: d, Family: family, Services: d.profile.services(d),
+	}, nil
+}
+
+func (d *device) Identity() switches.Identity { return d.profile.identity }
+
+func (d *device) Close() {
+	clear(d.session)
+	d.session, d.key = nil, nil
+	d.client.CloseIdleConnections()
+	d.client.Jar = nil
+}
+
+func (d *device) login(ctx context.Context, password string) error {
+	encoded, err := nativePassword(password)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var start struct {
+		AuthID json.RawMessage `json:"authId"`
+	}
+	form := "pwd=" + url.QueryEscape(encoded) + "&password=" + url.QueryEscape(password) +
+		"&err_flag=0&err_msg=&submt="
+	if err := d.postLogin(ctx, "home_loginAuth", form, &start); err != nil {
+		return err
+	}
+	var authID string
+	if err := json.Unmarshal(start.AuthID, &authID); err != nil {
+		var number json.Number
+		if err := json.Unmarshal(start.AuthID, &number); err == nil {
+			authID = string(number)
+		}
+	}
+	if authID == "" || len(authID) > 128 {
+		return errors.New("NETGEAR login did not issue an authentication ID")
+	}
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt != 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		var reply struct {
+			Data struct {
+				Status     string `json:"status"`
+				Session    string `json:"sess"`
+				FirstLogin *bool  `json:"firstLogin"`
+			} `json:"data"`
+		}
+		if err := d.postLogin(ctx, "home_loginStatus", "authId="+url.QueryEscape(authID), &reply); err != nil {
+			return err
+		}
+		switch reply.Data.Status {
+		case "fail":
+			return errors.New("NETGEAR rejected the login")
+		case "ok":
+			if reply.Data.FirstLogin == nil {
+				return errors.New("NETGEAR login did not report first-login status")
+			}
+			if *reply.Data.FirstLogin {
+				return errors.New("NETGEAR requires first-login setup in the web UI")
+			}
+			return d.setSession(reply.Data.Session)
+		}
+	}
+	return errors.New("NETGEAR login did not finish")
+}
+
+func nativePassword(password string) (string, error) {
+	chars := []rune(password)
+	if len(chars) == 0 || len(chars) > 20 ||
+		strings.ContainsFunc(password, func(r rune) bool { return r > 0xffff }) {
+		return "", errors.New("NETGEAR web login requires a password of 1–20 BMP characters")
+	}
+	// This profile's stock web login puts the reversed password at fixed
+	// positions and fills the remaining slots with alphanumeric characters.
+	random := make([]byte, 320)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	encoded := make([]rune, len(random))
+	for i, value := range random {
+		encoded[i] = rune(alphabet[int(value)%len(alphabet)])
+	}
+	for i, char := range chars {
+		encoded[7*(len(chars)-i)-1] = char
+	}
+	encoded[122] = rune('0' + len(chars)/10)
+	encoded[288] = rune('0' + len(chars)%10)
+	return string(encoded), nil
+}
+
+func (d *device) setSession(encoded string) error {
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(data) < 37 || string(data[32:37]) != "10001" {
+		return errors.New("unrecognized NETGEAR session envelope")
+	}
+	publicModulus := bytes.TrimRight(data[37:], "\x00")
+	if len(publicModulus) != 256 {
+		return errors.New("unrecognized NETGEAR session public key")
+	}
+	modulus, ok := new(big.Int).SetString(string(publicModulus), 16)
+	if !ok || modulus.BitLen() != 1024 || modulus.Bit(0) == 0 {
+		return errors.New("invalid NETGEAR session public key")
+	}
+	d.session = data[:32]
+	d.key = &rsa.PublicKey{N: modulus, E: 65537}
+	return nil
+}
+
+func (d *device) postLogin(ctx context.Context, command, form string, result any) error {
+	// The stock UI serializes this form as the key of a JSON object. The
+	// firmware expects literal form separators, not HTML-escaped ampersands.
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]struct{}{"_ds=1&" + form + "&xsrf=undefined&_de=1": {}}); err != nil {
+		return err
+	}
+	return d.request(ctx, command, bytes.TrimSuffix(data.Bytes(), []byte("\n")), result)
+}
+
+func (d *device) get(ctx context.Context, command string, result any) error {
+	var envelope struct {
+		Data   json.RawMessage `json:"data"`
+		Logout json.RawMessage `json:"logout"`
+	}
+	if err := d.request(ctx, command, nil, &envelope); err != nil {
+		return err
+	}
+	if len(envelope.Logout) != 0 {
+		return errors.New("NETGEAR session expired")
+	}
+	if len(envelope.Data) == 0 || bytes.Equal(envelope.Data, []byte("null")) ||
+		json.Unmarshal(envelope.Data, result) != nil {
+		return fmt.Errorf("invalid NETGEAR data for %s: %w", command, errBadJSON)
+	}
+	return nil
+}
+
+var errBadJSON = errors.New("unexpected JSON response")
+
+type httpStatus struct {
+	command string
+	code    int
+}
+
+func (s httpStatus) Error() string {
+	return fmt.Sprintf("NETGEAR %s returned HTTP %d", s.command, s.code)
+}
+
+func (d *device) request(ctx context.Context, command string, body []byte, result any) error {
+	method, path := http.MethodGet, "/cgi/get.cgi"
+	if body != nil {
+		method, path = http.MethodPost, "/cgi/set.cgi"
+	}
+	query := "cmd=" + command + "&dummy=" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	hash := md5.Sum([]byte(query))
+	target := d.origin.String() + path + "?" + query + "&bj4=" + hex.EncodeToString(hash[:])
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("could not create NETGEAR request")
+	}
+	req.Header.Set("Referer", d.origin.String()+"/")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if d.key != nil {
+		ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, d.key, d.session)
+		if err != nil {
+			return errors.New("could not encode NETGEAR session header")
+		}
+		req.Header.Set("X-CSRF-XSID", base64.StdEncoding.EncodeToString(ciphertext))
+	}
+	response, err := d.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("NETGEAR %s request failed", command)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return httpStatus{command, response.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxBody+1))
+	if err != nil || len(data) > maxBody {
+		return fmt.Errorf("could not read complete NETGEAR %s response", command)
+	}
+	if err := json.Unmarshal(data, result); err != nil {
+		return fmt.Errorf("NETGEAR %s: %w", command, errBadJSON)
+	}
+	return nil
+}

@@ -1,0 +1,220 @@
+package drivers
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strconv"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/trendnet"
+)
+
+type trendnetDevice struct {
+	client   *trendnet.Client
+	identity switches.Identity
+}
+
+func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
+	client, info, err := trendnet.Discover(ctx, target, allowHTTP, func() (string, string, error) {
+		return credentials(true)
+	})
+	if err != nil {
+		if errors.Is(err, trendnet.ErrNoLoginSurface) {
+			return nil, switches.ErrNoMatch
+		}
+		return nil, trendnetError(err)
+	}
+	device := &trendnetDevice{
+		client:   client,
+		identity: switches.Identity{Brand: "TRENDnet", Model: trendnet.Model, Firmware: trendnet.Firmware, Boot: info.Boot},
+	}
+	services := switches.Services{VLAN: device, PortVLAN: device, LAG: device, Inventory: device}
+	var capabilityErr error
+	switch {
+	case info.WriteUIError == nil:
+		services.VLANWrite = device
+		services.InterfaceWrite = device
+	case !errors.Is(info.WriteUIError, trendnet.ErrUnsupportedProfile):
+		capabilityErr = info.WriteUIError
+	}
+	return &switches.Connection{
+		Session: device, Family: "TRENDnet web RPC", Services: services,
+		WriteCapabilityError: capabilityErr,
+	}, nil
+}
+
+func (d *trendnetDevice) Identity() switches.Identity { return d.identity }
+
+// The native client logs out before returning from each operation.
+func (d *trendnetDevice) Close() {}
+
+func (d *trendnetDevice) VLANs(ctx context.Context) ([]switches.VLAN, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	return trendnetVLANs(state), nil
+}
+
+func (d *trendnetDevice) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	ports := make([]switches.PortVLAN, 0, len(state.Interfaces))
+	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
+		port := state.Interfaces[id]
+		ports = append(ports, switches.PortVLAN{Port: strconv.Itoa(port.Port), PVID: port.PVID})
+	}
+	return ports, nil
+}
+
+func (d *trendnetDevice) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	lags := make([]switches.LAG, 0, len(state.LAGs))
+	for _, lag := range state.LAGs {
+		lags = append(lags, switches.LAG{ID: strconv.Itoa(lag.ID), Members: portIDs(lag.Members)})
+	}
+	return lags, nil
+}
+
+func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return switches.Inventory{}, trendnetError(err)
+	}
+	ports := make([]switches.Interface, 0, len(state.Interfaces))
+	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
+		ports = append(ports, trendnetInterface(state.Interfaces[id]))
+	}
+	lags := make([]switches.Aggregate, 0, len(state.LAGs))
+	for _, lag := range state.LAGs {
+		lags = append(lags, switches.Aggregate{ID: strconv.Itoa(lag.ID), Members: portIDs(lag.Members)})
+	}
+	return switches.Inventory{VLANs: trendnetVLANs(state), Interfaces: ports, LAGs: lags}, nil
+}
+
+func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
+	if v := request.VLAN; v != nil {
+		intent := trendnet.VLANIntent{ID: v.ID}
+		if request.Action != "delete" {
+			if v.Name != nil {
+				intent.Name = *v.Name
+			}
+			var err error
+			intent.Tagged, err = physicalPorts(v.Tagged)
+			if err != nil {
+				return switches.Result{}, err
+			}
+			intent.Untagged, err = physicalPorts(v.Untagged)
+			if err != nil {
+				return switches.Result{}, err
+			}
+		}
+		change, err := d.client.ChangeVLAN(ctx, intent, request.Action, apply)
+		if err != nil {
+			return switches.Result{}, trendnetError(err)
+		}
+		return normalizeChange(change, trendnetVLAN), nil
+	}
+	in := request.Interface
+	if in.Admission != nil {
+		return switches.Result{}, switches.ErrUnsupported
+	}
+	port, err := physicalPort(in.Port)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	change, err := d.client.ChangeInterface(ctx, trendnet.InterfaceIntent{
+		Port: port, PVID: in.PVID, Description: in.Description, Enabled: in.Enabled,
+	}, apply)
+	if err != nil {
+		return switches.Result{}, trendnetError(err)
+	}
+	return normalizeChange(change, trendnetInterface), nil
+}
+
+func normalizeChange[T, U any](change trendnet.Transition[T], normalize func(T) U) switches.Result {
+	result := switches.Result{Changed: change.Changed}
+	if change.Before != nil {
+		result.Before = normalize(*change.Before)
+	}
+	if change.After != nil {
+		result.After = normalize(*change.After)
+	}
+	return result
+}
+
+func trendnetVLANs(state trendnet.State) []switches.VLAN {
+	vlans := make([]switches.VLAN, 0, len(state.VLANs))
+	for _, id := range slices.Sorted(maps.Keys(state.VLANs)) {
+		vlans = append(vlans, trendnetVLAN(state.VLANs[id]))
+	}
+	return vlans
+}
+
+func trendnetVLAN(vlan trendnet.VLAN) switches.VLAN {
+	return switches.VLAN{ID: vlan.ID, Name: vlan.Name, Tagged: portIDs(vlan.Tagged), Untagged: portIDs(vlan.Untagged)}
+}
+
+func trendnetInterface(port trendnet.Interface) switches.Interface {
+	row := switches.Interface{Port: strconv.Itoa(port.Port), PVID: &port.PVID, Description: &port.Description, Enabled: &port.Enabled}
+	if port.LinkKnown {
+		row.LinkUp = &port.LinkUp
+	}
+	return row
+}
+
+func portIDs(ports []int) []string {
+	ids := make([]string, len(ports))
+	for i, port := range ports {
+		ids[i] = strconv.Itoa(port)
+	}
+	return ids
+}
+
+func physicalPort(id string) (int, error) {
+	port, err := strconv.Atoi(id)
+	if err != nil || strconv.Itoa(port) != id || port < 1 || port > trendnet.PortCount {
+		return 0, switches.ErrNotFound
+	}
+	return port, nil
+}
+
+func physicalPorts(ids *[]string) (*[]int, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	ports := make([]int, 0, len(*ids))
+	for _, id := range *ids {
+		port, err := physicalPort(id)
+		if err != nil {
+			return nil, switches.ErrInvalidRequest
+		}
+		ports = append(ports, port)
+	}
+	return &ports, nil
+}
+
+func trendnetError(err error) error {
+	var attempted *trendnet.AttemptedError
+	switch {
+	case errors.As(err, &attempted):
+		return errors.Join(switches.ErrApplyUncertain, err)
+	case errors.Is(err, trendnet.ErrUnsupportedProfile):
+		return errors.Join(switches.ErrUnsupported, err)
+	case errors.Is(err, trendnet.ErrInvalidIntent):
+		return errors.Join(switches.ErrInvalidRequest, err)
+	case errors.Is(err, trendnet.ErrNotFound):
+		return errors.Join(switches.ErrNotFound, err)
+	case errors.Is(err, trendnet.ErrConflict):
+		return errors.Join(switches.ErrConflict, err)
+	default:
+		return err
+	}
+}
