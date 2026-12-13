@@ -8,6 +8,10 @@ Use [AGENTS.md](AGENTS.md) for repository guidance and the
 
 ## 1. Qualify a read-only profile
 
+Prioritize the [core automation resources](docs/supported-devices.md) used
+by Terraform and Ansible. Start with device identity, VLAN membership,
+and port settings; a driver does not need to cover every vendor UI feature.
+
 A **family** owns connection setup, authentication, native requests, and
 parsing. A **profile** binds a verified device identity and port layout to
 the subset of services supported on that device. Reuse the family for a new
@@ -118,7 +122,7 @@ Changes through this shared client also affect its direct Go callers.
   acknowledgement without change, and failure between steps, where
   applicable. See [`internal/hrui/write_test.go`](internal/hrui/write_test.go)
   and [`api_test.go`](api_test.go).
-- Update the [support matrix](docs/automation.md#supported-profiles) for the
+- Update the [support matrix](docs/supported-devices.md) for the
   specific revision, transport, services, and limitations. Check
   `go run . --help` for changes to invocation. Use documentation
   addresses in examples.

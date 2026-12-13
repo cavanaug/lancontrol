@@ -20,12 +20,15 @@ gap. It talks to each supported switch through its native interface and
 presents a consistent console and versioned JSON API. Start by reading
 inventory across brands. Where writes are qualified, preview VLAN or
 port changes before applying them, then verify them by reading the switch
-back. The [support matrix](docs/automation.md#supported-profiles) shows
-exactly what each model, firmware revision, and transport supports.
+back. The [supported devices and automation matrix](docs/supported-devices.md)
+shows what each model, firmware revision, and transport supports in
+Terraform and Ansible. The focus is core VLAN and port configuration,
+rather than full coverage of any vendor's web interface.
 
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 - **Operators:** [Connect and inspect](#quick-start), [stage and commit SODOLA changes](#stage-and-commit-sodola-changes), or [inspect a saved backup](#inspect-a-saved-backup).
+- **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and the read → plan → apply workflow.
 - **Driver contributors:** Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the repository guidance in [AGENTS.md](AGENTS.md).
 

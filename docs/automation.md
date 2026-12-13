@@ -183,15 +183,9 @@ submitting another write. There is no atomic batch or automatic rollback.
 
 ## Supported profiles
 
-All listed profiles expose `device`, `vlans`, `interfaces`, and `snapshot`
-subject to read and capability discovery success.
-
-| Qualified profile | Transport and credentials | Additional JSON API support | Interactive support |
-| --- | --- | --- | --- |
-| SODOLA SL-SWTGW218AS, hardware `V1.1`, firmware `V1.9` | HRUI Smart-Web; username and password | `lags`; no `plan` or `apply` | Reads and diagnostics, staged VLAN/PVID/frame-admission edits, native backup export and offline decode |
-| NETGEAR GS308T, firmware `1.0.5.12`, bootloader `1.0.0.1` | Smart Managed Pro web; password only | No LAG read or writes; VLAN and interface rows can include LAG labels | VLAN and switchport reads, port status and LLDP |
-| Same NETGEAR GS308T profile via Remote Diagnostics | Explicit Telnet; username and password | No LAG read or writes | VLAN and switchport reads (including frame admission), MAC table |
-| TRENDnet TEG-3284WS, firmware `1.00.003` | Web RPC; username and password | `lags`; guarded VLAN and interface `plan` and `apply` with a qualified web UI revision | VLAN, switchport, and LAG reads |
+See [Supported devices and automation](supported-devices.md) for the
+qualified device revisions and the read/write matrix. Use `snapshot` to
+check the capabilities of the connected device.
 
 ### TRENDnet write restrictions
 
