@@ -1,22 +1,28 @@
 # switchctl
 
-**Automate the managed switches you already own.**
+**One automation interface for smart and web-managed switches.**
 
-Affordable switches are a good fit for homelabs, small businesses, and
-schools. Automating them is harder: each model may have a different web
-interface or command syntax, and routine work often ends up as a checklist
-of clicks. **switchctl** — https://github.com/cavanaug/switchctl — was
-created to make those switches easier to manage from a terminal or a script.
+Enterprise platforms such as Cisco Catalyst typically offer extensive,
+documented CLIs and other automation interfaces. The more affordable
+switches sold as *smart managed* or *web managed* can still have the VLAN
+and port features a homelab, small business, or school needs. But each
+vendor or model may have its own web UI and a different way to set tagged
+and untagged membership, assign a port's PVID, or save a change.
 
-Use the interactive console to inspect a switch and troubleshoot ports or
-VLANs. Use the versioned JSON API to collect inventory and, on qualified
-profiles, plan configuration changes before applying them with verified
-readback. The same commands work across supported brands, and the
-[support matrix](docs/automation.md#supported-profiles) shows what each
-model, firmware revision, and transport can actually do.
+A CLI on the spec sheet doesn't necessarily solve that problem. It may
+expose diagnostics but few configuration commands, or only be available
+after enabling a poorly documented setting. In a mixed-brand network,
+the same routine change can mean maintaining several click-through
+runbooks and one-off scripts.
 
-Start with an inventory read on one switch. When you're ready to automate,
-the JSON API gives your scripts and integrations the same interface.
+**switchctl** — https://github.com/cavanaug/switchctl — was built for that
+gap. It talks to each supported switch through its native interface and
+presents a consistent console and versioned JSON API. Start by reading
+inventory across brands. Where writes are qualified, preview VLAN or
+port changes before applying them, then verify them by reading the switch
+back. The [support matrix](docs/automation.md#supported-profiles) shows
+exactly what each model, firmware revision, and transport supports.
+
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 - **Operators:** [Connect and inspect](#quick-start), [stage and commit SODOLA changes](#stage-and-commit-sodola-changes), or [inspect a saved backup](#inspect-a-saved-backup).
