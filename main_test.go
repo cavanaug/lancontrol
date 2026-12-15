@@ -26,7 +26,7 @@ func (testReadOnlySwitch) VLANs(context.Context) ([]switches.VLAN, error) {
 func TestVersionExitsWithoutStdin(t *testing.T) {
 	var out, stderr bytes.Buffer
 	err := run(context.Background(), []string{"--version"}, nil, &out, &stderr)
-	if err != nil || out.String() != "switchctl dev\n" || stderr.Len() != 0 {
+	if err != nil || out.String() != "switchctl "+baseVersion+"+dev\n" || stderr.Len() != 0 {
 		t.Fatalf("--version: stdout %q, stderr %q, error %v", out.String(), stderr.String(), err)
 	}
 }

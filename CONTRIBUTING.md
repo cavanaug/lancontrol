@@ -159,7 +159,9 @@ fixture. For offline testing, see the
 ## Releases
 
 The first release tag is `v0.2.0`. Use `vMAJOR.MINOR.PATCH` for later
-releases. A pushed version tag runs the same native test matrix and
+releases. Update `baseVersion` in `main.go` to match the release tag.
+Development builds report that base version with `+dev`; tagged builds
+report the tag. A pushed version tag runs the same native test matrix and
 creates a draft GitHub release only if all three jobs pass. Review the
 draft and publish it manually. Review the release notes before publishing,
 including any changes to the supported firmware or JSON API.

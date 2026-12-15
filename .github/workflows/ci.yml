@@ -85,13 +85,18 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           mkdir -p dist
-          version=dev
+          version_flags=()
           if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
-            version="$REF_NAME"
+            version_flags=(-ldflags "-X main.version=$REF_NAME")
           fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "-X main.version=$version" -o dist/switchctl .
+          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl .
           dist/switchctl --help
-          test "$(dist/switchctl --version </dev/null)" = "switchctl $version"
+          version_output=$(dist/switchctl --version </dev/null)
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
+            test "$version_output" = "switchctl $REF_NAME"
+          else
+            [[ "$version_output" =~ ^switchctl\ v[0-9]+\.[0-9]+\.[0-9]+\+dev$ ]]
+          fi
           status=0
           env -u SWITCHCTL_PASSWORD dist/switchctl api device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
           test "$status" = 1

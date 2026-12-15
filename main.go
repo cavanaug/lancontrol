@@ -18,9 +18,10 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
+const baseVersion = "v0.3.1"
 
 // Release builds set version to the release tag with -ldflags.
-var version = "dev"
+var version = baseVersion + "+dev"
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
