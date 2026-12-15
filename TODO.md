@@ -12,7 +12,10 @@ Record any fields or modes the hardware does not expose.
 
 - [ ] NETGEAR GS308T web (`1.0.5.12`, bootloader `1.0.0.1`): reads and
   dry-runs are supported; qualify apply.
-- [ ] NETGEAR GS324T web: qualify reads, dry-runs, and apply.
+- [x] NETGEAR GS324T web: verify static address, prefix, gateway, and IPv4
+  DNS reads on firmware `1.0.0.43`, bootloader `B1.0.0.5`.
+- [ ] NETGEAR GS324T web: verify DHCP and BOOTP readback on hardware and
+  qualify dry-runs and apply.
 - [ ] TRENDnet REST: management IPv4 reads are implemented for TEG-3102WS
   and the draft profiles. The TEG-3102WS read matched hardware running
   `v1.00.16`; qualify dry-runs, apply, and DHCP lease readback.
@@ -24,7 +27,10 @@ Record any fields or modes the hardware does not expose.
 - [ ] TRENDnet TEG-082WS, TEG-284WS, and TEG-524WS RPC: qualify management
   interface selection and the DHCP, route, and DNS read formats before
   exposing management IPv4.
-- [ ] SODOLA SL-SWTGW218AS web: qualify reads, dry-runs, and apply.
+- [x] SODOLA SL-SWTGW218AS web: verify static address, prefix, and gateway
+  reads on hardware `V1.1`, firmware `V1.9`. The web form has no DNS fields.
+- [ ] SODOLA SL-SWTGW218AS web: find and verify active DHCP lease fields,
+  then qualify dry-runs and apply.
 - [ ] TP-Link TL-SG108E web: qualify reads, dry-runs, and apply when live
   hardware is available.
 - [ ] TP-Link Easy Managed: qualify hardware reads, then add management

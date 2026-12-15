@@ -76,6 +76,8 @@ entire OpenWrt `25.12` release series.
   and frame admission](automation.md#netgear-gs324t-vlan-and-interface-writes).
 - **Read:** Physical link state, port counters, MAC address table, LLDP
   neighbors, spanning tree, and IGMP snooping status and groups.
+- **Management IPv4:** Read the management VLAN, static address, prefix,
+  gateway, and IPv4 DNS settings. DHCP and BOOTP readback are fixture-tested.
 
 Port IDs are `g1`–`g24` for copper, `g25`–`g26` for SFP, and `l1`–`l8`
 for logical interfaces. Link state and port status cover the physical ports.
@@ -93,6 +95,9 @@ for logical interfaces. Link state and port status cover the physical ports.
 - **Read:** Physical link state, link aggregation groups and members, port
   counters, MAC address table, spanning tree, IGMP snooping status and groups,
   and loop protection.
+- **Management IPv4:** Read DHCP mode or the configured static address,
+  prefix, and gateway. The switch's IP settings page has no DNS or verified
+  DHCP lease fields.
 - **Backups:** Export the native `.bin` file and inspect its VLANs and PVIDs
   offline.
 

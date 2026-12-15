@@ -48,7 +48,7 @@ func portPage(omitLast bool) string {
 	return page.String()
 }
 
-func switchFixture(t *testing.T, system, vlans, ports string) *httptest.Server {
+func switchFixture(t *testing.T, system, vlans, ports string, managementPage ...string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -88,6 +88,13 @@ func switchFixture(t *testing.T, system, vlans, ports string) *httptest.Server {
 			io.WriteString(w, vlans)
 		case "/vlan.cgi?page=port_based":
 			io.WriteString(w, ports)
+		case "/ip.cgi":
+			if len(managementPage) == 1 {
+				io.WriteString(w, managementPage[0])
+			} else {
+				t.Error("unexpected management IPv4 read")
+				http.NotFound(w, r)
+			}
 		default:
 			t.Errorf("unexpected path %s", r.URL.RequestURI())
 			http.NotFound(w, r)
@@ -95,6 +102,61 @@ func switchFixture(t *testing.T, system, vlans, ports string) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+func TestSODOLAManagementIPv4Read(t *testing.T) {
+	const staticForm = `<form method="post" action="ip.cgi">
+<select id="dhcp_state" name="dhcp_state">
+  <option value="0" selected>Disable</option><option value="1">Enable</option>
+</select>
+<input type="text" name="ip" id="ip" value="192.0.2.21">
+<input type="text" name="netmask" id="netmask" value="255.255.255.0">
+<input type="text" name="gateway" id="gateway" value="192.0.2.1">
+<input type="hidden" name="cmd" value="ip">
+</form>`
+	const dhcpForm = `<form method="post" action="ip.cgi">
+<select id="dhcp_state" name="dhcp_state">
+  <option value="0">Disable</option><option value="1" selected>Enable</option>
+</select>
+<input type="text" name="ip" id="ip" value="192.0.2.21" disabled>
+<input type="text" name="netmask" id="netmask" value="255.255.255.0" disabled>
+<input type="text" name="gateway" id="gateway" value="192.0.2.1" disabled>
+<input type="hidden" name="cmd" value="ip">
+</form>`
+	for _, tc := range []struct {
+		name, page, mode string
+		want             *switches.IPv4Network
+	}{
+		{"static address", staticForm, switches.IPv4Static, &switches.IPv4Network{Address: "192.0.2.21/24", Gateway: "192.0.2.1"}},
+		{"DHCP without proven lease fields", dhcpForm, switches.IPv4DHCP, nil},
+		{"non-contiguous netmask", strings.Replace(staticForm, "255.255.255.0", "255.0.255.0", 1), "", nil},
+		{"ambiguous mode", strings.Replace(staticForm, `value="1"`, `value="1" selected`, 1), "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := switchFixture(t, systemPage, vlanPage, portPage(false), tc.page)
+			conn, err := Connect(t.Context(), server.URL, true, func(bool) (string, string, error) {
+				return "lab-admin", "demo&=+#", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Session.Close()
+			if conn.Services.ManagementIPv4Read == nil || conn.Services.ManagementIPv4Plan != nil {
+				t.Fatal("expected qualified read-only management IPv4")
+			}
+			got, err := conn.Services.ManagementIPv4Read.ManagementIPv4(t.Context())
+			if tc.mode == "" {
+				if err == nil {
+					t.Errorf("invalid management page was accepted: %+v", got)
+				}
+				return
+			}
+			if err != nil || got.Mode != tc.mode || !reflect.DeepEqual(got.Configured, tc.want) ||
+				got.Effective != nil || got.DNSEnabled || !reflect.DeepEqual(got.NameServers, []string{}) {
+				t.Fatalf("management IPv4 = %+v, %v; want %s and configured %+v", got, err, tc.mode, tc.want)
+			}
+		})
+	}
 }
 
 func TestConnectAndReadSwitch(t *testing.T) {

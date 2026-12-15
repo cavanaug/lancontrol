@@ -198,6 +198,10 @@ On DHCP, `configured` is absent and `effective` reports active address
 settings when available. `name_servers` lists the configured IPv4 DNS servers;
 `dns_enabled` reports whether the switch's DNS client is enabled.
 
+The GS324T reports the management VLAN and IPv4 DNS settings. The
+SL-SWTGW218AS reports the mode and static configuration; its IP settings
+page has no IPv4 DNS fields or verified active DHCP lease data.
+
 On OpenWrt, the read uses the active interface that owns the local IPv4
 address of the SSH session. It reports the `effective` address, an
 applicable default gateway in the main routing table when present, and
