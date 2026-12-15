@@ -18,7 +18,7 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.3.1"
+const baseVersion = "v0.3.2"
 
 // Release builds set version to the release tag with -ldflags.
 var version = baseVersion + "+dev"
