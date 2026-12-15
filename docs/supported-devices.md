@@ -17,9 +17,12 @@ and Telnet are separate profiles even when they connect to the same switch.
 | Brand and model | Qualified revision | Management interface | JSON API configuration |
 | --- | --- | --- | --- |
 | TRENDnet TEG-3284WS | Firmware `1.00.003` | Web RPC, username and password | Guarded VLAN and port changes on the qualified web UI revision |
-| NETGEAR GS308T | Firmware `1.0.5.12`, bootloader `1.0.0.1` | Smart Managed Pro web UI, password only | Read-only |
+| TRENDnet TEG-3102WS | Hardware `v1.0R`, firmware `v1.00.16`, protocol `v3.01.347` | Web REST, username and password | Guarded VLAN and port changes on the qualified web UI revision |
+| NETGEAR GS308T | Firmware `1.0.5.12`, bootloader `1.0.0.1` | Smart Managed Pro web UI, password only | Guarded VLAN and port changes, plus SSH/Telnet listener settings |
 | NETGEAR GS308T | Firmware `1.0.5.12`, bootloader `1.0.0.1` | Explicit Telnet through Remote Diagnostics, username and password | Read-only |
-| SODOLA SL-SWTGW218AS | Hardware `V1.1`, firmware `V1.9` | HRUI Smart-Web, username and password | Read-only; some console writes are available |
+| NETGEAR GS324T | Firmware `1.0.0.43`, bootloader `B1.0.0.5` | Legacy HTML web UI, password only | Guarded VLAN and physical-port changes |
+| SODOLA SL-SWTGW218AS | Hardware `V1.1`, firmware `V1.9` | HRUI Smart-Web, username and password | Guarded VLAN, PVID, and frame-admission changes |
+| TP-Link TL-SG108E | Hardware `4.0`, firmware `1.0.0 Build 20211021 Rel.58928` | Easy Smart web UI over HTTP, username and password | Guarded 802.1Q VLAN, PVID, and port administrative state changes |
 
 ## JSON API feature matrix
 
@@ -27,23 +30,38 @@ and Telnet are separate profiles even when they connect to the same switch.
 **Read/write** means the API also supports planning and applying a guarded
 change. A dash means the API does not expose the feature for that profile.
 
-| Core capability | TRENDnet web | NETGEAR web | NETGEAR Telnet | SODOLA web |
-| --- | --- | --- | --- | --- |
-| Device identity | Read | Read | Read | Read |
-| VLAN IDs, names, tagged and untagged membership | Read/write | Read | Read | Read |
-| Port VLAN ID (PVID) | Read/write | Read | Read | Read |
-| Port description | Read/write | — | — | — |
-| Port administrative state | Read/write | Read | — | Read |
-| Physical link state | Read | Read | — | Read |
-| Frame admission | — | Read | Read | Read |
-| Link aggregation groups (LAGs) and members | Read | — | — | Read |
+| Core capability | TEG-3284WS web | TEG-3102WS web | GS308T web | GS308T Telnet | GS324T web | SODOLA web | TL-SG108E web |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Device identity | Read | Read | Read | Read | Read | Read | Read |
+| VLAN IDs, names, tagged and untagged membership | Read/write | Read/write | Read/write | Read | Read/write | Read/write | Read/write (802.1Q) |
+| Enable 802.1Q VLAN mode | — | — | — | — | — | — | Guarded enable |
+| Port VLAN ID (PVID) | Read/write | Read/write | Read/write | Read | Read/write | Read/write | Read/write |
+| Port description | Read/write | Read/write | Read/write | — | Read/write | — | — |
+| Port administrative state | Read/write | Read/write | Read/write | — | Read/write | Read | Read/write |
+| Physical link state | Read | Read | Read | — | Read | Read | Read |
+| Frame admission | — | Read/write | Read/write | Read | Read/write | Read/write | — |
+| Link aggregation groups (LAGs) and members | Read | — | — | — | — | Read | Read |
+| SSH and Telnet CLI listener settings | — | — | Read/write | — | — | — | — |
 
-VLAN writes include create, rename, membership updates, and delete.
-TRENDnet changes require a qualified web UI revision and are subject to
-[write restrictions](automation.md#trendnet-write-restrictions), including
-checks on affected ports and VLAN/PVID dependencies. Optional fields are
-omitted when a device does not report them. NETGEAR inventory may contain
-LAG labels even though it does not expose a separate LAG inventory.
+VLAN write operations vary by profile. See the
+[TRENDnet TEG-3284WS](automation.md#trendnet-write-restrictions),
+[TRENDnet TEG-3102WS](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes),
+[NETGEAR GS308T](automation.md#netgear-vlan-and-interface-writes),
+[NETGEAR GS324T](automation.md#netgear-gs324t-vlan-and-interface-writes),
+[SODOLA](automation.md#sodola-vlan-and-interface-writes), and
+[TP-Link](automation.md#tp-link-vlan-and-interface-writes) write restrictions
+for the live-state checks. Optional fields are omitted when a device does
+not report them. The GS324T exposes `g1`–`g24` (copper), `g25`–`g26` (SFP),
+and `l1`–`l8` (logical interfaces); port status is available for the physical
+ports. The TEG-3102WS exposes physical interfaces `1`–`8` (copper) and
+`9`–`10` (SFP+). VLAN membership can include native LAG labels without a
+separate LAG inventory.
+
+The TL-SG108E exposes eight gigabit copper ports (`1`–`8`). Its VLAN inventory
+covers 802.1Q only; it returns an empty list while that mode is disabled. Its
+PVID inventory reports the per-port values shown by the web UI. The Easy Smart
+session is tied to the client's source IP, so use one session at a time per
+source IP.
 
 ## Terraform and Ansible integrations
 
@@ -58,16 +76,28 @@ used for inventory, even when it cannot manage resources.
 
 Before configuring a switch, run `switchctl api snapshot` with its host
 and credentials. Check `data.device` and `data.capabilities`. For each
-intended change, use `plan` to confirm the exact field and operation are
+intended change, use `--dry-run` to confirm the exact field and operation are
 supported and pass the live-state checks. A true `interface_write`
 capability does not mean every interface field is writable.
 
-## Console features
+## Console features and native backups
 
-The interactive console can offer diagnostics that Terraform and Ansible
-do not consume, such as NETGEAR LLDP over the web interface and MAC-table
-reads over Telnet. The SODOLA profile offers staged VLAN, PVID, and
-frame-admission changes plus native backup export and offline decoding in
-the console. Those SODOLA writes are not available through the JSON API.
-Use `show capabilities` in a connected console to see its available
-commands.
+Use `show capabilities` in a connected console to see the commands for its
+qualified profile. Staged edits reuse the same write restrictions as the JSON
+API and reject drafts whose target settings have changed since staging.
+
+| Capability | TEG-3284WS web | TEG-3102WS web | GS308T web | GS308T Telnet | GS324T web | SODOLA web | TL-SG108E web |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Stage VLAN and PVID edits | Yes | Yes | Yes | — | Yes | Yes | Yes, 802.1Q |
+| Stage frame admission | — | Yes | Yes | — | Yes | Yes | — |
+| Port counters | Read | Read | Read | — | Read | Read | — |
+| MAC address table | — | Read | Read | Read | Read | Read | — |
+| LLDP neighbors | Read | Read | Read | — | Read | — | — |
+| Spanning tree | Read | Read | Read | Read | Read | Read | — |
+| IGMP snooping | Global status | Status and groups | Global status | — | Status and groups | Status and groups | — |
+| Loop protection | Read | Read | Read | — | — | Read | — |
+| Native backup export | Startup slot | Native `.cfg` | — | — | — | Native `.bin` | — |
+| Inspect a backup offline | Model and payload checksum | — | — | — | — | VLANs and PVIDs | — |
+
+The console does not save running changes to flash. A native backup is a
+device-format file; use `switchctl api snapshot` for portable inventory.

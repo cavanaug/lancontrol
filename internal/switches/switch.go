@@ -50,7 +50,10 @@ type Services struct {
 	LLDP           LLDPReader
 	Inventory      InventoryReader
 	VLANWrite      Mutator
+	VLANModeWrite  Mutator
 	InterfaceWrite Mutator
+	TelnetCLIWrite Mutator
+	SSHCLIWrite    Mutator
 }
 
 type VLAN struct {
@@ -107,9 +110,14 @@ type PortEditor interface {
 	StagePort(context.Context, int) (PortPlan, error)
 }
 
+type PortLabelEditor interface {
+	StagePortLabel(context.Context, string) (PortPlan, error)
+}
+
 type PortStatus struct {
 	Port, Admin, Speed, Negotiated, FlowControl, ActiveFlow string
 	Enabled, LinkUp                                         *bool
+	Description                                             *string
 }
 
 type StatusReader interface {
@@ -164,8 +172,9 @@ type MulticastGroup struct {
 }
 
 type IGMPStatus struct {
-	Enabled bool
-	Groups  []MulticastGroup
+	Enabled           bool
+	Groups            []MulticastGroup
+	GroupsUnavailable bool
 }
 
 type IGMPReader interface {

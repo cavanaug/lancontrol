@@ -12,21 +12,25 @@ you are authorized to read or change.
 
 ```text
 switchctl api OPERATION --host HOST [--username USER] [--allow-http]
-switchctl api plan --host HOST [--username USER] [--allow-http] --input -
-switchctl api apply --host HOST [--username USER] [--allow-http] --input - --apply
+switchctl api --dry-run --host HOST [--username USER] [--allow-http] < mutation.json
+switchctl api --host HOST [--username USER] [--allow-http] < mutation.json
 ```
 
-- Put `api` first and all flags after the operation. `--input -` is required
-  for `plan` and `apply`; send the request on stdin and close it. Only `apply`
-  accepts `--apply`, and the flag is required.
+- For inventory, put the operation after `api`. For mutations, send the
+  request on stdin and close it. A mutation executes unless `--dry-run` is set.
+- Existing integrations can still use `api plan --input -` and
+  `api apply --input - --apply`.
 - Inject `SWITCHCTL_PASSWORD` into the child environment from a secret store.
   There are no API prompts. Supply `--username` for profiles that require it.
   Never put the password in flags, URLs, JSON, or logs.
 - A web target is a bare hostname or IP address, optionally with a port, or
   an HTTP(S) origin with no credentials, path beyond `/`, query, or fragment.
   Bracket IPv6 addresses in origins and when specifying a port. Bare hosts
-  use HTTPS by default. `--allow-http` uses HTTP for bare hosts and permits
-  explicit `http://` origins. An explicit `https://` stays HTTPS.
+  try HTTPS first and retry over HTTP if the TCP connection is refused,
+  times out, or the endpoint responds in plain HTTP. The retry happens before
+  authentication and does not apply to TLS certificate errors. Use an
+  explicit `http://` or `https://` origin to force the scheme.
+  `--allow-http` still forces HTTP for bare hosts for compatibility.
 - Only the NETGEAR Remote Diagnostics profile uses `telnet://HOST[:PORT]`.
   Telnet defaults to port `60000`, requires a username, and sends
   credentials in plaintext. Use plaintext transports only when authorized
@@ -49,7 +53,7 @@ failures. Never infer success from an exit status or log line alone.
 | `vlans` | Array of `{vlan_id, name, tagged_ports, untagged_ports}` |
 | `interfaces` | Array of `{port, pvid?, description?, enabled?, link_up?, admission?}` |
 | `lags` | Array of `{lag_id, members, mode?}` |
-| `plan`, `apply` | `{changed, before, after}` for the requested VLAN or interface |
+| Mutation | `{changed, before, after}` for the requested resource; CLI access uses `{enabled}` for both rows |
 
 `?` denotes an optional field; a missing field is unknown or not reported.
 Preserve meaningful values such as `enabled: false` and `description: ""`.
@@ -61,17 +65,18 @@ empty membership sets. `before` and `after` use the read row shapes, with
 JSON `null` for a nonexistent row.
 
 The `snapshot` capability keys are `vlans`, `interfaces`, `lags`, `vlan_write`,
-and `interface_write`. A false read capability results in `[]` in `snapshot`
+`vlan_mode_write`, `interface_write`, `telnet_cli_write`, and `ssh_cli_write`.
+A false inventory capability results in `[]` in `snapshot`
 and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
-capability; check the profile restrictions and run `plan`.
+capability; check the profile restrictions and use `--dry-run` to validate a request.
 
 | `error.code` | Meaning and caller action |
 | --- | --- |
 | `invalid_request` | Check invocation, input types and fields, or the profile's input limits. |
 | `not_found` | The requested resource does not exist. Refresh inventory before choosing a new action. |
 | `unsupported` | The profile, operation, or requested field is unavailable. Stop rather than falling back to native commands. |
-| `conflict` | Running state, a safety guard, or a competing apply prevented the change. Reread, resolve the underlying conflict, and plan again. |
+| `conflict` | Running state, a safety guard, or a competing apply prevented the change. Reread and resolve the underlying conflict before trying again. |
 | `unavailable` | Connection, authentication, or a required device read/probe failed. Diagnose the failure before continuing. |
 | `apply_uncertain` | At least one native write was attempted. Stop dependent changes and reconcile running state before deciding what to do. |
 
@@ -83,9 +88,9 @@ For example, a nonzero exit after unverified writes may return:
 
 ## Mutation requests
 
-`plan` and `apply` take the same request. Send one JSON object (up to 64 KiB)
+A dry run and execution take the same request. Send one JSON object (up to 64 KiB)
 with `api_version: 1`, `resource`, `action`, and exactly one matching
-`vlan` or `interface` object. Unknown or duplicate object keys, `null` field
+resource object. Unknown or duplicate object keys, `null` field
 values, and trailing JSON values are rejected.
 
 | `resource` | `action` | Input object |
@@ -93,30 +98,33 @@ values, and trailing JSON values are rejected.
 | `vlan` | `create` | `vlan_id` (integer 1–4094), `name` (nonempty string); optional `tagged_ports`, `untagged_ports` (arrays of port strings). Fails with `conflict` if the VLAN exists. |
 | `vlan` | `update` | `vlan_id`; optionally `name`, `tagged_ports`, `untagged_ports`. The VLAN must exist. |
 | `vlan` | `delete` | `vlan_id`. Deleting an absent, deletable VLAN is a no-op. |
-| `interface` | `update` | `port` (string); optionally `pvid` (integer 1–4094), `description` (string), and `enabled` (boolean). The request schema also recognizes `admission` (string), but no supported API profile exposes it for writes. |
+| `vlan_mode` | `enable` | `mode: "802.1q"`. Explicitly enables switch-wide 802.1Q on a supported profile. |
+| `interface` | `update` | `port` (string); optionally `pvid` (integer 1–4094), `description` (string), `enabled` (boolean), and `admission` (`all`, `tagged-only`, or `untagged-only`). Writable fields depend on the profile. |
+| `telnet_cli` | `update` | `enabled` (boolean). Enables or disables the switch's plaintext Telnet CLI listener. |
+| `ssh_cli` | `update` | `enabled` (boolean). Enables or disables the switch's SSH CLI listener. |
 
 On update, omit a mutable field to preserve its live value. A supplied
 membership array replaces the entire corresponding set; `[]` requests that
 the set be cleared, subject to profile guards. On interface updates,
-`enabled: false` disables the port; on TRENDnet `description: ""` clears the
+`enabled: false` disables the port, and `description: ""` clears a writable
 description. Do not pass inventory-only fields such as `link_up` back as intent.
 
-## Read, plan, apply, verify
+## Read, preview, execute, verify
 
 1. **Read.** Run `snapshot`, confirm the device identity matches the intended
    target, and check the capability for the requested resource. Record the
    affected VLANs, interfaces, PVIDs, link state, and LAG membership for
    review. A missing required field is not a reason to assume a safe value.
-2. **Plan.** Send one resource intent to `plan`. It checks a proposed change
+2. **Preview.** Send one resource intent with `--dry-run` to check the change
    against current running state with no configuration writes. Inspect
    `data.changed`, `data.before`, and `data.after`, including the impact on
-   affected ports. If `changed` is false, skip apply. A plan is a preview:
-   its response has no token and does not reserve the state.
-3. **Apply.** Only after the specific change is authorized, send the same
-   request to `apply` with `--apply`. Apply rereads, revalidates, and
+   affected ports. If `changed` is false, skip execution. A dry run has no token
+   and does not reserve the state.
+3. **Execute.** Only after the specific change is authorized, send the same
+   request without `--dry-run`. The API rereads, revalidates, and
    recomputes against live state. Serialize writes to a device across your
    integrations; use one request per change. If the approved baseline has
-   changed, reread and review a fresh plan before applying.
+   changed, reread and review a fresh preview before applying.
 4. **Verify.** Require a valid success envelope. `data.changed` is false for
    a verified no-op; for a changed resource, `data.after` represents the
    verified running result (or `null` after deletion). Compare the result
@@ -134,10 +142,10 @@ switchctl api snapshot --host 192.0.2.10 --username admin
 cat > vlan-intent.json <<'JSON'
 {"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"tagged_ports":[]}}
 JSON
-switchctl api plan --host 192.0.2.10 --username admin --input - < vlan-intent.json
+switchctl api --dry-run --host 192.0.2.10 --username admin < vlan-intent.json
 ```
 
-A successful plan for the example state parses as:
+A successful dry run for the example state parses as:
 
 ```json
 {
@@ -155,13 +163,11 @@ Here `data.changed` is `true`; the planned operation clears port `7` from
 After review and authorization, apply and verify with:
 
 ```sh
-switchctl api apply --host 192.0.2.10 --username admin --input - --apply < vlan-intent.json
+switchctl api --host 192.0.2.10 --username admin < vlan-intent.json
 switchctl api snapshot --host 192.0.2.10 --username admin
 ```
 
-Issue the second command after checking the apply result. If the authorized
-device only speaks HTTP, use `--host http://192.0.2.10 --allow-http` in each
-invocation for this example.
+Issue the second command after checking the apply result.
 
 ## Recover after an uncertain or partial apply
 
@@ -176,9 +182,9 @@ remaining delta, then obtain authorization before applying it.
 
 Some TRENDnet operations need multiple device writes. A combined interface
 update can change the PVID before failing to change the description or
-administrative state. An interrupted VLAN create can leave a reserved ID
-that is not visible in VLAN inventory. In that case, or if reads cannot
-establish the state, stop and ask an operator to reconcile the switch before
+administrative state. On the TEG-3284WS, an interrupted VLAN create can leave a
+reserved ID that is not visible in VLAN inventory. In that case, or if reads
+cannot establish the state, have an operator reconcile the switch before
 submitting another write. There is no atomic batch or automatic rollback.
 
 ## Supported profiles
@@ -190,10 +196,10 @@ check the capabilities of the connected device.
 ### TRENDnet write restrictions
 
 - An unrecognized web UI revision leaves inventory available with both write
-  capabilities `false`. A failed UI probe makes `snapshot`, `plan`, and
-  `apply` return `unavailable`; `device` and the direct inventory reads can
+  capabilities `false`. A failed UI probe makes `snapshot` and mutations
+  return `unavailable`; `device` and the direct inventory reads can
   still succeed. Direct reads do not establish write support.
-- Both `plan` and `apply` require a literal management IP. Apply uses a
+- Both previews and writes require a literal management IP. A write uses a
   local TRENDnet lock keyed by address, shared by cooperating tools using
   the same home directory. It does not coordinate across controllers.
 - VLAN/PVID IDs are `1`–`4094`. Membership accepts only unique physical port
@@ -210,6 +216,148 @@ check the capabilities of the connected device.
 - Adding an untagged member may also move the port's PVID to that VLAN
   and remove its earlier untagged membership. Review the impact before
   applying and reread the affected interface and VLAN rows afterward.
+
+### TRENDnet TEG-3102WS VLAN and interface writes
+
+The qualified web UI on hardware `v1.0R`, firmware `v1.00.16`, and protocol
+`v3.01.347` supports static VLAN create, rename, membership updates and
+delete, plus physical-port PVID, frame admission, administrative state
+and description. VLAN IDs are `1`–`4094`. VLAN names are 1–32 ASCII letters
+or digits. Port descriptions are up to 127 characters and also accept spaces,
+hyphens and underscores. Write qualification checks the served web UI
+bundle's digest. An unrecognized bundle leaves the read services available.
+
+VLAN 1 and VLANs used for management, routing, or voice service are
+protected. Membership changes and port writes require known-down physical
+ports outside LAGs and the management uplink. A new PVID requires existing
+untagged membership; a VLAN in use as a PVID cannot be deleted. The driver locks
+applies by switch MAC and rereads the VLAN and port configuration after each
+native write. Creating a VLAN with members, or updating Layer 2 and
+physical port settings together, uses two steps. A failure after the first
+step can return `apply_uncertain`.
+
+For example, preview a port description change:
+
+```sh
+switchctl command --dry-run --host 192.0.2.10 --username admin \
+  interface 4 description Lab
+```
+
+### NETGEAR CLI access settings
+
+The qualified GS308T web profile maps `telnet_cli` to **Maintenance →
+Troubleshooting → Remote Diagnostics** and `ssh_cli` to **Security → Access →
+SSH Configuration**. These settings are independent. The SSH update
+preserves the configured port, session timeout, and session limit. Disabling
+a listener can disconnect active sessions. VLAN and interface operations
+never change these settings as a side effect.
+
+For example, preview disabling Telnet using the authenticated web management
+origin and this mutation input:
+
+```json
+{"api_version":1,"resource":"telnet_cli","action":"update","telnet_cli":{"enabled":false}}
+```
+
+### NETGEAR VLAN and interface writes
+
+On the qualified GS308T web profile, VLAN IDs for writes are `1`–`4093`.
+VLAN 1, the management, voice, and video VLANs, and other non-static VLANs
+are protected. Names are 1–32 printable ASCII characters without surrounding
+spaces. VLANs in use as a PVID cannot be deleted. Change a port's PVID
+before removing its untagged membership in that VLAN.
+
+Membership changes and interface writes require affected physical ports
+`g1`–`g8` to be link-down and outside any LAG. VLANs with dynamic or
+forbidden members cannot be deleted or have their membership rewritten.
+Interface writes support PVID, frame admission, administrative state, and
+descriptions of up to 64 printable ASCII characters without surrounding
+spaces. A new PVID requires existing untagged
+membership in the destination VLAN. PVID and frame-admission writes
+preserve other configured port VLAN settings.
+
+An operation can require more than one native request. For example, the
+driver creates a VLAN before adding its requested members. If a later
+step fails, `apply_uncertain` means earlier steps may have taken effect.
+
+### NETGEAR GS324T VLAN and interface writes
+
+The qualified GS324T web profile supports static VLAN create, rename,
+tagged and untagged membership changes, and delete. VLAN IDs for writes
+are `2`–`4093`, except `4089` and the active management VLAN. Names are
+1–32 ASCII letters, digits, or spaces, with no surrounding spaces.
+A VLAN with dynamic or forbidden members cannot have its membership
+rewritten or be deleted. A VLAN in use as a PVID cannot be deleted.
+
+Affected ports must be standalone physical interfaces (`g1`–`g26`) with the
+link down. Interface writes support PVID, frame admission, administrative
+state, and descriptions of up to 64 printable ASCII characters with no
+surrounding spaces. Set untagged membership in the destination VLAN before
+changing a PVID. Move the PVID before removing the port's untagged membership
+in its old VLAN.
+
+Applies use a local lock keyed by switch serial number and verify each step
+against running inventory. A VLAN create with members or a combined Layer 2
+and physical-port change can take multiple writes; `apply_uncertain` means
+one or more native writes may already have taken effect.
+
+### SODOLA VLAN and interface writes
+
+On the qualified SL-SWTGW218AS, VLAN names are 1–16 printable ASCII
+characters without surrounding spaces. Membership and interface changes use
+physical ports `1`–`9`. Interface writes support PVID and frame admission.
+
+Affected ports must be confirmed link-down, and the switch must have no
+configured link aggregates when changing physical ports. A VLAN containing
+aggregate members cannot be rewritten. VLAN 1 and VLANs in use as a PVID
+cannot be deleted. Move a port's PVID before removing its untagged membership
+in that VLAN. A new PVID requires existing untagged membership in the target
+VLAN.
+
+### TP-Link VLAN and interface writes
+
+The qualified TL-SG108E supports 802.1Q VLAN create, rename, membership
+updates, and delete, plus per-port PVID and administrative state. The web UI
+must have 802.1Q enabled for VLAN or PVID changes; changing port
+administrative state does not require it.
+
+Use `vlan dot1q enable` to explicitly enable 802.1Q. It is a no-op when
+802.1Q is already enabled. The transition allows a flat default Port Based
+configuration with all ports in VLAN 1; it rejects other VLAN setups,
+non-default PVIDs, LAGs, unknown link state, or more than one active link.
+Preview the mode, VLAN 1 membership, and PVIDs before applying:
+
+```sh
+switchctl command --dry-run --host 192.0.2.10 --username admin vlan dot1q enable
+```
+
+The corresponding JSON API mutation is:
+
+```json
+{"api_version":1,"resource":"vlan_mode","action":"enable","vlan_mode":{"mode":"802.1q"}}
+```
+
+- VLAN names are 1–10 ASCII letters, digits, hyphens, or underscores. A
+  new VLAN must include at least one tagged or untagged physical port
+  (`1`–`8`). To supply both sets in a single create, use the typed JSON API.
+- Ports affected by a membership or interface change must have a known-down
+  link and must not belong to a LAG. VLAN 1 cannot be deleted. Move a port's
+  PVID before deleting that VLAN, removing the port from it, or changing
+  its membership there from untagged to tagged. The destination PVID must
+  already include the port untagged.
+- A local session lock prevents cooperating commands from logging each
+  other out on the same web endpoint. An apply also locks by switch MAC
+  address and revalidates the running configuration under that lock.
+- The driver rereads VLAN and port settings after each write. A combined PVID
+  and administrative state change can return `apply_uncertain` if stopped
+  after the PVID change.
+
+Preview creating VLAN 42 with an untagged member:
+
+```sh
+switchctl command --dry-run --host 192.0.2.10 --username admin \
+  vlan create 42 Lab with untagged ports 2
+```
 
 Go callers can import [`github.com/cavanaug/switchctl/switches`](../switches/client.go)
 for the same inventory and mutation types.

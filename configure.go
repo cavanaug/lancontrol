@@ -44,11 +44,11 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 			fmt.Fprintln(c.out, "No pending changes.")
 		}
 		return true, nil
-	case "commit check", "commit":
+	case "commit --dry-run", "commit check", "commit":
 		if !c.canConfigure() {
 			return true, c.unsupported(command)
 		}
-		return true, c.commit(ctx, command == "commit check")
+		return true, c.commit(ctx, command != "commit")
 	}
 	if !c.configuring {
 		return false, nil
@@ -90,21 +90,34 @@ func (c *console) selectTarget(ctx context.Context, kind, number string) error {
 	if c.pending() {
 		return errors.New("finish the pending VLAN or port change before selecting another target")
 	}
-	id, err := strconv.Atoi(number)
-	if err != nil {
-		return errors.New("expected a numeric VLAN ID or port")
-	}
 	var plan switches.Plan
+	var err error
 	mode := "config-vlan"
 	if kind == "interface" {
 		if c.device.PortEdit == nil {
 			return c.unsupported("interface port configuration")
 		}
-		plan, err = c.device.PortEdit.StagePort(ctx, id)
+		if editor, ok := c.device.PortEdit.(switches.PortLabelEditor); ok {
+			plan, err = editor.StagePortLabel(ctx, number)
+		} else {
+			id, err := strconv.Atoi(number)
+			if err != nil {
+				return errors.New("expected a numeric physical port")
+			}
+			p, err := c.device.PortEdit.StagePort(ctx, id)
+			if err != nil {
+				return err
+			}
+			plan = p
+		}
 		mode = "config-if"
 	} else {
 		if c.device.VLANEdit == nil {
 			return c.unsupported("VLAN configuration")
+		}
+		id, parseErr := strconv.Atoi(number)
+		if parseErr != nil {
+			return errors.New("expected a numeric VLAN ID")
 		}
 		plan, err = c.device.VLANEdit.StageVLAN(ctx, id, kind == "no vlan")
 		if kind == "no vlan" {
@@ -135,9 +148,6 @@ func (c *console) commit(ctx context.Context, checkOnly bool) error {
 		}
 		fmt.Fprintln(c.out, "Commit check passed.")
 		return nil
-	}
-	if !c.allowApply {
-		return errors.New("restart switchctl with --apply to commit changes")
 	}
 	attempted, err := c.plan.Apply(ctx)
 	if attempted {

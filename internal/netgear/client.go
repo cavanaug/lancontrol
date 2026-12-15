@@ -41,7 +41,11 @@ var profiles = []profile{{
 	},
 	ports: 8, lags: 8,
 	services: func(d *device) switches.Services {
-		return switches.Services{Status: d, LLDP: d, VLAN: d, PortVLAN: d}
+		return switches.Services{
+			Status: d, LLDP: d, VLAN: d, PortVLAN: d,
+			MAC: d, Counters: d, STP: d, IGMP: d, Loop: d,
+			VLANWrite: d, InterfaceWrite: d, TelnetCLIWrite: d, SSHCLIWrite: d,
+		}
 	},
 }}
 
@@ -52,6 +56,7 @@ type device struct {
 	session    []byte
 	key        *rsa.PublicKey
 	portLabels []string
+	serial     string
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -97,12 +102,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, err
 	}
 
-	var info struct {
-		Model    string `json:"txtVerModelName"`
-		Firmware string `json:"txtSwVer"`
-		Boot     string `json:"txtBootVer"`
-	}
-	if err := d.get(ctx, "sys_info", &info); err != nil {
+	info, err := d.readIdentity(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("read authenticated NETGEAR identity: %w", err)
 	}
 	for _, candidate := range profiles {
@@ -121,12 +122,24 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, err
 	}
 	connected = true
-	return &switches.Connection{
+	conn := &switches.Connection{
 		Session: d, Family: family, Services: d.profile.services(d),
-	}, nil
+	}
+	conn.BindStagedEdits()
+	return conn, nil
 }
 
 func (d *device) Identity() switches.Identity { return d.profile.identity }
+
+func (d *device) readIdentity(ctx context.Context) (switches.Identity, error) {
+	var info struct {
+		Model    string `json:"txtVerModelName"`
+		Firmware string `json:"txtSwVer"`
+		Boot     string `json:"txtBootVer"`
+	}
+	err := d.get(ctx, "sys_info", &info)
+	return switches.Identity{Brand: "NETGEAR", Model: info.Model, Firmware: info.Firmware, Boot: info.Boot}, err
+}
 
 func (d *device) Close() {
 	clear(d.session)
@@ -238,12 +251,16 @@ func (d *device) setSession(encoded string) error {
 }
 
 func (d *device) postLogin(ctx context.Context, command, form string, result any) error {
+	return d.postForm(ctx, command, form, "undefined", result)
+}
+
+func (d *device) postForm(ctx context.Context, command, form, xsrf string, result any) error {
 	// The stock UI serializes this form as the key of a JSON object. The
 	// firmware expects literal form separators, not HTML-escaped ampersands.
 	var data bytes.Buffer
 	encoder := json.NewEncoder(&data)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]struct{}{"_ds=1&" + form + "&xsrf=undefined&_de=1": {}}); err != nil {
+	if err := encoder.Encode(map[string]struct{}{"_ds=1&" + form + "&xsrf=" + url.QueryEscape(xsrf) + "&_de=1": {}}); err != nil {
 		return err
 	}
 	return d.request(ctx, command, bytes.TrimSuffix(data.Bytes(), []byte("\n")), result)

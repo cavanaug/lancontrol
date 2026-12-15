@@ -61,6 +61,14 @@ func TestRemoteDiagnosticsReads(t *testing.T) {
 		macs[1].Type != "Management" || macs[1].Port != "CPU" {
 		t.Fatalf("unexpected native MAC table: %+v, %v", macs, err)
 	}
+	if connection.STP == nil {
+		t.Fatal("missing CLI spanning tree service")
+	}
+	stp, err := connection.STP.SpanningTree(ctx)
+	if err != nil || !stp.Enabled || stp.Version != "RSTP" || stp.Priority != "32768" ||
+		len(stp.Ports) != 1 || stp.Ports[0].Port != "g8" || stp.Ports[0].Role != "Root" {
+		t.Fatalf("unexpected native spanning tree: %+v, %v", stp, err)
+	}
 	session := connection.Session.(*cliDevice).session
 	for _, mode := range []string{"configuration", "privileged_exec"} {
 		if res, err := session.EnterMode(ctx, mode); err != nil || res.Failed() {
@@ -172,7 +180,14 @@ func serveCLI(listener net.Listener) error {
 	if key, err := in.ReadByte(); err != nil || key != ' ' {
 		return fmt.Errorf("did not advance native MAC table pager: %v", err)
 	}
-	if err := exchange("\x1b[K1 | 02:00:00:00:00:02 | Management | CPU\r\nfixture-switch# ", "configure"); err != nil {
+	if err := exchange("\x1b[K1 | 02:00:00:00:00:02 | Management | CPU\r\nfixture-switch# ", "show spanning-tree"); err != nil {
+		return err
+	}
+	stp := "\r\nSpanning tree enabled mode RSTP\r\n" +
+		"Bridge ID  Priority    32768\r\nHello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec\r\n" +
+		"Interfaces\r\nName State Prio.Nbr Cost Sts Role EdgePort Type\r\n" +
+		"g8 enabled 128.8 20000 Frw Root Yes P2P (RSTP)\r\nfixture-switch# "
+	if err := exchange(stp, "configure"); err != nil {
 		return err
 	}
 	if err := exchange("\r\nfixture-switch(config)# ", "end"); err != nil {

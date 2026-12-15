@@ -10,11 +10,15 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
+type homeInfo struct {
+	Model  string                  `json:"model"`
+	Ports  []struct{ Port string } `json:"ports"`
+	Serial string                  `json:"sysSN"`
+	XSRF   string                  `json:"xsrf"`
+}
+
 func (d *device) loadPortLabels(ctx context.Context) error {
-	var home struct {
-		Model string                  `json:"model"`
-		Ports []struct{ Port string } `json:"ports"`
-	}
+	var home homeInfo
 	if err := d.get(ctx, "home_home", &home); err != nil {
 		return err
 	}
@@ -34,55 +38,73 @@ func (d *device) loadPortLabels(ctx context.Context) error {
 		}
 		d.portLabels[i] = label
 	}
+	d.serial = home.Serial
 	return nil
 }
 
-func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
-	var data struct {
-		Ports []struct {
-			Index  int    `json:"ifindex"`
-			Admin  *int   `json:"admin"`
-			Link   *int   `json:"link"`
-			Speed  string `json:"speed"`
-			Flow   *int   `json:"flowCtrl"`
-			Duplex *int   `json:"duplex"`
-		} `json:"ports"`
-	}
+type physicalPortRow struct {
+	Index       int     `json:"ifindex"`
+	Description *string `json:"descp"`
+	Admin       *int    `json:"admin"`
+	Link        *int    `json:"link"`
+	Speed       string  `json:"speed"`
+	Flow        *int    `json:"flowCtrl"`
+	Duplex      *int    `json:"duplex"`
+	Auto        *int    `json:"autoNego"`
+	Trap        *int    `json:"trap"`
+	MaxFrame    int     `json:"maxFrm"`
+}
+
+func (d *device) physicalPortRows(ctx context.Context) ([]physicalPortRow, error) {
+	var data struct{ Ports []physicalPortRow }
 	if err := d.get(ctx, "port_port", &data); err != nil {
 		return nil, err
 	}
-	physical := make([]switches.PortStatus, d.profile.ports)
+	physical := make([]physicalPortRow, d.profile.ports)
 	for _, row := range data.Ports {
 		if row.Index >= 1000 && row.Index < 1000+d.profile.lags {
 			continue // Logical LAG rows are a separate capability.
 		}
-		if row.Index < 1 || row.Index > len(physical) || physical[row.Index-1].Port != "" ||
+		if row.Index < 1 || row.Index > len(physical) || physical[row.Index-1].Index != 0 ||
 			!enumValue(row.Admin, 3) || !enumValue(row.Link, 2) || !enumValue(row.Flow, 3) ||
 			!enumValue(row.Duplex, 3) || row.Speed == "" {
 			return nil, errors.New("invalid NETGEAR port status row")
 		}
+		physical[row.Index-1] = row
+	}
+	for _, row := range physical {
+		if row.Index == 0 {
+			return nil, errors.New("incomplete NETGEAR physical port status")
+		}
+	}
+	return physical, nil
+}
+
+func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
+	rows, err := d.physicalPortRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ports := make([]switches.PortStatus, 0, len(rows))
+	for i, row := range rows {
 		speed := row.Speed
 		if speed != "Auto" || *row.Duplex != 2 {
 			speed += " / " + []string{"Half", "Full", "Auto"}[*row.Duplex]
 		}
 		enabled, linkUp := *row.Admin == 1, *row.Link == 1
-		physical[row.Index-1] = switches.PortStatus{
-			Port: d.portLabels[row.Index-1], Admin: []string{"Disabled", "Enabled", "D-Disabled"}[*row.Admin], Speed: speed,
+		port := switches.PortStatus{
+			Port: d.portLabels[i], Admin: []string{"Disabled", "Enabled", "D-Disabled"}[*row.Admin], Speed: speed,
 			Negotiated:  []string{"Link Down", "Link Up (speed not reported)"}[*row.Link],
 			FlowControl: []string{"Disabled", "Symmetric", "Asymmetric"}[*row.Flow], ActiveFlow: "not reported",
-			Enabled: &enabled, LinkUp: &linkUp,
+			Enabled: &enabled, LinkUp: &linkUp, Description: row.Description,
 		}
 		if *row.Admin == 2 {
 			// D-Disabled reports an operational condition, not admin intent.
-			physical[row.Index-1].Enabled = nil
+			port.Enabled = nil
 		}
+		ports = append(ports, port)
 	}
-	for _, port := range physical {
-		if port.Port == "" {
-			return nil, errors.New("incomplete NETGEAR physical port status")
-		}
-	}
-	return physical, nil
+	return ports, nil
 }
 
 func enumValue(value *int, count int) bool {
@@ -123,7 +145,14 @@ type portVLANRow struct {
 	Admission *int    `json:"af"`
 	Tagged    *string `json:"tagMbrStr"`
 	Untagged  *string `json:"untagMbrStr"`
+	Members   *string `json:"mbrStr"`
+	Ingress   *int    `json:"if"`
+	Priority  *int    `json:"ppri"`
+	Dynamic   *string `json:"dynamicMbrStr"`
+	Forbidden *string `json:"forbidMbrStr"`
 }
+
+var portAdmissionLabels = [...]string{"All", "VLAN Only", "Untagged Only"}
 
 func (d *device) portVLANRows(ctx context.Context) ([]portVLANRow, error) {
 	var data struct {
@@ -144,16 +173,16 @@ func (d *device) portVLANRows(ctx context.Context) ([]portVLANRow, error) {
 }
 
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
-	_, ports, err := d.vlanViews(ctx)
+	_, ports, _, err := d.vlanViews(ctx)
 	return ports, err
 }
 
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
-	vlans, _, err := d.vlanViews(ctx)
+	vlans, _, _, err := d.vlanViews(ctx)
 	return vlans, err
 }
 
-func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.PortVLAN, error) {
+func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.PortVLAN, []portVLANRow, error) {
 	var data struct {
 		VLANs []struct {
 			ID      int     `json:"vlan"`
@@ -162,29 +191,29 @@ func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.Por
 		} `json:"vlans"`
 	}
 	if err := d.get(ctx, "vlan_status", &data); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	index := make(map[int]int, len(data.VLANs))
 	namedMembers := make([]map[string]bool, 0, len(data.VLANs))
 	vlans := make([]switches.VLAN, 0, len(data.VLANs))
 	for _, row := range data.VLANs {
 		if _, exists := index[row.ID]; exists || !validVID(row.ID) || row.Members == nil {
-			return nil, nil, errors.New("invalid or duplicate NETGEAR VLAN")
+			return nil, nil, nil, errors.New("invalid or duplicate NETGEAR VLAN")
 		}
 		members, err := d.membersByName(*row.Members)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		index[row.ID] = len(vlans)
 		namedMembers = append(namedMembers, members)
 		vlans = append(vlans, switches.VLAN{ID: row.ID, Name: row.Name})
 	}
 	if len(vlans) == 0 {
-		return nil, nil, errors.New("missing NETGEAR VLAN inventory")
+		return nil, nil, nil, errors.New("missing NETGEAR VLAN inventory")
 	}
 	rows, err := d.portVLANRows(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ports := make([]switches.PortVLAN, 0, len(rows))
 	// The stock UI labels vlan_intf rows by the matching home_home index.
@@ -194,18 +223,18 @@ func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.Por
 		port := d.portLabels[i]
 		ports = append(ports, switches.PortVLAN{
 			Port: port, PVID: row.PVID,
-			Admission: []string{"All", "VLAN Only", "Untagged Only"}[*row.Admission],
+			Admission: portAdmissionLabels[*row.Admission],
 		})
 		seen := map[int]bool{}
 		for tagged, text := range []*string{row.Untagged, row.Tagged} {
 			membership, err := vlanIDs(*text)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			for _, vid := range membership {
 				position, exists := index[vid]
 				if !exists || seen[vid] || !namedMembers[position][port] {
-					return nil, nil, errors.New("NETGEAR interface rows disagree with named VLAN membership")
+					return nil, nil, nil, errors.New("NETGEAR interface rows disagree with named VLAN membership")
 				}
 				seen[vid] = true
 				if tagged == 1 {
@@ -218,11 +247,11 @@ func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.Por
 	}
 	for i, vlan := range vlans {
 		if len(vlan.Tagged)+len(vlan.Untagged) != len(namedMembers[i]) {
-			return nil, nil, errors.New("NETGEAR interface rows disagree with named VLAN membership")
+			return nil, nil, nil, errors.New("NETGEAR interface rows disagree with named VLAN membership")
 		}
 	}
 	slices.SortFunc(vlans, func(a, b switches.VLAN) int { return a.ID - b.ID })
-	return vlans, ports, nil
+	return vlans, ports, rows, nil
 }
 
 func (d *device) membersByName(text string) (map[string]bool, error) {

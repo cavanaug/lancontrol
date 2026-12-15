@@ -104,12 +104,7 @@ func (c *console) showCapabilities(includeProfile bool) error {
 	display("Physical port VLAN/PVID edits", c.device.PortEdit != nil)
 	display("show pending", true)
 	display("abort", true)
-	display("commit check", c.canConfigure())
-	if c.canConfigure() && !c.allowApply {
-		fmt.Fprintln(table, "commit\trequires --apply")
-	} else {
-		display("commit", c.canConfigure())
-	}
+	display("commit [--dry-run]", c.canConfigure())
 	if c.configuring {
 		display("end", true)
 		if c.device.VLANEdit != nil {
@@ -117,7 +112,7 @@ func (c *console) showCapabilities(includeProfile bool) error {
 			fmt.Fprintln(table, "name NAME / [tagged|untagged] ports LIST|none\tVLAN edits")
 		}
 		if c.device.PortEdit != nil {
-			fmt.Fprintln(table, "interface port NUMBER\tselect physical port")
+			fmt.Fprintln(table, "interface port PORT\tselect physical port")
 			fmt.Fprintln(table, "switchport pvid ID / switchport accept-frame MODE\tport VLAN edits")
 		}
 	}
@@ -199,6 +194,10 @@ func showLAG(out io.Writer, groups []switches.LAG) error {
 
 func showIGMP(out io.Writer, status switches.IGMPStatus) error {
 	fmt.Fprintf(out, "IGMP snooping: %s\n", stateLabel(status.Enabled))
+	if status.GroupsUnavailable {
+		_, err := fmt.Fprintln(out, "Multicast group membership is unavailable.")
+		return err
+	}
 	table := newTable(out, "VLAN\tMulticast group\tPort")
 	for _, group := range status.Groups {
 		fmt.Fprintf(table, "%d\t%s\t%q\n", group.VLAN, group.Address, group.Port)

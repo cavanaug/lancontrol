@@ -27,9 +27,9 @@ rather than full coverage of any vendor's web interface.
 
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-- **Operators:** [Connect and inspect](#quick-start), [stage and commit SODOLA changes](#stage-and-commit-sodola-changes), or [inspect a saved backup](#inspect-a-saved-backup).
+- **Operators:** [Connect and inspect](#quick-start), [stage and commit changes](#stage-and-commit-changes), or [inspect a saved backup](#inspect-a-saved-backup).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
-- **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and the read → plan → apply workflow.
+- **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
 - **Driver contributors:** Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the repository guidance in [AGENTS.md](AGENTS.md).
 
 ## Quick start
@@ -56,19 +56,19 @@ go build -o switchctl .
 ./switchctl --help
 ```
 
-Run `./switchctl connect 192.0.2.10` for a web connection. The address is a
-documentation placeholder; use the management address of a switch you
-administer. A bare host uses HTTPS by default. If the switch only supports
-HTTP, opt in on a trusted management network:
+Run `./switchctl --version` to check the CLI build. Release binaries report
+their release tag; local builds report `dev` by default.
 
-```sh
-./switchctl --allow-http connect http://192.0.2.10
-```
+Run `./switchctl` (or `./switchctl shell`) to start the interactive shell,
+then enter `connect 192.0.2.10` at the prompt. The address is a
+documentation placeholder; use the management address of a switch you
+administer. For a bare host, `switchctl` tries HTTPS first and retries over
+HTTP if the TCP connection is refused, times out, or the endpoint responds
+in plain HTTP. To force the scheme, enter `connect https://192.0.2.10` or
+`connect http://192.0.2.10`.
 
 You can pass a username after the host or let the console prompt when the
-profile requires one. The password prompt does not echo. Alternatively, start
-`./switchctl` and enter `connect HOST [USERNAME]` at the prompt. An explicit
-`https://` origin still uses HTTPS with `--allow-http`.
+profile requires one. The password prompt does not echo.
 
 At the connected prompt:
 
@@ -82,8 +82,8 @@ disconnect
 exit
 ```
 
-`show capabilities` lists available commands and indicates when `commit`
-requires `--apply`. On the SODOLA profile, additional diagnostics include
+`show capabilities` lists available commands for the connected shell. On the
+SODOLA profile, additional diagnostics include
 `show interfaces status`, `show interfaces counters` (native good/bad packet
 counts), `show mac address-table`, `show spanning-tree`, `show etherchannel summary`,
 `show ip igmp snooping`, and `show loop-protection`.
@@ -93,8 +93,9 @@ counts), `show mac address-table`, `show spanning-tree`, `show etherchannel summ
 The web interface has a password-only login. It provides port status and
 `show lldp neighbors` in addition to VLAN and switchport inventory. The web
 profile does not report a hardware revision or negotiated speed in its port
-status table. VLAN and PVID output can include the native `g1`–`g8` and
-`l1`–`l8` interfaces.
+status table. Its [JSON API write path](docs/automation.md#netgear-vlan-and-interface-writes)
+supports VLANs and physical port settings. VLAN and PVID output can include
+the native `g1`–`g8` and `l1`–`l8` interfaces.
 
 If **Maintenance → Troubleshooting → Remote Diagnostics** is already enabled,
 an explicit Telnet origin selects the separate read-only diagnostics profile
@@ -106,6 +107,8 @@ an explicit Telnet origin selects the separate read-only diagnostics profile
 
 Telnet sends credentials in plaintext. Its typed commands include
 `show mac address-table` along with the identity, VLAN and switchport reads.
+Use the [JSON API over web management](docs/automation.md#netgear-cli-access-settings)
+to enable or disable the Telnet and SSH listeners on the qualified firmware.
 
 **Scrapligo** — https://github.com/scrapli/scrapligo — handles Telnet sessions,
 prompts, and mode transitions. The pinned version loads
@@ -114,10 +117,23 @@ downloads the host's shared library to the user cache on first use.
 For an offline host, provision the matching release asset and set
 `LIBSCRAPLI_PATH` to its absolute path. Web connections do not load it.
 
-## Stage and commit SODOLA changes
+## Run a stateless command
 
-The qualified SL-SWTGW218AS profile can stage a change to one VLAN or physical
-port at a time. For example, to preview creating VLAN 120 with port 7 tagged,
+`switchctl command` connects, runs one complete command, and exits. For
+example, list VLANs or preview a rename on a profile with VLAN write support:
+
+```sh
+switchctl command --host 192.0.2.10 show vlan
+switchctl command --dry-run --host 192.0.2.10 vlan rename 42 Lab
+```
+
+A write command executes when `--dry-run` is omitted. Use
+`switchctl command --help` for syntax.
+
+## Stage and commit changes
+
+Qualified write-capable web profiles can stage one VLAN or physical port at a
+time. For example, to preview creating VLAN 120 with a numeric port 7 tagged,
 first confirm the VLAN is unused and port 7 is disconnected. At the prompt:
 
 ```text
@@ -127,40 +143,35 @@ vlan 120
  tagged ports 7
 end
 show pending
-commit check
+commit --dry-run
 ```
 
-Use `abort` to discard pending changes. To write an authorized change, start
-the console with `--apply` (before `connect`), stage and check the candidate
-in that session, then enter `commit`. For example, on an HTTP-only switch:
-
-```sh
-./switchctl --allow-http --apply connect http://192.0.2.10 admin
-```
+Use `abort` to discard pending changes, or enter `commit` to apply the draft
+in the same session. `commit check` remains an alias for `commit --dry-run`.
 
 `tagged ports` and `untagged ports` replace their respective membership lists.
-Use a comma-separated list or ranges (`2,4-6`), or `none` to clear a list.
+Use a comma-separated list of native port labels (`g2,g4` on NETGEAR), ranges
+on switches with numeric ports (`2,4-6`), or `none` to clear a list.
 `no vlan ID` stages deletion. VLAN 1 and VLANs in use as a PVID cannot be
 deleted.
 
 To change a port's PVID, first commit its untagged membership in the target
-VLAN. Then select it with `interface port NUMBER` and stage
-`switchport pvid ID`. `switchport accept-frame MODE` accepts `all`,
-`tagged-only`, or `untagged-only`. After changing the PVID, you can remove
+VLAN. Then select it with `interface port PORT` and stage
+`switchport pvid ID`. On profiles with frame-admission writes,
+`switchport accept-frame MODE` accepts the modes qualified for that profile.
+After changing the PVID, you can remove
 the port from its former untagged VLAN as a separate change.
 
-`commit check` validates against fresh running state. `commit` repeats the
-checks, sends one native write, and verifies VLAN membership, PVIDs, and
-frame-admission settings by reading them back. Affected links must be down,
-and port-affecting changes require an empty link aggregation table. Commits
-on the same controller and user account are serialized. If a write was
-attempted and could not be verified, inspect running state before staging
-another change. The console does not save changes to flash.
+`commit --dry-run` validates against fresh running state. `commit` checks the
+draft baseline under the driver's apply lock, submits the native change, and
+verifies readback. Some edits require more than one native write. See the
+[profile limits](docs/automation.md#supported-profiles) for affected links,
+management VLANs, and LAG membership. If an apply returns `apply_uncertain`,
+inspect running state before staging another change.
 
 ## Inspect a saved backup
 
-For the qualified SODOLA profile, download `switch_cfg.bin` from
-**Tools → Configuration Backup → Backup**, or export the native bytes from
+On qualified SODOLA and TRENDnet web profiles, export the native backup from
 the connected console:
 
 ```text
@@ -168,19 +179,21 @@ export config /private/path/switch_cfg.bin
 ```
 
 Export creates a private file in a directory that is not group- or
-world-writable and refuses to overwrite an existing path. To inspect a backup
-offline, select its model explicitly:
+world-writable and refuses to overwrite an existing path. The TEG-3284WS
+exports its selected startup configuration. For offline inspection, select
+the model explicitly:
 
 ```sh
 ./switchctl show config --model SL-SWTGW218AS --file "$HOME/Downloads/switch_cfg.bin"
 ```
 
-The decoder checks the observed 2,626-byte layout and renders VLAN membership
-and all nine physical port PVIDs. It does not identify the source model or
-verify a checksum. The file is read without changing it.
+The SODOLA decoder checks the observed 2,626-byte layout and renders VLAN
+membership and all nine physical port PVIDs. The TEG-3284WS inspector verifies
+the model marker and payload checksum. For portable inventory rather than a
+native backup, use `switchctl api snapshot`.
 
 ## Automation API v1
 
 Use [`switchctl api`](docs/automation.md) for unattended reads and for guarded
-writes on the qualified TRENDnet profile. The guide is the reference for the
+writes on qualified profiles. The guide is the reference for the
 JSON contract, credential injection, and recovery after an uncertain apply.

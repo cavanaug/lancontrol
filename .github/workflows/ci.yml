@@ -81,10 +81,17 @@ jobs:
       - name: Build and smoke test the CLI
         env:
           TARGET: ${{ matrix.target }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 go build -mod=readonly -trimpath -o dist/switchctl .
+          version=dev
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
+            version="$REF_NAME"
+          fi
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "-X main.version=$version" -o dist/switchctl .
           dist/switchctl --help
+          test "$(dist/switchctl --version </dev/null)" = "switchctl $version"
           status=0
           env -u SWITCHCTL_PASSWORD dist/switchctl api device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
           test "$status" = 1

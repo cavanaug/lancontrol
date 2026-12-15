@@ -6,18 +6,24 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/cavanaug/switchctl/internal/drivers"
 )
 
 func callAPI(t *testing.T, operation, input string, flags ...string) (map[string]any, string, error) {
@@ -53,6 +59,109 @@ func expectAPIError(t *testing.T, want string, envelope map[string]any, err erro
 	}
 }
 
+func TestAPISelectsManagementScheme(t *testing.T) {
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	fixture := newAPITRENDnet(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fixture.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+
+	t.Run("forced HTTPS keeps its scheme", func(t *testing.T) {
+		envelope, _, err := callAPI(t, "device", "", "--host", "https://"+host, "--username", "admin")
+		expectAPIError(t, "unavailable", envelope, err)
+		if requests.Load() != 0 {
+			t.Fatal("explicit HTTPS fell back to HTTP")
+		}
+	})
+	t.Run("automatic detection", func(t *testing.T) {
+		envelope, _, err := callAPI(t, "device", "", "--host", host, "--username", "admin")
+		if err != nil || envelope["data"] == nil {
+			t.Fatalf("bare host did not find the HTTP switch: %v / %v", envelope, err)
+		}
+	})
+	t.Run("forced HTTP needs no extra flag", func(t *testing.T) {
+		envelope, _, err := callAPI(t, "device", "", "--host", server.URL, "--username", "admin")
+		if err != nil || envelope["data"] == nil {
+			t.Fatalf("explicit HTTP did not find the switch: %v / %v", envelope, err)
+		}
+	})
+}
+
+func TestAPIInvalidTLSDoesNotFallBackToHTTP(t *testing.T) {
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+
+	host := strings.TrimPrefix(server.URL, "https://")
+	envelope, _, err := callAPI(t, "device", "", "--host", host)
+	expectAPIError(t, "unavailable", envelope, err)
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("expected one TLS attempt and no HTTP retry, got %d connections", got)
+	}
+}
+
+func TestStatelessCLIExecutesUnlessDryRun(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	fixture := newAPITRENDnet(t)
+	server := httptest.NewServer(fixture)
+	defer server.Close()
+	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
+	input := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"name":"API edit"}}`
+
+	for _, tc := range []struct {
+		name, entry, input string
+		dryRun             bool
+		words              []string
+		want               string
+		writes             int
+	}{
+		{"api preview", "api", input, true, nil, `"changed":true`, 0},
+		{"api execution", "api", input, false, nil, `"name":"API edit"`, 1},
+		{"command preview", "command", "", true, []string{"vlan", "rename", "42", "Shell edit"}, "Would change", 0},
+		{"trailing dry run", "command", "", false, []string{"vlan", "rename", "42", "Shell edit", "--dry-run"}, "Would change", 0},
+		{"command execution", "command", "", false, []string{"vlan", "rename", "42", "Shell edit"}, "Applied and verified", 1},
+		{"command read", "command", "", false, []string{"show", "vlan"}, "Default", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, err := os.CreateTemp(t.TempDir(), "stdin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			if _, err := io.WriteString(in, tc.input); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := in.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{tc.entry}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
+			}
+			args = append(args, flags...)
+			args = append(args, tc.words...)
+			var out, stderr bytes.Buffer
+			before := fixture.writeCount()
+			if err := run(context.Background(), args, in, &out, &stderr); err != nil ||
+				!strings.Contains(out.String(), tc.want) || fixture.writeCount()-before != tc.writes {
+				t.Fatalf("output %q, stderr %q, writes %d, error %v", out.String(), stderr.String(), fixture.writeCount()-before, err)
+			}
+		})
+	}
+}
+
 func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
@@ -64,6 +173,9 @@ func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 		{"null membership", "plan", `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"tagged_ports":null}}`, nil},
 		{"credential field", "plan", `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":42,"password":"fixture-password"}}`, nil},
 		{"multiple requests", "plan", `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":42}} {}`, nil},
+		{"missing CLI setting", "plan", `{"api_version":1,"resource":"telnet_cli","action":"update","telnet_cli":{}}`, nil},
+		{"extra CLI setting", "plan", `{"api_version":1,"resource":"telnet_cli","action":"update","telnet_cli":{"enabled":true},"ssh_cli":{"enabled":false}}`, nil},
+		{"unknown CLI setting field", "plan", `{"api_version":1,"resource":"ssh_cli","action":"update","ssh_cli":{"enabled":true,"port":22}}`, nil},
 		{"credential flag", "plan", "", []string{"--password", "fixture-password"}},
 		{"unknown operation", "fixture-password", "", nil},
 	} {
@@ -75,6 +187,171 @@ func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 				t.Fatalf("input was echoed: %s", printed)
 			}
 		})
+	}
+}
+
+func TestAPINETGEARCLISettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "0123456789abcdefghijklmnopqrstuv"
+	session := base64.StdEncoding.EncodeToString([]byte(sessionID + "10001" + key.N.Text(16)))
+	var telnetEnabled, sshEnabled, ignoreWrite atomic.Bool
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		command := r.URL.Query().Get("cmd")
+		switch command {
+		case "":
+			http.NotFound(w, r)
+			return
+		case "home_login":
+			io.WriteString(w, `{"data":{"model":"GS308T","title":"NETGEAR GS308T"}}`)
+			return
+		case "home_loginAuth":
+			io.WriteString(w, `{"authId":42}`)
+			return
+		case "home_loginStatus":
+			fmt.Fprintf(w, `{"data":{"status":"ok","firstLogin":false,"sess":%q}}`, session)
+			return
+		}
+		header, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-CSRF-XSID"))
+		decoded, err := rsa.DecryptPKCS1v15(nil, key, header)
+		if err != nil || string(decoded) != sessionID {
+			t.Error("missing authenticated session")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch command {
+		case "sys_info":
+			io.WriteString(w, `{"data":{"txtVerModelName":"GS308T","txtSwVer":"1.0.5.12","txtBootVer":"1.0.0.1"}}`)
+		case "home_home":
+			io.WriteString(w, `{"data":{"model":"GS308T","sysSN":"fixture-switch","xsrf":"fixture-xsrf","ports":[
+				{"port":"g1"},{"port":"g2"},{"port":"g3"},{"port":"g4"},{"port":"g5"},{"port":"g6"},{"port":"g7"},{"port":"g8"},
+				{"port":"l1"},{"port":"l2"},{"port":"l3"},{"port":"l4"},{"port":"l5"},{"port":"l6"},{"port":"l7"},{"port":"l8"},{"port":"All"}]}}`)
+		case "diag_remote", "access_ssh":
+			state, field := &telnetEnabled, "state"
+			if command == "access_ssh" {
+				state, field = &sshEnabled, "admin"
+			}
+			if r.Method == http.MethodPost {
+				writes.Add(1)
+				var payload map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload) != 1 {
+					t.Error("invalid mutation JSON")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				for form := range payload {
+					fields, err := url.ParseQuery(form)
+					if err != nil || fields.Get("xsrf") != "fixture-xsrf" ||
+						(fields.Get(field) != "0" && fields.Get(field) != "1") {
+						t.Error("missing authenticated form fields")
+					}
+					if command == "access_ssh" && (fields.Get("port") != "2222" ||
+						fields.Get("sessTo") != "13" || fields.Get("maxSess") != "2") {
+						t.Error("SSH write failed to preserve other settings")
+					}
+					if !ignoreWrite.Load() {
+						state.Store(fields.Get(field) == "1")
+					}
+				}
+				io.WriteString(w, `{"status":"ok"}`)
+				return
+			}
+			nativeState := 0
+			if state.Load() {
+				nativeState = 1
+			}
+			if command == "access_ssh" {
+				fmt.Fprintf(w, `{"data":{"admin":%d,"port":2222,"sessTo":13,"maxSess":2,"version":2}}`, nativeState)
+			} else {
+				fmt.Fprintf(w, `{"data":{"state":%d}}`, nativeState)
+			}
+		default:
+			t.Errorf("unexpected NETGEAR command %q", command)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	flags := []string{"--host", server.URL, "--allow-http", "--input", "-"}
+	applyFlags := append(append([]string{}, flags...), "--apply")
+	change := func(op, resource string, enabled, changed, before bool, flags []string) {
+		t.Helper()
+		input := fmt.Sprintf(`{"api_version":1,"resource":%q,"action":"update",%q:{"enabled":%t}}`, resource, resource, enabled)
+		envelope, _, err := callAPI(t, op, input, flags...)
+		want := map[string]any{"changed": changed, "before": map[string]any{"enabled": before}, "after": map[string]any{"enabled": enabled}}
+		if err != nil || !reflect.DeepEqual(envelope["data"], want) {
+			t.Fatalf("%s %s: got %v / %v, want %v", op, resource, envelope, err, want)
+		}
+	}
+	change("plan", "telnet_cli", true, true, false, flags)
+	change("apply", "ssh_cli", false, false, false, applyFlags)
+	if writes.Load() != 0 {
+		t.Fatal("plan or no-op changed the switch")
+	}
+	change("apply", "telnet_cli", true, true, false, applyFlags)
+	change("apply", "ssh_cli", true, true, false, applyFlags)
+	change("apply", "telnet_cli", false, true, true, applyFlags)
+	if writes.Load() != 3 || !sshEnabled.Load() || telnetEnabled.Load() {
+		t.Fatal("SSH and Telnet were not updated independently")
+	}
+	ignoreWrite.Store(true)
+	envelope, _, err := callAPI(t, "apply", `{"api_version":1,"resource":"ssh_cli","action":"update","ssh_cli":{"enabled":false}}`, applyFlags...)
+	expectAPIError(t, "apply_uncertain", envelope, err)
+	if writes.Load() != 4 || !sshEnabled.Load() {
+		t.Fatal("an unverified change was retried or changed the baseline")
+	}
+}
+
+func TestTRENDnetRPCConsoleSpanningTree(t *testing.T) {
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	server := httptest.NewServer(newAPITRENDnet(t))
+	defer server.Close()
+	var out, stderr bytes.Buffer
+	err := run(t.Context(), []string{"command", "--host", server.URL, "--username", "admin", "show", "spanning-tree"}, nil, &out, &stderr)
+	if err != nil || !strings.Contains(out.String(), "Spanning tree: disabled") {
+		t.Fatalf("spanning tree command: %v, output %q, stderr %q", err, out.String(), stderr.String())
+	}
+}
+
+func TestTRENDnetRPCStartupBackupPreservesNativeBytes(t *testing.T) {
+	f := newAPITRENDnet(t)
+	server := httptest.NewServer(f)
+	defer server.Close()
+	conn, err := drivers.Open(t.Context(), server.URL, true, func(bool) (string, string, error) {
+		return "fixture-admin", "fixture-password", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.Backup == nil {
+		t.Fatal("qualified TRENDnet RPC profile cannot export configuration")
+	}
+	data, err := conn.Backup.NativeBackup(t.Context())
+	if err != nil || len(data) != 56 || string(data[:10]) != "TEG-3284WS" || f.writeCount() != 0 {
+		t.Fatalf("invalid backup result: %d bytes, %v", len(data), err)
+	}
+	file := filepath.Join(t.TempDir(), "startup.conf")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	args := []string{"show", "config", "--model", "TEG-3284WS", "--file", file}
+	err = run(t.Context(), args, nil, &out, &stderr)
+	if err != nil || !strings.Contains(out.String(), "Model marker and payload checksum verified") {
+		t.Fatalf("inspect backup: %v, output %q, stderr %q", err, out.String(), stderr.String())
+	}
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), args, nil, &out, &stderr); err == nil {
+		t.Fatal("offline inspection accepted a corrupted startup backup")
 	}
 }
 
@@ -482,6 +759,14 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				result(map[string]string{"sysInfoDescr": "TRENDnet TEG-3284WS", "sysInfoFirmwareVersion": "1.00.003"})
 			case "sysConfig":
 				result(map[string]int{"configCurrStartUpConfigID": 1})
+			case "stpProtocolSetting":
+				result(map[string]string{"stpStatus": "2", "stpVersion": "3", "stpBridgePriority": "32768", "stpBridgeHelloTime": "2", "stpBridgeMaxAge": "20", "stpBridgeForwardDelay": "15"})
+			case "stpPortConfigurationEntry":
+				ports := make([]map[string]string, 0, 28)
+				for i := 1; i <= 28; i++ {
+					ports = append(ports, map[string]string{"stpPort": fmt.Sprint(i), "stpPortState": "0", "stpPortRole": "0"})
+				}
+				result(ports)
 			case "dot1qVlanStaticEntry":
 				untagged := "00:00:00:00:00:00:00:00"
 				if s.allowPVIDChange {

@@ -30,7 +30,10 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		client:   client,
 		identity: switches.Identity{Brand: "TRENDnet", Model: trendnet.Model, Firmware: trendnet.Firmware, Boot: info.Boot},
 	}
-	services := switches.Services{VLAN: device, PortVLAN: device, LAG: device, Inventory: device}
+	services := switches.Services{
+		VLAN: device, PortVLAN: device, LAG: device, Inventory: device,
+		Counters: client, STP: client, LLDP: client, IGMP: client, Loop: client, Backup: client,
+	}
 	var capabilityErr error
 	switch {
 	case info.WriteUIError == nil:
@@ -39,10 +42,12 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	case !errors.Is(info.WriteUIError, trendnet.ErrUnsupportedProfile):
 		capabilityErr = info.WriteUIError
 	}
-	return &switches.Connection{
+	conn := &switches.Connection{
 		Session: device, Family: "TRENDnet web RPC", Services: services,
 		WriteCapabilityError: capabilityErr,
-	}, nil
+	}
+	conn.BindStagedEdits()
+	return conn, nil
 }
 
 func (d *trendnetDevice) Identity() switches.Identity { return d.identity }
@@ -102,6 +107,17 @@ func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, err
 func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
 	if v := request.VLAN; v != nil {
 		intent := trendnet.VLANIntent{ID: v.ID}
+		if v.Expected != nil {
+			tagged, err := physicalPorts(&v.Expected.Tagged)
+			if err != nil {
+				return switches.Result{}, err
+			}
+			untagged, err := physicalPorts(&v.Expected.Untagged)
+			if err != nil {
+				return switches.Result{}, err
+			}
+			intent.Expected = &trendnet.VLAN{ID: v.Expected.ID, Name: v.Expected.Name, Tagged: *tagged, Untagged: *untagged}
+		}
 		if request.Action != "delete" {
 			if v.Name != nil {
 				intent.Name = *v.Name
@@ -130,9 +146,13 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 	if err != nil {
 		return switches.Result{}, err
 	}
-	change, err := d.client.ChangeInterface(ctx, trendnet.InterfaceIntent{
+	intent := trendnet.InterfaceIntent{
 		Port: port, PVID: in.PVID, Description: in.Description, Enabled: in.Enabled,
-	}, apply)
+	}
+	if in.Expected != nil {
+		intent.ExpectedPVID = &in.Expected.PVID
+	}
+	change, err := d.client.ChangeInterface(ctx, intent, apply)
 	if err != nil {
 		return switches.Result{}, trendnetError(err)
 	}

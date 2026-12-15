@@ -23,13 +23,83 @@ func (testReadOnlySwitch) VLANs(context.Context) ([]switches.VLAN, error) {
 	return []switches.VLAN{{ID: 42, Name: "Fixture"}}, nil
 }
 
+func TestVersionExitsWithoutStdin(t *testing.T) {
+	var out, stderr bytes.Buffer
+	err := run(context.Background(), []string{"--version"}, nil, &out, &stderr)
+	if err != nil || out.String() != "switchctl dev\n" || stderr.Len() != 0 {
+		t.Fatalf("--version: stdout %q, stderr %q, error %v", out.String(), stderr.String(), err)
+	}
+}
+
+func TestDefaultAndExplicitShell(t *testing.T) {
+	for _, args := range [][]string{nil, {"shell"}} {
+		in, err := os.CreateTemp(t.TempDir(), "stdin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := in.WriteString("help\nexit\n"); err != nil {
+			in.Close()
+			t.Fatal(err)
+		}
+		if _, err := in.Seek(0, 0); err != nil {
+			in.Close()
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		err = run(context.Background(), args, in, &out, &stderr)
+		in.Close()
+		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") {
+			t.Fatalf("%v did not start the shell: output %q, stderr %q, error %v", args, out.String(), stderr.String(), err)
+		}
+	}
+}
+
+type testStagedVLAN struct {
+	checks, applies int
+}
+
+func (*testStagedVLAN) Change() switches.Change {
+	return switches.Change{AfterVLAN: &switches.VLAN{ID: 42, Name: "Fixture"}}
+}
+
+func (p *testStagedVLAN) Check(context.Context) error {
+	p.checks++
+	return nil
+}
+
+func (p *testStagedVLAN) Apply(context.Context) (bool, error) {
+	p.applies++
+	return true, nil
+}
+
+func (p *testStagedVLAN) StageVLAN(context.Context, int, bool) (switches.VLANPlan, error) {
+	return p, nil
+}
+
+func (*testStagedVLAN) SetName(string) error            { return nil }
+func (*testStagedVLAN) SetMembers(bool, []string) error { return nil }
+
+func TestShellCommitOnlyPreviewsWithDryRun(t *testing.T) {
+	plan := &testStagedVLAN{}
+	var out bytes.Buffer
+	c := console{out: &out, plan: plan, device: &switches.Connection{
+		Session: testReadOnlySwitch{}, Services: switches.Services{VLANEdit: plan},
+	}}
+	ctx := context.Background()
+	if err := c.execute(ctx, []string{"commit", "--dry-run"}); err != nil || plan.checks != 1 || plan.applies != 0 || !c.pending() {
+		t.Fatalf("dry run: checks %d, writes %d, pending %t, error %v", plan.checks, plan.applies, c.pending(), err)
+	}
+	if err := c.execute(ctx, []string{"commit"}); err != nil || plan.applies != 1 || c.pending() {
+		t.Fatalf("commit: writes %d, pending %t, error %v", plan.applies, c.pending(), err)
+	}
+}
+
 func TestConsoleUsesOnlyDriverCapabilities(t *testing.T) {
 	ctx := context.Background()
 	var out bytes.Buffer
 	driver := testReadOnlySwitch{}
 	c := console{
-		out:        &out,
-		allowApply: true,
+		out: &out,
 		device: &switches.Connection{
 			Session:  driver,
 			Family:   "test",

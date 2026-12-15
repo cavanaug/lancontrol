@@ -46,6 +46,16 @@ func showBackup(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if profile.Validate != nil {
+		if err := profile.Validate(data); err != nil {
+			return err
+		}
+	}
+	if profile.Decode == nil {
+		fmt.Fprintf(out, "! %s native startup configuration: %d bytes\n", profile.Identity.Model, len(data))
+		fmt.Fprintln(out, "! Model marker and payload checksum verified. Resource decoding is unavailable for this format.")
+		return nil
+	}
 	vlans, ports, err := profile.Decode(data)
 	if err != nil {
 		return err

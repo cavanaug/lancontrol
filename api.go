@@ -20,6 +20,14 @@ const (
 
 var errAPIReported = errors.New("automation request failed")
 
+const apiUsage = `Usage:
+  switchctl api [--dry-run] --host HOST [--username USER] [--allow-http] < mutation.json
+  switchctl api {snapshot|device|vlans|interfaces|lags} --host HOST [--username USER] [--allow-http]
+
+Mutation requests use JSON on stdin. They execute unless --dry-run is set.
+Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
+Set SWITCHCTL_PASSWORD in the environment.`
+
 type apiFailure struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -34,6 +42,10 @@ type apiEnvelope struct {
 }
 
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if asksForHelp(args) || len(args) == 2 && !strings.HasPrefix(args[0], "-") && asksForHelp(args[1:]) {
+		_, err := io.WriteString(out, apiUsage+"\n")
+		return err
+	}
 	data, err := executeAPI(ctx, args, in)
 	return writeAPIResponse(out, data, err)
 }
@@ -54,16 +66,19 @@ func writeAPIResponse(out io.Writer, data any, err error) error {
 }
 
 func executeAPI(ctx context.Context, args []string, in io.Reader) (any, error) {
-	if len(args) == 0 || !slices.Contains([]string{"snapshot", "device", "vlans", "interfaces", "lags", "plan", "apply"}, args[0]) {
-		return nil, invalidAPI("expected one of: snapshot, device, vlans, interfaces, lags, plan, apply")
+	var operation string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		operation, args = args[0], args[1:]
+		if !slices.Contains([]string{"snapshot", "device", "vlans", "interfaces", "lags", "plan", "apply"}, operation) {
+			return nil, invalidAPI("expected an inventory command or a mutation on stdin; see api --help")
+		}
 	}
-	operation := args[0]
-	config, err := parseAPIFlags(operation, args[1:])
+	config, dryRun, err := parseAPIFlags(operation, args)
 	if err != nil {
 		return nil, err
 	}
 	var request switches.Mutation
-	if operation == "plan" || operation == "apply" {
+	if isAPIMutation(operation) {
 		request, err = readAPIInput(in)
 		if err != nil {
 			return nil, err
@@ -89,15 +104,19 @@ func executeAPI(ctx context.Context, args []string, in io.Reader) (any, error) {
 		return client.Interfaces(ctx)
 	case "lags":
 		return client.LAGs(ctx)
-	case "plan":
-		return client.Plan(ctx, request)
-	case "apply":
+	default:
+		if dryRun {
+			return client.Plan(ctx, request)
+		}
 		return client.Apply(ctx, request)
 	}
-	return nil, switches.ErrInvalidRequest
 }
 
-func parseAPIFlags(operation string, args []string) (switches.Config, error) {
+func isAPIMutation(operation string) bool {
+	return operation == "" || operation == "plan" || operation == "apply"
+}
+
+func parseAPIFlags(operation string, args []string) (switches.Config, bool, error) {
 	var config switches.Config
 	var input string
 	seen := make(map[string]bool)
@@ -105,14 +124,14 @@ func parseAPIFlags(operation string, args []string) (switches.Config, error) {
 		key, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
 		if seen[key] {
-			return config, invalidAPI("each automation flag can be supplied only once")
+			return config, false, invalidAPI("each automation flag can be supplied only once")
 		}
 		seen[key] = true
 		switch key {
 		case "--host", "--username", "--input":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-					return config, invalidAPI("expected a value for the automation flag")
+					return config, false, invalidAPI("expected a value for the automation flag")
 				}
 				value, args = args[0], args[1:]
 			}
@@ -124,29 +143,36 @@ func parseAPIFlags(operation string, args []string) (switches.Config, error) {
 			case "--input":
 				input = value
 			}
-		case "--allow-http", "--apply":
+		case "--allow-http", "--apply", "--dry-run":
 			if inline {
-				return config, invalidAPI("--allow-http and --apply do not take values")
+				return config, false, invalidAPI("automation toggle flags do not take values")
 			}
 		default:
-			return config, invalidAPI("unrecognized automation flag or argument")
+			return config, false, invalidAPI("unrecognized automation flag or argument")
 		}
 	}
 	config.AllowHTTP = seen["--allow-http"]
 	if strings.TrimSpace(config.Host) == "" {
-		return config, invalidAPI("--host is required")
+		return config, false, invalidAPI("--host is required")
 	}
-	if operation == "plan" || operation == "apply" {
+	switch operation {
+	case "plan", "apply":
 		if input != "-" {
-			return config, invalidAPI("plan and apply require --input -")
+			return config, false, invalidAPI("plan and apply require --input -")
 		}
-	} else if seen["--input"] {
-		return config, invalidAPI("--input is only available for plan and apply")
+		if seen["--dry-run"] || (operation == "apply") != seen["--apply"] {
+			return config, false, invalidAPI("legacy mutations require plan or apply --apply; use api --dry-run for previews")
+		}
+	case "":
+		if (seen["--input"] && input != "-") || seen["--apply"] {
+			return config, false, invalidAPI("send the mutation on stdin; use --dry-run to preview")
+		}
+	default:
+		if seen["--input"] || seen["--apply"] || seen["--dry-run"] {
+			return config, false, invalidAPI("mutation flags require a mutation request")
+		}
 	}
-	if (operation == "apply") != seen["--apply"] {
-		return config, invalidAPI("apply requires --apply after the operation; other operations do not accept it")
-	}
-	return config, nil
+	return config, operation == "plan" || seen["--dry-run"], nil
 }
 
 func readAPIInput(in io.Reader) (switches.Mutation, error) {
@@ -158,7 +184,7 @@ func readAPIInput(in io.Reader) (switches.Mutation, error) {
 	if err != nil || len(data) > maxAPIInput {
 		return wire.Mutation, invalidAPI("could not read the request or its size exceeds 64 KiB")
 	}
-	fields, err := apiObject(data, "api_version", "resource", "action", "vlan", "interface")
+	fields, err := apiObject(data, "api_version", "resource", "action", "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli")
 	if err != nil {
 		return wire.Mutation, err
 	}
@@ -167,9 +193,21 @@ func readAPIInput(in io.Reader) (switches.Mutation, error) {
 			return wire.Mutation, err
 		}
 	}
+	if setting, ok := fields["vlan_mode"]; ok {
+		if _, err := apiObject(setting, "mode"); err != nil {
+			return wire.Mutation, err
+		}
+	}
 	if port, ok := fields["interface"]; ok {
 		if _, err := apiObject(port, "port", "pvid", "description", "enabled", "admission"); err != nil {
 			return wire.Mutation, err
+		}
+	}
+	for _, key := range []string{"telnet_cli", "ssh_cli"} {
+		if setting, ok := fields[key]; ok {
+			if _, err := apiObject(setting, "enabled"); err != nil {
+				return wire.Mutation, err
+			}
 		}
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
@@ -179,7 +217,7 @@ func readAPIInput(in io.Reader) (switches.Mutation, error) {
 		return wire.Mutation, invalidAPI("request must specify api_version 1")
 	}
 	if err := switches.ValidateMutation(wire.Mutation); err != nil {
-		return wire.Mutation, invalidAPI("expected one valid VLAN or interface change")
+		return wire.Mutation, invalidAPI("expected one valid resource change")
 	}
 	return wire.Mutation, nil
 }

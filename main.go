@@ -18,6 +18,9 @@ import (
 
 const connectUsage = "usage: connect HOST [USERNAME]"
 
+// Release builds set version to the release tag with -ldflags.
+var version = "dev"
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		if !errors.Is(err, errAPIReported) {
@@ -28,25 +31,42 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) error {
-	if len(args) > 0 && args[0] == "api" {
-		return runAPI(ctx, args[1:], in, out)
+	if len(args) > 0 {
+		switch args[0] {
+		case "api":
+			return runAPI(ctx, args[1:], in, out)
+		case "command":
+			return runCommand(ctx, args[1:], in, out, errOut)
+		case "shell":
+			args = args[1:]
+		}
 	}
 	flags := flag.NewFlagSet("switchctl", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	allowHTTP := flags.Bool("allow-http", false, "permit plain HTTP for switch connections")
-	allowApply := flags.Bool("apply", false, "permit commit to write running switch configuration")
+	showVersion := flags.Bool("version", false, "print the switchctl version and exit")
+	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for bare switch hosts")
+	flags.Bool("apply", false, "") // Legacy shell flag; commit now authorizes the write.
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Usage:
-  switchctl [--allow-http] [--apply]
-  switchctl [--allow-http] [--apply] connect HOST [USERNAME]
+  switchctl --version
+  switchctl [shell] [--allow-http]
+  switchctl [--allow-http] connect HOST [USERNAME]
+  switchctl command [--dry-run] --host HOST COMMAND
+  switchctl api [--dry-run] --host HOST < mutation.json
+  switchctl api {snapshot|device|vlans|interfaces|lags} --host HOST
   switchctl show config --model MODEL --file BACKUP
-  switchctl api OPERATION --host HOST [--username USER] [--allow-http]`)
-		flags.PrintDefaults()
+
+Bare hosts detect HTTP or HTTPS. Use an explicit http:// or https:// URL to force the scheme.
+See command --help or api --help for details.`)
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	if *showVersion {
+		_, err := fmt.Fprintln(out, "switchctl", version)
 		return err
 	}
 
@@ -58,16 +78,19 @@ func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer)
 		return showBackup(args[1:], out, errOut)
 	}
 	c := console{
-		out:        out,
-		in:         bufio.NewScanner(in),
-		stdin:      in,
-		allowHTTP:  *allowHTTP,
-		allowApply: *allowApply,
+		out:       out,
+		in:        bufio.NewScanner(in),
+		stdin:     in,
+		allowHTTP: *allowHTTP,
 	}
 	defer c.disconnect()
 	if len(args) > 0 {
 		if args[0] != "connect" {
-			return errors.New("expected connect or show config; see --help")
+			return errors.New("unknown subcommand; see --help")
+		}
+		if asksForHelp(args[1:]) {
+			fmt.Fprintln(out, connectUsage)
+			return nil
 		}
 		if err := c.connect(ctx, args[1:]); err != nil {
 			return err
@@ -81,7 +104,6 @@ type console struct {
 	in          *bufio.Scanner
 	stdin       *os.File
 	allowHTTP   bool
-	allowApply  bool
 	device      *switches.Connection
 	configuring bool
 	plan        switches.Plan
@@ -143,6 +165,28 @@ func (c *console) loop(ctx context.Context) error {
 }
 
 func (c *console) connect(ctx context.Context, args []string) error {
+	if asksForHelp(args) {
+		fmt.Fprintln(c.out, connectUsage)
+		return nil
+	}
+	if err := c.openDevice(ctx, args); err != nil {
+		return err
+	}
+	id := c.device.Identity()
+	fmt.Fprintf(c.out, "Connected to %s (hardware %s, firmware %s).\n", id.Model, id.Hardware, id.Firmware)
+	if c.canConfigure() {
+		fmt.Fprintln(c.out, "Configuration is staged until commit. Enter ? for commands.")
+	} else {
+		fmt.Fprintln(c.out, "Staged shell edits are unavailable. Enter ? or show capabilities.")
+	}
+	return nil
+}
+
+func asksForHelp(args []string) bool {
+	return len(args) == 1 && (args[0] == "--help" || args[0] == "-h")
+}
+
+func (c *console) openDevice(ctx context.Context, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
 		return errors.New(connectUsage)
 	}
@@ -174,16 +218,6 @@ func (c *console) connect(ctx context.Context, args []string) error {
 		return err
 	}
 	c.device = device
-	id := device.Identity()
-	fmt.Fprintf(c.out, "Connected to %s (hardware %s, firmware %s).\n", id.Model, id.Hardware, id.Firmware)
-	switch {
-	case !c.canConfigure():
-		fmt.Fprintln(c.out, "Read-only profile. Enter ? or show capabilities.")
-	case c.allowApply:
-		fmt.Fprintln(c.out, "Staged configuration enabled. Enter ? for commands.")
-	default:
-		fmt.Fprintln(c.out, "Preview mode; --apply is required for writes. Enter ? for commands.")
-	}
 	return nil
 }
 

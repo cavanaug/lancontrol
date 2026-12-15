@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -71,12 +70,13 @@ func (s switchState) equal(other switchState) bool {
 
 // A plan changes one VLAN or one physical port with one native request.
 type Plan struct {
-	device    *Device
-	before    switchState
-	vlanID    int
-	vlan      *VLAN
-	port      *PortVLAN
-	attempted bool
+	device         *Device
+	before         switchState
+	vlanID         int
+	vlan           *VLAN
+	port           *PortVLAN
+	verifiedStatus switches.PortStatus
+	attempted      bool
 }
 
 func (d *Device) StageVLAN(ctx context.Context, id int, remove bool) (switches.VLANPlan, error) {
@@ -120,8 +120,9 @@ func (p *Plan) SetName(name string) error {
 	if p.vlan == nil {
 		return errors.New("select a VLAN before setting its name")
 	}
-	if len(name) == 0 || len(name) > 16 || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' }) {
-		return errors.New("VLAN name must be 1–16 printable ASCII characters")
+	if len(name) == 0 || len(name) > 16 || strings.TrimSpace(name) != name ||
+		strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return errors.New("VLAN name must be 1–16 printable ASCII characters without surrounding spaces")
 	}
 	p.vlan.Name = name
 	return nil
@@ -231,7 +232,7 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 		old := p.before.ports[p.port.Port]
 		requiresUntagged := p.port.PVID != old.PVID || p.port.Admission != "Tag-only"
 		if requiresUntagged && !slices.Contains(p.before.vlans[p.port.PVID].Untagged, p.port.Port) {
-			return "", nil, nil, errors.New("PVID VLAN must have the port as an untagged member")
+			return "", nil, nil, fmt.Errorf("%w: PVID VLAN must have the port as an untagged member", switches.ErrConflict)
 		}
 		port, _ := strconv.Atoi(p.port.Port)
 		admission, ok := map[string]string{"All": "0", "Tag-only": "1", "Untag-only": "2"}[p.port.Admission]
@@ -248,14 +249,14 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 	for _, membership := range [][]string{old.Tagged, old.Untagged} {
 		for _, port := range membership {
 			if strings.HasPrefix(port, "Trunk") {
-				return "", nil, nil, errors.New("cannot rewrite a VLAN with aggregated members")
+				return "", nil, nil, fmt.Errorf("%w: cannot rewrite a VLAN with aggregated members", switches.ErrConflict)
 			}
 		}
 	}
 	if p.vlan == nil {
 		for _, port := range p.before.ports {
 			if port.PVID == p.vlanID {
-				return "", nil, nil, errors.New("cannot delete a VLAN in use as a PVID")
+				return "", nil, nil, fmt.Errorf("%w: cannot delete a VLAN in use as a PVID", switches.ErrConflict)
 			}
 		}
 		affected := slices.Concat(old.Tagged, old.Untagged)
@@ -270,7 +271,7 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 		form.Set(fmt.Sprintf("vlanPort_%d", port-1), after)
 		if before != after {
 			if before == "0" && p.before.ports[label].PVID == p.vlanID {
-				return "", nil, nil, fmt.Errorf("move port %s's PVID before changing its untagged membership", label)
+				return "", nil, nil, fmt.Errorf("%w: move port %s's PVID before changing its untagged membership", switches.ErrConflict, label)
 			}
 			affected = append(affected, label)
 		}
@@ -294,6 +295,14 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	identity, err := p.device.readIdentity(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	profile, err := matchProfile(profiles, p.device.profile.title, identity)
+	if err != nil || profile != p.device.profile {
+		return "", nil, fmt.Errorf("%w: authenticated SODOLA identity changed", switches.ErrConflict)
+	}
 	if len(affected) != 0 {
 		if err := p.device.checkInactivePorts(ctx, affected); err != nil {
 			return "", nil, err
@@ -306,7 +315,12 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 		return "", nil, err
 	}
 	if !p.before.equal(current) {
-		return "", nil, errors.New("stale plan: running VLANs or PVIDs changed; stage a fresh plan")
+		return "", nil, fmt.Errorf("%w: stale plan: running VLANs or PVIDs changed; stage a fresh plan", switches.ErrConflict)
+	}
+	if len(affected) != 0 {
+		if err := p.device.checkInactivePorts(ctx, affected); err != nil {
+			return "", nil, err
+		}
 	}
 	return path, form, nil
 }
@@ -317,19 +331,11 @@ func (p *Plan) Apply(ctx context.Context) (attempted bool, err error) {
 	if p.before.equal(p.desired()) && !p.attempted {
 		return false, nil
 	}
-	currentUser, err := user.Current()
+	lockDir, err := switches.ApplyLockDir()
 	if err != nil {
-		return false, fmt.Errorf("identify current user for apply lock: %w", err)
+		return false, err
 	}
-	// Use the account's home instead of an invocation-specific cache path.
-	account, err := user.LookupId(currentUser.Uid)
-	if err != nil {
-		return false, fmt.Errorf("look up current user for apply lock: %w", err)
-	}
-	if !filepath.IsAbs(account.HomeDir) {
-		return false, errors.New("cannot locate the current account's home for the apply lock")
-	}
-	return p.apply(ctx, filepath.Join(account.HomeDir, ".cache", "switchctl"))
+	return p.apply(ctx, lockDir)
 }
 
 func (p *Plan) apply(ctx context.Context, lockDir string) (bool, error) {
@@ -342,7 +348,7 @@ func (p *Plan) apply(ctx context.Context, lockDir string) (bool, error) {
 		return false, fmt.Errorf("take apply lock: %w", err)
 	}
 	if !locked {
-		return false, errors.New("another SODOLA commit is in progress on this controller")
+		return false, fmt.Errorf("%w: another SODOLA commit is in progress on this controller", switches.ErrConflict)
 	}
 	defer lock.Unlock()
 	path, form, err := p.prepare(ctx)
@@ -353,6 +359,12 @@ func (p *Plan) apply(ctx context.Context, lockDir string) (bool, error) {
 	_, postErr := p.device.request(ctx, path, form.Encode())
 	actual, readErr := p.device.snapshot(ctx)
 	if readErr == nil && actual.equal(p.desired()) {
+		if p.port != nil {
+			p.verifiedStatus, readErr = p.device.interfaceStatus(ctx, p.port.Port)
+			if readErr != nil {
+				return true, fmt.Errorf("write unverified: port status readback failed: %w", readErr)
+			}
+		}
 		return true, nil
 	}
 	if readErr != nil {

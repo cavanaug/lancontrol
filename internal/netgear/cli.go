@@ -81,7 +81,7 @@ func ConnectCLI(ctx context.Context, target string, credentials switches.Credent
 		return nil, err
 	}
 	return &switches.Connection{
-		Session: d, Family: cliFamily, Services: switches.Services{VLAN: d, PortVLAN: d, MAC: d},
+		Session: d, Family: cliFamily, Services: switches.Services{VLAN: d, PortVLAN: d, MAC: d, STP: d},
 	}, nil
 }
 

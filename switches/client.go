@@ -10,7 +10,6 @@ import (
 
 	"github.com/cavanaug/switchctl/internal/drivers"
 	model "github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/webmgmt"
 )
 
 var (
@@ -28,7 +27,11 @@ type (
 	Inventory       = model.Inventory
 	Mutation        = model.Mutation
 	VLANIntent      = model.VLANIntent
+	VLANModeIntent  = model.VLANModeIntent
+	VLANMode        = model.VLANMode
 	InterfaceIntent = model.InterfaceIntent
+	CLIAccessIntent = model.CLIAccessIntent
+	CLIAccess       = model.CLIAccess
 	Result          = model.Result
 )
 
@@ -59,11 +62,6 @@ type Client struct {
 func Connect(ctx context.Context, config Config) (*Client, error) {
 	if config.Password == "" {
 		return nil, fmt.Errorf("%w: password is required", ErrInvalidRequest)
-	}
-	if !strings.HasPrefix(config.Host, "telnet://") {
-		if _, err := webmgmt.Origin(config.Host, config.AllowHTTP); err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrInvalidRequest, err)
-		}
 	}
 	connection, err := drivers.Open(ctx, config.Host, config.AllowHTTP, func(usernameRequired bool) (string, string, error) {
 		if usernameRequired && strings.TrimSpace(config.Username) == "" {
@@ -98,11 +96,14 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	}
 	s := c.connection.Services
 	return map[string]bool{
-		"vlans":           s.VLAN != nil,
-		"interfaces":      s.PortVLAN != nil,
-		"lags":            s.LAG != nil,
-		"vlan_write":      s.VLANWrite != nil,
-		"interface_write": s.InterfaceWrite != nil,
+		"vlans":            s.VLAN != nil,
+		"interfaces":       s.PortVLAN != nil,
+		"lags":             s.LAG != nil,
+		"vlan_write":       s.VLANWrite != nil,
+		"vlan_mode_write":  s.VLANModeWrite != nil,
+		"interface_write":  s.InterfaceWrite != nil,
+		"telnet_cli_write": s.TelnetCLIWrite != nil,
+		"ssh_cli_write":    s.SSHCLIWrite != nil,
 	}, nil
 }
 
@@ -180,26 +181,9 @@ func (c *Client) Interfaces(ctx context.Context) ([]Interface, error) {
 	}
 	interfaces := make([]Interface, 0, len(ports))
 	for _, port := range ports {
-		state := status[port.Port]
-		interfaces = append(interfaces, Interface{
-			Port: port.Port, PVID: &port.PVID, Admission: normalizeAdmission(port.Admission),
-			Enabled: state.Enabled, LinkUp: state.LinkUp,
-		})
+		interfaces = append(interfaces, model.InterfaceFromPort(port, status[port.Port]))
 	}
 	return interfaces, nil
-}
-
-func normalizeAdmission(mode string) string {
-	switch strings.ToLower(mode) {
-	case "all":
-		return "all"
-	case "tag-only", "tagged only", "vlan only":
-		return "tagged-only"
-	case "untag-only", "untagged only":
-		return "untagged-only"
-	default:
-		return ""
-	}
 }
 
 func (c *Client) LAGs(ctx context.Context) ([]LAG, error) {
@@ -221,10 +205,19 @@ func (c *Client) LAGs(ctx context.Context) ([]LAG, error) {
 // ValidateMutation checks the vendor-independent request shape. The driver
 // checks hardware-specific support, field constraints, and live state.
 func ValidateMutation(request Mutation) error {
+	if request.VLANMode != nil && request.Resource != "vlan_mode" {
+		return ErrInvalidRequest
+	}
 	switch request.Resource {
+	case "vlan_mode":
+		if request.Action != "enable" || request.VLANMode == nil || request.VLANMode.Mode != "802.1q" ||
+			request.VLAN != nil || request.Interface != nil || request.TelnetCLI != nil || request.SSHCLI != nil {
+			return ErrInvalidRequest
+		}
 	case "vlan":
 		vlan := request.VLAN
-		if vlan == nil || request.Interface != nil || vlan.ID < 1 || vlan.ID > 4094 {
+		if vlan == nil || request.Interface != nil || request.TelnetCLI != nil || request.SSHCLI != nil ||
+			vlan.ID < 1 || vlan.ID > 4094 {
 			return ErrInvalidRequest
 		}
 		if request.Action != "create" && request.Action != "update" && request.Action != "delete" {
@@ -245,10 +238,20 @@ func ValidateMutation(request Mutation) error {
 		}
 	case "interface":
 		port := request.Interface
-		if request.Action != "update" || port == nil || request.VLAN != nil || strings.TrimSpace(port.Port) == "" {
+		if request.Action != "update" || port == nil || request.VLAN != nil ||
+			request.TelnetCLI != nil || request.SSHCLI != nil || strings.TrimSpace(port.Port) == "" {
 			return ErrInvalidRequest
 		}
 		if port.PVID != nil && (*port.PVID < 1 || *port.PVID > 4094) {
+			return ErrInvalidRequest
+		}
+	case "telnet_cli", "ssh_cli":
+		setting, other := request.TelnetCLI, request.SSHCLI
+		if request.Resource == "ssh_cli" {
+			setting, other = other, setting
+		}
+		if request.Action != "update" || request.VLAN != nil || request.Interface != nil ||
+			setting == nil || setting.Enabled == nil || other != nil {
 			return ErrInvalidRequest
 		}
 	default:
@@ -269,17 +272,7 @@ func (c *Client) mutate(ctx context.Context, request Mutation, apply bool) (Resu
 	if err := ValidateMutation(request); err != nil {
 		return Result{}, err
 	}
-	if err := c.connection.WriteCapabilityError; err != nil {
-		return Result{}, err
-	}
-	mutator := c.connection.VLANWrite
-	if request.Resource == "interface" {
-		mutator = c.connection.InterfaceWrite
-	}
-	if mutator == nil {
-		return Result{}, ErrUnsupported
-	}
-	return mutator.Mutate(ctx, request, apply)
+	return c.connection.Mutate(ctx, request, apply)
 }
 
 func nonNil[T any](rows []T) []T {

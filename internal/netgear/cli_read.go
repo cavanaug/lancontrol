@@ -5,12 +5,82 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 )
+
+var (
+	cliSTPMode   = regexp.MustCompile(`^Spanning tree (enabled|disabled)(?: mode (STP|RSTP|MSTP))?$`)
+	cliSTPBridge = regexp.MustCompile(`^Bridge ID\s+Priority\s+(\d+)$`)
+	cliSTPTimers = regexp.MustCompile(`^Hello Time\s+(\d+) sec\s+Max Age\s+(\d+) sec\s+Forward Delay\s+(\d+) sec$`)
+)
+
+func (d *cliDevice) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
+	text, err := d.show(ctx, "show spanning-tree", " ")
+	if err != nil {
+		return switches.STPStatus{}, err
+	}
+	out := switches.STPStatus{Ports: []switches.STPPort{}}
+	foundMode, inTable := false, false
+	seen := make(map[string]bool)
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if matches := cliSTPMode.FindStringSubmatch(line); matches != nil {
+			foundMode, out.Enabled, out.Version = true, matches[1] == "enabled", matches[2]
+		}
+		if matches := cliSTPBridge.FindStringSubmatch(line); matches != nil {
+			out.Priority = matches[1]
+		}
+		if matches := cliSTPTimers.FindStringSubmatch(line); out.Priority != "" && matches != nil {
+			out.Hello, out.MaxAge, out.Forward = matches[1], matches[2], matches[3]
+		}
+		fields := strings.Fields(line)
+		if slices.Equal(fields, []string{"Name", "State", "Prio.Nbr", "Cost", "Sts", "Role", "EdgePort", "Type"}) {
+			inTable = true
+			continue
+		}
+		if !inTable || len(fields) == 0 || line == d.prompt || strings.Trim(line, "- ") == "" {
+			continue
+		}
+		if len(fields) < 8 {
+			return switches.STPStatus{}, errors.New("unrecognized NETGEAR Telnet spanning tree row")
+		}
+		port := fields[0]
+		if id, ok := strings.CutPrefix(port, "lag"); ok {
+			port = "l" + id
+		}
+		valid := false
+		for i := range d.model.ports + d.model.lags {
+			if port == d.portLabel(i) {
+				valid = true
+				break
+			}
+		}
+		priority, _, hasPriority := strings.Cut(fields[2], ".")
+		if !valid || !hasPriority || seen[port] {
+			return switches.STPStatus{}, errors.New("NETGEAR Telnet returned an invalid spanning tree interface")
+		}
+		seen[port] = true
+		state, role := fields[4], fields[5]
+		if state == "Frw" {
+			state = "Forwarding"
+		}
+		if role == "Desg" {
+			role = "Designated"
+		}
+		out.Ports = append(out.Ports, switches.STPPort{
+			Port: port, State: state, Role: role, PathCost: fields[3], Priority: priority, Edge: fields[6], P2P: strings.Join(fields[7:], " "),
+		})
+	}
+	if !foundMode || out.Enabled && !inTable {
+		return switches.STPStatus{}, errors.New("NETGEAR Telnet spanning tree output is incomplete")
+	}
+	return out, nil
+}
 
 func (d *cliDevice) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	text, err := d.show(ctx, "show vlan 1-4094", " ")

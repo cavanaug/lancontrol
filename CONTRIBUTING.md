@@ -23,8 +23,10 @@ match. Otherwise, implement a new family and register its web opener in
    [`internal/webmgmt/http.go`](internal/webmgmt/http.go). Keep public probes
    bounded and use them to identify the login surface before asking for
    credentials. Return `ErrNoMatch` only when that surface does not identify
-   the family. After recognition, failed authentication, a transport failure,
-   and a mismatched authenticated identity must stop dispatch. Arrange session
+   the family. A bare target can retry over HTTP when the initial public HTTPS
+   probe gets a refused or timed-out TCP connection, or a plain HTTP response.
+   After recognition, failed authentication, a transport failure, and a
+   mismatched authenticated identity must stop dispatch. Arrange session
    cleanup on errors and on close. NETGEAR Telnet takes a separate
    explicit-origin path and qualifies the device after login.
 2. Match on the authenticated model and applicable firmware, hardware, and
@@ -71,11 +73,11 @@ handling paging, command rejection, and incomplete responses.
 ## 2. Qualify the write path separately
 
 Enable a write service only after qualifying the exact profile, supported
-fields, native write behavior, and verification rules. `--apply` is caller
-opt-in; it cannot enable a service a profile does not expose.
+fields, native write behavior, and verification rules. An explicit write
+command cannot enable a service a profile does not expose.
 
 - **Console:** `VLANEdit` and `PortEdit` create local, typed candidates.
-  [`configure.go`](configure.go) controls staging, `commit check`, and
+  [`configure.go`](configure.go) controls staging, `commit --dry-run`, and
   `commit`. Follow [`internal/hrui/write.go`](internal/hrui/write.go) and
   [`internal/hrui/protection.go`](internal/hrui/protection.go) for the
   driver's side of this flow, including stale baseline rejection.

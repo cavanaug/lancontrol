@@ -155,6 +155,8 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				io.WriteString(w, `]}}`)
 			case "lldp_neighbor":
 				io.WriteString(w, `{"data":{"neighbors":[{"chassisId":"02:11:22:33:44:55","localPort":7,"sysName":"lab-peer","portID":"g7"}]}}`)
+			case "mac_tbl":
+				io.WriteString(w, `{"data":{"totalNum":2,"macs":[{"mac":"02:00:00:00:00:02","port":0,"status":0,"vid":42},{"mac":"02:00:00:00:00:01","port":-1,"status":2,"vid":1}]}}`)
 			case "vlan_conf", "vlan_status":
 				io.WriteString(w, `{"data":{"vlans":[{"vlan":1,"name":"Default","mbrs":"g1 - g8, l1 - l8"},{"vlan":42,"name":"Lab","mbrs":"g1"}]}}`)
 			case "vlan_intf":
@@ -195,7 +197,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	}
 	defer connection.Close()
 	if prompts != 1 || connection.Identity().Model != "GS308T" || connection.Identity().Firmware != "1.0.5.12" ||
-		connection.VLANEdit != nil || connection.PortEdit != nil {
+		connection.VLANEdit == nil || connection.PortEdit == nil {
 		t.Fatal("unexpected GS308T profile")
 	}
 	ports, err := connection.Status.PortStatus(ctx)
@@ -205,6 +207,14 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	neighbors, err := connection.LLDP.LLDPNeighbors(ctx)
 	if err != nil || len(neighbors) != 1 || neighbors[0].LocalPort != "g8" || neighbors[0].RemotePort != "g7" {
 		t.Fatalf("unexpected LLDP neighbors: %+v, %v", neighbors, err)
+	}
+	if connection.MAC == nil {
+		t.Fatal("qualified GS308T web profile has no MAC table")
+	}
+	macs, err := connection.MAC.MACTable(ctx)
+	if err != nil || len(macs) != 2 || macs[0].Port != "g1" || macs[0].Type != "Learned" ||
+		macs[1].Port != "CPU" || macs[1].Type != "Management" {
+		t.Fatalf("unexpected MAC table: %+v, %v", macs, err)
 	}
 	if connection.VLAN == nil || connection.PortVLAN == nil {
 		t.Fatal("VLAN read services missing")

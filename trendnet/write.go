@@ -24,13 +24,15 @@ type VLANIntent struct {
 	ID               int
 	Name             string
 	Tagged, Untagged *[]int
+	Expected         *VLAN // ID zero represents an absent VLAN.
 }
 
 type InterfaceIntent struct {
-	Port        int
-	PVID        *int
-	Description *string
-	Enabled     *bool
+	Port         int
+	PVID         *int
+	Description  *string
+	Enabled      *bool
+	ExpectedPVID *int
 }
 
 // Transition describes one native row before and after a proposed or verified
@@ -122,7 +124,7 @@ func (c *Client) SetVLAN(ctx context.Context, input VLANIntent, create bool) (VL
 func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string, apply bool) (Transition[VLAN], error) {
 	var result Transition[VLAN]
 	if action == "delete" {
-		return c.changeDeleteVLAN(ctx, input.ID, apply)
+		return c.changeDeleteVLAN(ctx, input.ID, apply, input.Expected)
 	}
 	create := action == "create"
 	if !create && action != "update" {
@@ -133,6 +135,9 @@ func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string
 	}
 	err := c.change(ctx, apply, func(s *session, before State) error {
 		old, present := before.VLANs[input.ID]
+		if input.Expected != nil && !vlanEqual(old, *input.Expected) {
+			return fmt.Errorf("%w: staged VLAN changed; abort and restage", ErrConflict)
+		}
 		if present && create {
 			return fmt.Errorf("%w: VLAN already exists; import it instead of creating it", ErrConflict)
 		}
@@ -220,17 +225,20 @@ func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string
 }
 
 func (c *Client) DeleteVLAN(ctx context.Context, id int) error {
-	_, err := c.changeDeleteVLAN(ctx, id, true)
+	_, err := c.changeDeleteVLAN(ctx, id, true, nil)
 	return err
 }
 
-func (c *Client) changeDeleteVLAN(ctx context.Context, id int, apply bool) (Transition[VLAN], error) {
+func (c *Client) changeDeleteVLAN(ctx context.Context, id int, apply bool, expected *VLAN) (Transition[VLAN], error) {
 	var result Transition[VLAN]
 	if !validVID(id) || id == 1 {
 		return result, fmt.Errorf("%w: only non-default VLAN IDs 2–4094 can be deleted", ErrInvalidIntent)
 	}
 	err := c.change(ctx, apply, func(s *session, before State) error {
 		old, exists := before.VLANs[id]
+		if expected != nil && !vlanEqual(old, *expected) {
+			return fmt.Errorf("%w: staged VLAN changed; abort and restage", ErrConflict)
+		}
 		if !exists {
 			return nil
 		}
@@ -286,6 +294,9 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 	}
 	err := c.change(ctx, apply, func(s *session, before State) error {
 		current := before.Interfaces[in.Port]
+		if in.ExpectedPVID != nil && current.PVID != *in.ExpectedPVID {
+			return fmt.Errorf("%w: staged PVID changed; abort and restage", ErrConflict)
+		}
 		original := current
 		desired := current
 		if in.PVID != nil {
@@ -465,25 +476,47 @@ func (s *session) preflight(ctx context.Context, before State, ports []int) erro
 	if err := s.client.qualifyWriteUI(ctx); err != nil {
 		return err
 	}
+	if _, err := s.startupBackup(ctx); err != nil {
+		return err
+	}
+	return s.checkFresh(ctx, before, ports)
+}
+
+// NativeBackup downloads the currently selected startup slot.
+func (c *Client) NativeBackup(ctx context.Context) ([]byte, error) {
+	return readQualified(ctx, c, func(s *session) ([]byte, error) { return s.startupBackup(ctx) })
+}
+
+func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
 	var config struct {
 		Slot number `json:"configCurrStartUpConfigID"`
 	}
 	if err := s.get(ctx, "sysConfig", &config); err != nil {
-		return err
+		return nil, err
 	}
 	if config.Slot != 1 && config.Slot != 2 {
-		return errors.New("unrecognized TRENDnet startup slot")
+		return nil, errors.New("unrecognized TRENDnet startup slot")
 	}
 	// issN.conf is binary; validate the model marker and checksum without
 	// persisting or exposing any of its contents.
 	image, err := s.client.request(ctx, fmt.Sprintf("/iss%d.conf", config.Slot), url.Values{"Gambit": {s.token}}.Encode(), "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !validImage(image) {
+	if err := ValidateStartupBackup(image); err != nil {
+		return nil, err
+	}
+	return image, nil
+}
+
+const MaxStartupBackupBytes = maxBody
+
+// ValidateStartupBackup checks the TEG-3284WS model marker and checksum.
+func ValidateStartupBackup(image []byte) error {
+	if len(image) > MaxStartupBackupBytes || !validImage(image) {
 		return errors.New("could not qualify the TRENDnet startup image")
 	}
-	return s.checkFresh(ctx, before, ports)
+	return nil
 }
 
 func (s *session) checkFresh(ctx context.Context, before State, ports []int) error {

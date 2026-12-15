@@ -2,8 +2,9 @@ package hrui
 
 import (
 	"context"
-	"errors"
 	"fmt"
+
+	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 func (d *Device) checkInactivePorts(ctx context.Context, affected []string) error {
@@ -12,7 +13,7 @@ func (d *Device) checkInactivePorts(ctx context.Context, affected []string) erro
 		return err
 	}
 	if len(trunks) != 0 {
-		return errors.New("physical port edits require an empty link aggregation table")
+		return fmt.Errorf("%w: physical port edits require an empty link aggregation table", switches.ErrConflict)
 	}
 
 	ports, err := d.PortStatus(ctx)
@@ -25,7 +26,7 @@ func (d *Device) checkInactivePorts(ctx context.Context, affected []string) erro
 	}
 	for _, port := range affected {
 		if links[port] != "Link Down" {
-			return fmt.Errorf("port %s is active or its link is not confirmed down", port)
+			return fmt.Errorf("%w: port %s is active or its link is not confirmed down", switches.ErrConflict, port)
 		}
 	}
 	return nil

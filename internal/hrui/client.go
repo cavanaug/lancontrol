@@ -119,11 +119,7 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 
 	// Reading the root or login page again can reset the session. Verify
 	// authentication using the actual system-info page instead.
-	info, err := d.readPage(ctx, "/info.cgi")
-	if err != nil {
-		return fmt.Errorf("read authenticated system information: %w", err)
-	}
-	identity, err := parseIdentity(info)
+	identity, err := d.readIdentity(ctx)
 	if err != nil {
 		return err
 	}
@@ -133,6 +129,14 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 	}
 	d.identity = d.profile.identity
 	return nil
+}
+
+func (d *Device) readIdentity(ctx context.Context) (Identity, error) {
+	info, err := d.readPage(ctx, "/info.cgi")
+	if err != nil {
+		return Identity{}, fmt.Errorf("read authenticated system information: %w", err)
+	}
+	return parseIdentity(info)
 }
 
 func (d *Device) readPage(ctx context.Context, path string) (*goquery.Document, error) {
@@ -198,6 +202,14 @@ func (d *Device) requestBytes(ctx context.Context, path, form string, limit int6
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if path == loginPath && method == http.MethodGet {
+			if d.origin.Scheme == "https" && webmgmt.CanTryHTTP(err) {
+				return nil, webmgmt.ErrHTTPSUnavailable
+			}
+			if d.origin.Scheme == "http" && errors.Is(err, io.EOF) {
+				return nil, webmgmt.ErrProbeClosed
+			}
 		}
 		// Transport errors can contain remote response headers, including an
 		// invalid redirect target. Never copy those strings to the console.

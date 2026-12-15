@@ -1,0 +1,263 @@
+package trendnetrest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+)
+
+type nativeVLAN struct {
+	ID        int     `json:"vlanID"`
+	Name      *string `json:"vlanName"`
+	Tagged    *string `json:"tagged_ports"`
+	Untagged  *string `json:"untagged_ports"`
+	Forbidden *string `json:"forbidden_ports"`
+	Advertise *bool   `json:"advertise_state"`
+}
+
+func (d *device) nativeVLANs(ctx context.Context) ([]nativeVLAN, error) {
+	var reply struct {
+		VLANs []nativeVLAN `json:"vlanConfs"`
+	}
+	if err := d.get(ctx, "/api/customize_vlan", &reply); err != nil {
+		return nil, err
+	}
+	return reply.VLANs, nil
+}
+
+func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
+	rows, err := d.nativeVLANs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeVLANs(rows)
+}
+
+func decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
+	if len(rows) == 0 {
+		return nil, errors.New("TRENDnet returned no VLAN rows")
+	}
+	vlans := make([]switches.VLAN, 0, len(rows))
+	seenVLAN := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		if !validVLAN(row.ID) || seenVLAN[row.ID] || row.Name == nil ||
+			row.Tagged == nil || row.Untagged == nil || row.Forbidden == nil {
+			return nil, errors.New("TRENDnet returned an invalid or duplicate VLAN row")
+		}
+		seenVLAN[row.ID] = true
+		var seenMember [physicalPorts + trunkPorts + 1]bool
+		tagged, errTagged := vlanMembers(*row.Tagged, &seenMember)
+		untagged, errUntagged := vlanMembers(*row.Untagged, &seenMember)
+		_, errForbidden := vlanMembers(*row.Forbidden, &seenMember)
+		if errTagged != nil || errUntagged != nil || errForbidden != nil {
+			return nil, fmt.Errorf("TRENDnet returned invalid membership for VLAN %d", row.ID)
+		}
+		vlans = append(vlans, switches.VLAN{ID: row.ID, Name: *row.Name, Tagged: tagged, Untagged: untagged})
+	}
+	if !seenVLAN[1] {
+		return nil, errors.New("TRENDnet VLAN table is missing default VLAN 1")
+	}
+	slices.SortFunc(vlans, func(a, b switches.VLAN) int { return a.ID - b.ID })
+	return vlans, nil
+}
+
+func validVLAN(id int) bool { return id >= 1 && id <= 4094 }
+
+// portNumber gives logical trunks their own range after the physical ports.
+func portNumber(id string) int {
+	digits, trunk := strings.CutPrefix(id, "t")
+	number, err := strconv.Atoi(digits)
+	if err != nil || number < 1 || strconv.Itoa(number) != digits {
+		return 0
+	}
+	if trunk && number <= trunkPorts {
+		return physicalPorts + number
+	}
+	if !trunk && number <= physicalPorts {
+		return number
+	}
+	return 0
+}
+
+func vlanMembers(text string, seen *[physicalPorts + trunkPorts + 1]bool) ([]string, error) {
+	members := make([]string, 0)
+	if text == "" {
+		return members, nil
+	}
+	for _, entry := range strings.Split(text, ",") {
+		first, last, isRange := strings.Cut(entry, "-")
+		start := portNumber(first)
+		end := start
+		if isRange {
+			end = portNumber(last)
+		}
+		if start == 0 || end == 0 || (start > physicalPorts) != (end > physicalPorts) {
+			return nil, errors.New("invalid VLAN port or range")
+		}
+		if end < start {
+			start, end = end, start
+		}
+		for number := start; number <= end; number++ {
+			if seen[number] {
+				return nil, errors.New("duplicate VLAN port")
+			}
+			seen[number] = true
+			id := strconv.Itoa(number)
+			if number > physicalPorts {
+				id = "t" + strconv.Itoa(number-physicalPorts)
+			}
+			members = append(members, id)
+		}
+	}
+	return members, nil
+}
+
+type port struct {
+	vlan   switches.PortVLAN
+	status switches.PortStatus
+}
+
+var admissionModes = map[string]string{
+	"acceptAll": "All", "taggedOnly": "Tagged Only", "untaggedOnly": "Untagged Only",
+}
+
+var speedModes = map[string]string{
+	"Auto": "Auto", "ExtSpeed": "Extended",
+	"10G": "10Gbps Full", "5G": "5Gbps Full", "2_5G": "2.5Gbps Full", "1G": "1Gbps Full",
+	"100M_H": "100Mbps Half", "100M_F": "100Mbps Full", "10M_H": "10Mbps Half", "10M_F": "10Mbps Full",
+}
+
+type nativePort struct {
+	ID          string  `json:"portID"`
+	PVID        int     `json:"pvid"`
+	Admission   string  `json:"acceptFrameType"`
+	Enabled     *bool   `json:"enable"`
+	Description *string `json:"description"`
+	ConfigSpeed string  `json:"linkSpeedConf"`
+	LinkSpeed   string  `json:"linkSpeed"`
+	FlowControl *bool   `json:"flowControl"`
+	Ingress     *bool   `json:"ingressFilter"`
+	Isolation   *bool   `json:"isolation"`
+	Priority    *int    `json:"802_1p"`
+	MTU         *int    `json:"mtu"`
+	SecurityMax *int    `json:"portSecMaxCount"`
+	EAP         *bool   `json:"eapPassthrough,omitempty"`
+	Tagged      *string `json:"tagged_vlans"`
+	Untagged    *string `json:"untagged_vlans"`
+}
+
+func (d *device) nativePorts(ctx context.Context) ([]nativePort, error) {
+	var reply struct {
+		Ports []nativePort `json:"portConfs"`
+	}
+	if err := d.get(ctx, "/api/ports", &reply); err != nil {
+		return nil, err
+	}
+	return reply.Ports, nil
+}
+
+func (d *device) ports(ctx context.Context) ([]port, error) {
+	rows, err := d.nativePorts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodePorts(rows)
+}
+
+func decodePorts(rows []nativePort) ([]port, error) {
+	ports := make([]port, physicalPorts)
+	var seen [physicalPorts + trunkPorts + 1]bool
+	for _, row := range rows {
+		number := portNumber(row.ID)
+		if number == 0 || seen[number] {
+			return nil, errors.New("TRENDnet returned an invalid or duplicate port ID")
+		}
+		seen[number] = true
+		if number > physicalPorts {
+			continue
+		}
+		admission := admissionModes[row.Admission]
+		speed := speedModes[row.ConfigSpeed]
+		if !validVLAN(row.PVID) || admission == "" || speed == "" ||
+			row.Enabled == nil || row.Description == nil || row.FlowControl == nil {
+			return nil, fmt.Errorf("TRENDnet returned incomplete or invalid settings for port %d", number)
+		}
+		negotiated := speedModes[row.LinkSpeed]
+		linkUp := row.LinkSpeed != "Disabled" && row.LinkSpeed != "Disconnected"
+		if linkUp && (negotiated == "" || row.LinkSpeed == "Auto" || row.LinkSpeed == "ExtSpeed") {
+			return nil, fmt.Errorf("TRENDnet returned an unrecognized link state for port %d", number)
+		}
+		admin, flow := "Disabled", "Off"
+		if *row.Enabled {
+			admin = "Enabled"
+		}
+		if *row.FlowControl {
+			flow = "On"
+		}
+		ports[number-1] = port{
+			vlan: switches.PortVLAN{Port: row.ID, PVID: row.PVID, Admission: admission},
+			status: switches.PortStatus{
+				Port: row.ID, Admin: admin, Speed: speed, Negotiated: negotiated, FlowControl: flow,
+				Enabled: row.Enabled, LinkUp: &linkUp, Description: row.Description,
+			},
+		}
+	}
+	for number := 1; number <= physicalPorts; number++ {
+		if !seen[number] {
+			return nil, fmt.Errorf("TRENDnet port table is missing physical port %d", number)
+		}
+	}
+	return ports, nil
+}
+
+func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
+	ports, err := d.ports(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]switches.PortVLAN, 0, len(ports))
+	for _, port := range ports {
+		rows = append(rows, port.vlan)
+	}
+	return rows, nil
+}
+
+func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
+	ports, err := d.ports(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]switches.PortStatus, 0, len(ports))
+	for _, port := range ports {
+		rows = append(rows, port.status)
+	}
+	return rows, nil
+}
+
+func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
+	vlans, err := d.VLANs(ctx)
+	if err != nil {
+		return switches.Inventory{}, err
+	}
+	ports, err := d.ports(ctx)
+	if err != nil {
+		return switches.Inventory{}, err
+	}
+	knownVLANs := make(map[int]bool, len(vlans))
+	for _, vlan := range vlans {
+		knownVLANs[vlan.ID] = true
+	}
+	interfaces := make([]switches.Interface, 0, len(ports))
+	for _, port := range ports {
+		if !knownVLANs[port.vlan.PVID] {
+			return switches.Inventory{}, fmt.Errorf("TRENDnet inventory is inconsistent: port %s has PVID %d, absent from the VLAN table", port.vlan.Port, port.vlan.PVID)
+		}
+		interfaces = append(interfaces, switches.InterfaceFromPort(port.vlan, port.status))
+	}
+	return switches.Inventory{VLANs: vlans, Interfaces: interfaces, LAGs: []switches.Aggregate{}}, nil
+}
