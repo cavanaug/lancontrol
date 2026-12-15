@@ -16,7 +16,8 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 	if err != nil {
 		return writeState{}, err
 	}
-	vlans, err := decodeVLANs(rows)
+	p := d.profile
+	vlans, err := p.decodeVLANs(rows)
 	if err != nil {
 		return writeState{}, err
 	}
@@ -39,21 +40,20 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 		}
 		status[row.ID] = row.Status
 	}
-	state := writeState{vlans: make(map[int]writeVLAN, len(vlans))}
+	state := writeState{profile: p, vlans: make(map[int]writeVLAN, len(vlans))}
 	for _, row := range rows {
 		if row.Advertise == nil || status[row.ID] == "" {
 			return writeState{}, errors.New("TRENDnet VLAN write metadata is missing")
 		}
-		var seen [physicalPorts + trunkPorts + 1]bool
-		forbidden, err := vlanMembers(*row.Forbidden, &seen)
+		forbidden, err := p.vlanMembers(*row.Forbidden, p.portSet())
 		if err != nil {
 			return writeState{}, err
 		}
-		state.vlans[row.ID] = writeVLAN{advertise: *row.Advertise, forbidden: orderedPorts(forbidden), static: status[row.ID] == "Static"}
+		state.vlans[row.ID] = writeVLAN{advertise: *row.Advertise, forbidden: p.orderedPorts(forbidden), static: status[row.ID] == "Static"}
 	}
 	for _, row := range vlans {
 		entry := state.vlans[row.ID]
-		row.Tagged, row.Untagged = orderedPorts(row.Tagged), orderedPorts(row.Untagged)
+		row.Tagged, row.Untagged = p.orderedPorts(row.Tagged), p.orderedPorts(row.Untagged)
 		entry.VLAN = row
 		state.vlans[row.ID] = entry
 	}
@@ -67,12 +67,12 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 	if err != nil {
 		return writeState{}, err
 	}
-	if _, err := decodePorts(ports); err != nil {
+	if _, err := p.decodePorts(ports); err != nil {
 		return writeState{}, err
 	}
 	state.ports = make(map[string]nativePort, len(ports))
 	for _, row := range ports {
-		if portNumber(row.ID) <= physicalPorts {
+		if p.portNumber(row.ID) <= p.physicalPorts {
 			if _, ok := state.vlans[row.PVID]; !ok || row.Ingress == nil || row.Isolation == nil ||
 				row.Priority == nil || *row.Priority < 0 || *row.Priority > 7 || row.MTU == nil ||
 				row.SecurityMax == nil || row.Tagged == nil || row.Untagged == nil {
@@ -80,6 +80,15 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 			}
 		}
 		state.ports[row.ID] = row
+	}
+	if p.draft {
+		for id := range state.ports {
+			if p.portNumber(id) <= p.physicalPorts {
+				if err := state.checkMembershipViews(id); err != nil {
+					return writeState{}, err
+				}
+			}
+		}
 	}
 	return state, nil
 }
@@ -89,6 +98,7 @@ type vlanBinding struct {
 }
 
 func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[string]bool, error) {
+	p := d.profile
 	var mgmt struct {
 		Interface struct {
 			ID     int     `json:"vlanID"`
@@ -125,7 +135,7 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 		path string
 		out  any
 	}{
-		{"/api/system/settings/mgmtinterface", &mgmt},
+		{managementIPv4Path, &mgmt},
 		{"/api/system/settings/network", &ipv4},
 		{"/api/system/settings/network/ipv6", &ipv6},
 		{"/api/system/settings/mgmtinterface/ipv6/advanced", &mgmtIPv6},
@@ -137,7 +147,7 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 		}
 	}
 	if !validVLAN(mgmt.Interface.ID) || mgmt.Interface.Uplink == nil || ipv4.Interfaces == nil || ipv6.Interfaces == nil ||
-		mgmtIPv6.Interface.Addresses == nil || voice.Settings.Mode == "" || len(lag.Settings.Groups) != trunkPorts {
+		mgmtIPv6.Interface.Addresses == nil || voice.Settings.Mode == "" || len(lag.Settings.Groups) != p.trunkPorts {
 		return nil, nil, errors.New("TRENDnet VLAN protection metadata is incomplete")
 	}
 	protected := map[int]bool{1: true, mgmt.Interface.ID: true}
@@ -156,35 +166,60 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 		protected[voice.Settings.ID] = true
 	}
 	blocked := make(map[string]bool)
-	if portNumber(*mgmt.Interface.Uplink) == 0 {
+	if p.portNumber(*mgmt.Interface.Uplink) == 0 {
 		return nil, nil, errors.New("TRENDnet returned an unknown management uplink")
 	}
 	blocked[*mgmt.Interface.Uplink] = true
 	seen := make(map[int]bool)
 	for _, group := range lag.Settings.Groups {
-		if group.ID < 1 || group.ID > trunkPorts || seen[group.ID] || group.Members == nil || group.Active == nil {
+		if group.ID < 1 || group.ID > p.trunkPorts || seen[group.ID] || group.Members == nil || group.Active == nil {
 			return nil, nil, errors.New("TRENDnet aggregation metadata is incomplete")
 		}
 		seen[group.ID] = true
 		for _, members := range []string{*group.Members, *group.Active} {
-			var memberSet [physicalPorts + trunkPorts + 1]bool
-			ports, err := vlanMembers(members, &memberSet)
+			ports, err := p.vlanMembers(members, p.portSet())
 			if err != nil {
 				return nil, nil, err
 			}
 			for _, id := range ports {
-				if portNumber(id) > physicalPorts {
+				if p.portNumber(id) > p.physicalPorts {
 					return nil, nil, errors.New("TRENDnet aggregation contains an invalid member")
 				}
 				blocked[id] = true
 			}
 		}
 	}
+	if p.draft {
+		var reply struct {
+			Config struct {
+				Enabled *bool `json:"gvrpState"`
+			} `json:"gvrpConfs"`
+		}
+		if err := d.get(ctx, "/api/gvrp", &reply); err != nil {
+			return nil, nil, err
+		}
+		if reply.Config.Enabled == nil || *reply.Config.Enabled {
+			return nil, nil, fmt.Errorf("%w: TRENDnet GVRP must be confirmed disabled", switches.ErrConflict)
+		}
+	}
+	if p.vtp {
+		var reply struct {
+			Config struct {
+				Enabled *bool `json:"vtpState"`
+			} `json:"vtpConfs"`
+		}
+		if err := d.get(ctx, "/api/vlans/vtp", &reply); err != nil {
+			return nil, nil, err
+		}
+		if reply.Config.Enabled == nil || *reply.Config.Enabled {
+			return nil, nil, fmt.Errorf("%w: TRENDnet VLAN trunking protocol must be confirmed disabled", switches.ErrConflict)
+		}
+	}
 	return protected, blocked, nil
 }
 
-func orderedPorts(ports []string) []string {
-	slices.SortFunc(ports, func(a, b string) int { return portNumber(a) - portNumber(b) })
+func (p portLayout) orderedPorts(ports []string) []string {
+	slices.SortFunc(ports, func(a, b string) int { return p.portNumber(a) - p.portNumber(b) })
 	return ports
 }
 

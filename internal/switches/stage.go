@@ -102,10 +102,7 @@ func (p *stagedVLAN) Change() Change {
 		return Change{}
 	}
 	if p.before.ID == 0 {
-		if p.after.Name != "" || len(p.after.Tagged)+len(p.after.Untagged) != 0 {
-			return Change{AfterVLAN: &p.after}
-		}
-		return Change{}
+		return Change{AfterVLAN: &p.after}
 	}
 	if equalVLAN(p.before, p.after) {
 		return Change{}
@@ -135,13 +132,26 @@ func (p *stagedVLAN) mutation() Mutation {
 }
 
 func (p *stagedVLAN) Check(ctx context.Context) error {
+	if err := p.checkCreateName(); err != nil {
+		return err
+	}
 	_, err := p.conn.Mutate(ctx, p.mutation(), false)
 	return err
 }
 
 func (p *stagedVLAN) Apply(ctx context.Context) (bool, error) {
+	if err := p.checkCreateName(); err != nil {
+		return false, err
+	}
 	result, err := p.conn.Mutate(ctx, p.mutation(), true)
 	return result.Changed || errors.Is(err, ErrApplyUncertain), err
+}
+
+func (p *stagedVLAN) checkCreateName() error {
+	if !p.remove && p.before.ID == 0 && p.after.Name == "" {
+		return fmt.Errorf("%w: set a name before creating VLAN %d on this profile", ErrInvalidRequest, p.after.ID)
+	}
+	return nil
 }
 
 type stagedPort struct {

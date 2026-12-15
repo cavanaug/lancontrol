@@ -6,14 +6,14 @@ import (
 )
 
 func TestNativePortBitmap(t *testing.T) {
-	got, err := decodePorts("80:80:00:10:00:00:00:00")
+	got, err := decodePorts("80:80:00:10:00:00:00:00", 28, 8)
 	if err != nil || !reflect.DeepEqual(got, []int{1, 9, 28}) {
 		t.Fatalf("physical membership: %v, %v", got, err)
 	}
 	if encoded := encodePorts(got); encoded != "8080001000000000" {
 		t.Fatalf("write bitmap: %s", encoded)
 	}
-	if _, err := decodePorts("00:00:00:08:00:00:00:00"); err == nil {
+	if _, err := decodePorts("00:00:00:08:00:00:00:00", 28, 8); err == nil {
 		t.Fatal("logical port must not be mistaken for a physical port")
 	}
 }
@@ -59,11 +59,11 @@ func TestWriteGuardsRejectActiveAggregatedAndProtectedPorts(t *testing.T) {
 		LAGs: []LAG{{ID: 1, Members: []int{3}}},
 	}
 	for _, port := range []int{1, 2, 3} {
-		if err := checkPorts(state, []int{port}); err == nil {
+		if err := stock.checkPorts(state, []int{port}); err == nil {
 			t.Errorf("guard accepted port %d", port)
 		}
 	}
-	if err := checkPorts(state, []int{4}); err != nil {
+	if err := stock.checkPorts(state, []int{4}); err != nil {
 		t.Fatalf("disconnected, unaggregated port: %v", err)
 	}
 }

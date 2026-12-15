@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,30 +17,34 @@ import (
 type VLAN = switches.VLAN
 type PortVLAN = switches.PortVLAN
 
-func parseIdentity(page *goquery.Document) (Identity, error) {
+func parseIdentity(page *goquery.Document) (Identity, string, error) {
 	values := map[string]string{}
 	for _, row := range page.Find("table tr").EachIter() {
 		cells := row.ChildrenFiltered("td")
 		for i, header := range row.ChildrenFiltered("th").EachIter() {
 			label := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(header.Text()), ":"))
 			switch label {
-			case "device model", "hardware version", "firmware version":
+			case "device model", "hardware version", "firmware version", "mac address":
 				cell := cells.Eq(i)
 				value := strings.TrimSpace(cell.Text())
 				if value == "" {
 					value = strings.TrimSpace(cell.Find("input").AttrOr("value", ""))
 				}
 				if previous := values[label]; previous != "" && previous != value {
-					return Identity{}, errors.New("conflicting switch identity fields")
+					return Identity{}, "", errors.New("conflicting switch identity fields")
 				}
 				values[label] = value
 			}
 		}
 	}
 	if values["device model"] == "" || values["hardware version"] == "" || values["firmware version"] == "" {
-		return Identity{}, errors.New("system information did not report model, hardware, and firmware")
+		return Identity{}, "", errors.New("system information did not report model, hardware, and firmware")
 	}
-	return Identity{Model: values["device model"], Hardware: values["hardware version"], Firmware: values["firmware version"]}, nil
+	mac := ""
+	if addr, err := net.ParseMAC(values["mac address"]); err == nil && len(addr) == 6 {
+		mac = addr.String()
+	}
+	return Identity{Model: values["device model"], Hardware: values["hardware version"], Firmware: values["firmware version"]}, mac, nil
 }
 
 func (d *Device) VLANs(ctx context.Context) ([]VLAN, error) {

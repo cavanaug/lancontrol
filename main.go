@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/chzyer/readline"
 	"golang.org/x/term"
 
 	"github.com/cavanaug/switchctl/internal/drivers"
@@ -45,18 +46,23 @@ func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer)
 	flags.SetOutput(errOut)
 	showVersion := flags.Bool("version", false, "print the switchctl version and exit")
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for bare switch hosts")
+	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
+	editingMode := flags.String("editing-mode", "auto", "interactive editing mode: auto, emacs, or vi")
 	flags.Bool("apply", false, "") // Legacy shell flag; commit now authorizes the write.
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Usage:
   switchctl --version
-  switchctl [shell] [--allow-http]
-  switchctl [--allow-http] connect HOST [USERNAME]
+  switchctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE]
+  switchctl [--allow-http] [--verified-only] [--editing-mode MODE] connect HOST [USERNAME]
   switchctl command [--dry-run] --host HOST COMMAND
   switchctl api [--dry-run] --host HOST < mutation.json
-  switchctl api {snapshot|device|vlans|interfaces|lags} --host HOST
+  switchctl api {snapshot|device|vlans|interfaces|lags|management_ipv4} --host HOST
   switchctl show config --model MODEL --file BACKUP
 
 Bare hosts detect HTTP or HTTPS. Use an explicit http:// or https:// URL to force the scheme.
+OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
+JetStream local replay uses jetstream-fixture:///absolute/directory.
+Editing modes are auto (from $EDITOR), emacs, and vi.
 See command --help or api --help for details.`)
 	}
 	if err := flags.Parse(args); err != nil {
@@ -77,13 +83,6 @@ See command --help or api --help for details.`)
 	if len(args) > 0 && args[0] == "show" {
 		return showBackup(args[1:], out, errOut)
 	}
-	c := console{
-		out:       out,
-		in:        bufio.NewScanner(in),
-		stdin:     in,
-		allowHTTP: *allowHTTP,
-	}
-	defer c.disconnect()
 	if len(args) > 0 {
 		if args[0] != "connect" {
 			return errors.New("unknown subcommand; see --help")
@@ -92,6 +91,27 @@ See command --help or api --help for details.`)
 			fmt.Fprintln(out, connectUsage)
 			return nil
 		}
+	}
+	vi, err := shellViMode(*editingMode, os.Getenv("EDITOR"))
+	if err != nil {
+		return err
+	}
+	c := console{
+		out:          out,
+		in:           bufio.NewScanner(in),
+		stdin:        in,
+		allowHTTP:    *allowHTTP,
+		verifiedOnly: *verifiedOnly,
+	}
+	defer c.disconnect()
+	cleanup, err := c.startEditor(vi, errOut)
+	if err != nil {
+		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if len(args) > 0 {
 		if err := c.connect(ctx, args[1:]); err != nil {
 			return err
 		}
@@ -100,49 +120,53 @@ See command --help or api --help for details.`)
 }
 
 type console struct {
-	out         io.Writer
-	in          *bufio.Scanner
-	stdin       *os.File
-	allowHTTP   bool
-	device      *switches.Connection
-	configuring bool
-	plan        switches.Plan
-	configMode  string
+	out           io.Writer
+	in            *bufio.Scanner
+	stdin         *os.File
+	editor        *readline.Instance
+	allowHTTP     bool
+	verifiedOnly  bool
+	device        *switches.Connection
+	credentials   switches.Credentials
+	promptHost    string
+	promptUser    string
+	configuring   bool
+	plan          switches.Plan
+	configMode    string
+	configSession string
+	stagedTarget  string
 }
 
 func (c *console) loop(ctx context.Context) error {
 	interactive := term.IsTerminal(int(c.stdin.Fd()))
 	for {
+		prompt := ""
 		if interactive {
-			prompt := "switchctl"
-			if c.device != nil {
-				prompt = c.device.Identity().Model
-			}
-			if c.configuring {
-				mode := c.configMode
-				if mode == "" {
-					mode = "config"
-				}
-				prompt += "(" + mode + ")"
-			}
-			fmt.Fprintf(c.out, "%s# ", prompt)
+			prompt = c.prompt()
 		}
-		if !c.in.Scan() {
-			if c.in.Err() == nil && c.pending() {
+		line, err := c.readLine(prompt)
+		if errors.Is(err, readline.ErrInterrupt) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if c.pending() {
 				if !interactive {
 					return errors.New("input ended with unapplied changes")
 				}
 				fmt.Fprintln(c.out, "\nPending changes discarded.")
 			}
-			return c.in.Err()
+			return nil
 		}
-		words := strings.Fields(c.in.Text())
+		if err != nil {
+			return err
+		}
+		words := strings.Fields(line)
 		if len(words) == 0 {
 			continue
 		}
 		if len(words) == 1 && (strings.EqualFold(words[0], "exit") || strings.EqualFold(words[0], "quit")) {
 			if c.configuring {
-				c.configuring = false
+				c.exitConfiguration()
 				continue
 			}
 			if !c.pending() {
@@ -193,7 +217,9 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 	if c.device != nil {
 		return errors.New("disconnect from the current switch first")
 	}
-	device, err := drivers.Open(ctx, args[0], c.allowHTTP, func(usernameRequired bool) (string, string, error) {
+	var loginUsername, loginPassword string
+	options := drivers.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly}
+	device, err := drivers.Open(ctx, args[0], options, func(usernameRequired bool) (string, string, error) {
 		username := ""
 		switch {
 		case len(args) == 2:
@@ -202,22 +228,50 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 			if !term.IsTerminal(int(c.stdin.Fd())) {
 				return "", "", errors.New("provide a username when running without a terminal")
 			}
-			fmt.Fprint(c.out, "Username: ")
-			if !c.in.Scan() {
+			var line string
+			var err error
+			if c.editor != nil {
+				line, err = c.readTerminalPrompt("Username: ", false)
+			} else {
+				line, err = c.readLine("Username: ")
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					fmt.Fprintln(c.out)
+				}
 				return "", "", errors.New("could not read username")
 			}
-			username = strings.TrimSpace(c.in.Text())
+			username = strings.TrimSpace(line)
 		}
 		if usernameRequired && username == "" {
 			return "", "", errors.New("a username is required")
 		}
+		if usernameRequired {
+			loginUsername = username
+		}
+		if drivers.IsSSH(args[0]) {
+			return username, "", nil
+		}
 		password, err := c.password()
+		if err == nil {
+			loginPassword = password
+		}
 		return username, password, err
 	})
 	if err != nil {
 		return err
 	}
 	c.device = device
+	if _, ok := device.Session.(switches.SessionRenewal); ok {
+		c.credentials = func(bool) (string, string, error) {
+			return loginUsername, loginPassword, nil
+		}
+	}
+	c.promptHost = promptHost(args[0])
+	c.promptUser = loginUsername
+	if device.LoginUsername != "" {
+		c.promptUser = device.LoginUsername
+	}
 	return nil
 }
 
@@ -229,19 +283,7 @@ func (c *console) password() (string, error) {
 	if !term.IsTerminal(fd) {
 		return "", errors.New("inject SWITCHCTL_PASSWORD when running without a terminal")
 	}
-	// Read Ctrl-C as input so cancelling the prompt can restore terminal echo.
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		return "", fmt.Errorf("set password input mode: %w", err)
-	}
-	terminal := term.NewTerminal(struct {
-		io.Reader
-		io.Writer
-	}{c.stdin, c.out}, "")
-	password, readErr := terminal.ReadPassword("Switch password: ")
-	if err := term.Restore(fd, state); err != nil {
-		return "", fmt.Errorf("restore terminal mode: %w", err)
-	}
+	password, readErr := c.readTerminalPrompt("Switch password: ", true)
 	if readErr != nil {
 		fmt.Fprintln(c.out)
 		if errors.Is(readErr, io.EOF) {
@@ -257,9 +299,10 @@ func (c *console) disconnect() {
 		c.device.Close()
 		c.device = nil
 	}
-	c.plan = nil
-	c.configuring = false
-	c.configMode = ""
+	c.promptHost = ""
+	c.promptUser = ""
+	c.credentials = nil
+	c.closeConfigSession()
 }
 
 func (c *console) execute(ctx context.Context, words []string) error {

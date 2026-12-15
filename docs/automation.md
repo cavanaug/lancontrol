@@ -11,18 +11,19 @@ Examples use documentation addresses. Substitute only a management target
 you are authorized to read or change.
 
 ```text
-switchctl api OPERATION --host HOST [--username USER] [--allow-http]
-switchctl api --dry-run --host HOST [--username USER] [--allow-http] < mutation.json
-switchctl api --host HOST [--username USER] [--allow-http] < mutation.json
+switchctl api OPERATION --host HOST [--username USER] [--allow-http] [--verified-only]
+switchctl api --dry-run --host HOST [--username USER] [--allow-http] [--verified-only] < mutation.json
+switchctl api --host HOST [--username USER] [--allow-http] [--verified-only] < mutation.json
 ```
 
 - For inventory, put the operation after `api`. For mutations, send the
   request on stdin and close it. A mutation executes unless `--dry-run` is set.
 - Existing integrations can still use `api plan --input -` and
   `api apply --input - --apply`.
-- Inject `SWITCHCTL_PASSWORD` into the child environment from a secret store.
-  There are no API prompts. Supply `--username` for profiles that require it.
-  Never put the password in flags, URLs, JSON, or logs.
+- For password-authenticated profiles, inject `SWITCHCTL_PASSWORD` into the
+  child environment from a secret store. There are no API prompts. Supply
+  `--username` for profiles that require it. Never put the password in flags,
+  URLs, JSON, or logs.
 - A web target is a bare hostname or IP address, optionally with a port, or
   an HTTP(S) origin with no credentials, path beyond `/`, query, or fragment.
   Bracket IPv6 addresses in origins and when specifying a port. Bare hosts
@@ -35,6 +36,16 @@ switchctl api --host HOST [--username USER] [--allow-http] < mutation.json
   Telnet defaults to port `60000`, requires a username, and sends
   credentials in plaintext. Use plaintext transports only when authorized
   on a trusted management network.
+- OpenWrt DSA uses `ssh://[USER@]HOST[:PORT][/BRIDGE]`. The local `ssh` executable
+  must be able to log in with a key and verify the server against a known host
+  key. The user defaults to `root`; `--username` can also set it. Bridge
+  selection is required when more than one VLAN-filtering DSA bridge qualifies.
+  Use `snapshot`, `device`, `vlans`, or `interfaces` for [OpenWrt DSA inventory](supported-devices.md#openwrt-dsa).
+- For offline JetStream testing, use `jetstream-fixture:///absolute/directory`.
+  The [local fixture](supported-devices.md#jetstream-local-replay)
+  does not use credentials. A replay apply changes only the current connection's
+  in-memory state; reopening the fixture restores the original data.
+- Use `--verified-only` to exclude draft profiles and local replay.
 
 ## Parse the response
 
@@ -48,11 +59,12 @@ failures. Never infer success from an exit status or log line alone.
 
 | Operation | Value of `data` on success |
 | --- | --- |
-| `device` | `{brand, model, hardware?, firmware, boot?}` |
+| `device` | `{brand, model, hardware?, firmware, boot?, draft?}` |
 | `snapshot` | `{device, capabilities, vlans, interfaces, lags}` |
 | `vlans` | Array of `{vlan_id, name, tagged_ports, untagged_ports}` |
 | `interfaces` | Array of `{port, pvid?, description?, enabled?, link_up?, admission?}` |
 | `lags` | Array of `{lag_id, members, mode?}` |
+| `management_ipv4` | `{interface, mode, configured?, effective?, name_servers, dns_enabled}` |
 | Mutation | `{changed, before, after}` for the requested resource; CLI access uses `{enabled}` for both rows |
 
 `?` denotes an optional field; a missing field is unknown or not reported.
@@ -65,11 +77,17 @@ empty membership sets. `before` and `after` use the read row shapes, with
 JSON `null` for a nonexistent row.
 
 The `snapshot` capability keys are `vlans`, `interfaces`, `lags`, `vlan_write`,
-`vlan_mode_write`, `interface_write`, `telnet_cli_write`, and `ssh_cli_write`.
-A false inventory capability results in `[]` in `snapshot`
+`vlan_mode_write`, `interface_write`, `telnet_cli_write`, `ssh_cli_write`,
+`management_ipv4`, `management_ipv4_plan`, and `management_ipv4_write`.
+A false VLAN, interface, or LAG capability results in `[]` in `snapshot`
 and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
 capability; check the profile restrictions and use `--dry-run` to validate a request.
+
+Available [draft profiles](supported-devices.md#draft-web-profiles) report
+`draft: true` in `device` and `snapshot.device`. This marks profiles that still
+need hardware qualification. A false write capability means the operation
+is unavailable for the connection.
 
 | `error.code` | Meaning and caller action |
 | --- | --- |
@@ -102,6 +120,7 @@ values, and trailing JSON values are rejected.
 | `interface` | `update` | `port` (string); optionally `pvid` (integer 1–4094), `description` (string), `enabled` (boolean), and `admission` (`all`, `tagged-only`, or `untagged-only`). Writable fields depend on the profile. |
 | `telnet_cli` | `update` | `enabled` (boolean). Enables or disables the switch's plaintext Telnet CLI listener. |
 | `ssh_cli` | `update` | `enabled` (boolean). Enables or disables the switch's SSH CLI listener. |
+| `management_ipv4` | `update` | At least one of `mode`, `address`, `gateway`, or `name_servers`. Preview only. |
 
 On update, omit a mutable field to preserve its live value. A supplied
 membership array replaces the entire corresponding set; `[]` requests that
@@ -168,6 +187,33 @@ switchctl api snapshot --host 192.0.2.10 --username admin
 ```
 
 Issue the second command after checking the apply result.
+
+## Management IPv4
+
+Use `switchctl api management_ipv4 --host HOST` on profiles with the
+`management_ipv4` capability. The GS308T web profile also supports previews
+of the `management_ipv4` resource. `configured` and `effective`
+use the shape `{address, gateway?}`, where `address` is an IPv4 CIDR string.
+On DHCP, `configured` is absent and `effective` reports active address
+settings when available. `name_servers` lists the configured IPv4 DNS servers;
+`dns_enabled` reports whether the switch's DNS client is enabled.
+
+For a static preview, use `mode: "static"` and an IPv4 host address with a
+prefix length. The optional `gateway` must be on the management subnet;
+use `""` to clear it. For DHCP, use `mode: "dhcp"` and omit `address` and
+`gateway`. A supplied `name_servers` array is the proposed IPv4 DNS list;
+`[]` clears it. Omitted DNS settings are preserved. After a proposed address,
+mode, or gateway change, `after.effective` is absent because the switch has
+not been changed.
+
+```sh
+switchctl api --dry-run --host 192.0.2.10 <<'JSON'
+{"api_version":1,"resource":"management_ipv4","action":"update","management_ipv4":{"mode":"static","address":"192.0.2.20/24","gateway":"192.0.2.1","name_servers":["192.0.2.53"]}}
+JSON
+```
+
+Check `management_ipv4_plan` for preview support. `management_ipv4_write`
+is false; an apply request returns `unsupported` without changing the switch.
 
 ## Recover after an uncertain or partial apply
 

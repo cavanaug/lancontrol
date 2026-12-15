@@ -10,9 +10,12 @@ import (
 	"github.com/cavanaug/switchctl/internal/hrui"
 	"github.com/cavanaug/switchctl/internal/netgear"
 	"github.com/cavanaug/switchctl/internal/netgearhtml"
+	"github.com/cavanaug/switchctl/internal/openwrt"
 	"github.com/cavanaug/switchctl/internal/sodola"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/tplink"
+	"github.com/cavanaug/switchctl/internal/tplinkeasymanaged"
+	"github.com/cavanaug/switchctl/internal/trendnetedge"
 	"github.com/cavanaug/switchctl/internal/trendnetrest"
 	"github.com/cavanaug/switchctl/internal/webmgmt"
 	"github.com/cavanaug/switchctl/trendnet"
@@ -22,13 +25,40 @@ type opener func(context.Context, string, bool, switches.Credentials) (*switches
 
 type familyRegistry []opener
 
-var families = familyRegistry{hrui.Connect, tplink.Connect, netgear.Connect, netgearhtml.Connect, trendnetrest.Connect, connectTRENDnet}
+var families = familyRegistry{
+	hrui.Connect, tplink.Connect, tplinkeasymanaged.Connect, netgear.Connect, netgearhtml.Connect,
+	trendnetrest.Connect, trendnetedge.Connect, connectTRENDnet,
+}
 
-func Open(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
+func IsSSH(target string) bool {
+	scheme, _, explicit := strings.Cut(target, "://")
+	return explicit && strings.EqualFold(scheme, "ssh")
+}
+
+func RequiresPassword(target string) bool {
+	return !IsSSH(target) && !isJetStreamFixture(target)
+}
+
+type Options struct {
+	AllowHTTP    bool
+	VerifiedOnly bool
+}
+
+func Open(ctx context.Context, target string, options Options, credentials switches.Credentials) (*switches.Connection, error) {
+	if options.VerifiedOnly {
+		ctx = webmgmt.WithVerifiedOnly(ctx)
+	}
+	if isJetStreamFixture(target) {
+		return openJetStreamFixture(ctx, target)
+	}
+	if IsSSH(target) {
+		return openwrt.Connect(ctx, target, credentials)
+	}
 	if strings.HasPrefix(target, "telnet://") {
 		return netgear.ConnectCLI(ctx, target, credentials)
 	}
 	scheme, _, explicitScheme := strings.Cut(target, "://")
+	allowHTTP := options.AllowHTTP
 	if explicitScheme && strings.EqualFold(scheme, "http") {
 		allowHTTP = true
 	}
@@ -54,6 +84,10 @@ func (registry familyRegistry) open(ctx context.Context, target string, allowHTT
 			probeClosed = err
 		case errors.Is(err, switches.ErrNoMatch):
 		default:
+			if err == nil && device != nil && device.Draft && webmgmt.VerifiedOnly(ctx) {
+				device.Close()
+				return nil, fmt.Errorf("%w: --verified-only excludes draft profiles", switches.ErrUnsupported)
+			}
 			return device, err
 		}
 	}

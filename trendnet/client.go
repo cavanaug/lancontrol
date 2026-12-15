@@ -1,4 +1,4 @@
-// Package trendnet implements the authenticated web RPC used by the TEG-3284WS.
+// Package trendnet implements the authenticated TRENDnet web RPC.
 // It is independent of the switchctl shell and Terraform's resource model.
 package trendnet
 
@@ -42,6 +42,7 @@ type Client struct {
 	http     *http.Client
 	username string
 	password string
+	profile  *profile // Pinned by Discover; direct callers qualify every session.
 	mu       sync.Mutex
 }
 
@@ -61,8 +62,9 @@ func New(config Config) (*Client, error) {
 }
 
 type session struct {
-	client *Client
-	token  string
+	client  *Client
+	token   string
+	profile *profile
 }
 
 // ErrNoLoginSurface indicates an unauthenticated family probe did not match.
@@ -105,9 +107,26 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 	if err != nil {
 		return nil, Info{}, err
 	}
-	// RPC inventory is independent of the web UI revision. Qualification
-	// only enables writes and is repeated under the write guards.
-	info.WriteUIError = c.qualifyWriteUI(ctx)
+	c.profile = s.profile
+	if info.Draft {
+		if _, err := s.read(ctx); err != nil {
+			return nil, Info{}, err
+		}
+	}
+	// Core RPC inventory is independent of the web UI revision. Management
+	// IPv4 reads share a revision check with writes and are independent of
+	// the startup-image guard.
+	info.WriteUIError = s.checkWriteProfile()
+	if s.profile.managementIPv4 || info.WriteUIError == nil {
+		uiErr := s.qualifyWebUI(ctx)
+		info.ManagementIPv4 = s.profile.managementIPv4 && uiErr == nil
+		if info.WriteUIError == nil {
+			info.WriteUIError = uiErr
+		}
+	}
+	if info.Draft && info.WriteUIError == nil {
+		_, info.WriteUIError = s.startupBackup(ctx)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, Info{}, err
 	}

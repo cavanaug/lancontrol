@@ -74,10 +74,10 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const id = "0123456789abcdefghijklmnopqrstuv"
 	const password = "demo&+#"
-	session := base64.StdEncoding.EncodeToString([]byte(id + "10001" + key.N.Text(16) + "\x00"))
-	var reorderPorts atomic.Bool
+	var reorderPorts, expired atomic.Bool
+	var logins atomic.Int32
+	sessionID := func() string { return fmt.Sprintf("%032d", logins.Load()) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, digest, present := strings.Cut(r.URL.RawQuery, "&bj4=")
 		hash := md5.Sum([]byte(query))
@@ -104,6 +104,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 					t.Error("invalid stock login fields")
 				}
 				if cmd == "home_loginAuth" {
+					logins.Add(1)
 					encoded := fields.Get("pwd")
 					if len(encoded) != 320 || encoded[6] != '#' || encoded[13] != '+' ||
 						encoded[122] != '0' || encoded[288] != '7' || fields.Get("password") != password {
@@ -114,6 +115,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 					if fields.Get("authId") != "42" {
 						t.Error("login status did not use the issued ID")
 					}
+					session := base64.StdEncoding.EncodeToString([]byte(sessionID() + "10001" + key.N.Text(16) + "\x00"))
 					fmt.Fprintf(w, `{"data":{"status":"ok","firstLogin":false,"sess":%q}}`, session)
 				}
 			}
@@ -123,7 +125,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				t.Error("invalid native session envelope")
 			}
 			decoded, err := rsa.DecryptPKCS1v15(nil, key, token)
-			if err != nil || string(decoded) != id || r.Method != http.MethodGet {
+			if err != nil || string(decoded) != sessionID() || r.Method != http.MethodGet {
 				t.Error("missing authenticated read")
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -132,7 +134,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 			case "sys_info":
 				io.WriteString(w, `{"data":{"txtVerModelName":"GS308T","txtSwVer":"1.0.5.12","txtBootVer":"1.0.0.1"}}`)
 			case "home_home":
-				io.WriteString(w, `{"data":{"model":"GS308T","ports":[`)
+				io.WriteString(w, `{"data":{"model":"GS308T","sysSN":"fixture-switch","ports":[`)
 				for i := 0; i < 16; i++ {
 					if i != 0 {
 						io.WriteString(w, ",")
@@ -145,6 +147,10 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				}
 				io.WriteString(w, `,{"port":"All"}]}}`)
 			case "port_port":
+				if expired.Load() && logins.Load() == 1 {
+					io.WriteString(w, `{"logout":true}`)
+					return
+				}
 				io.WriteString(w, `{"data":{"ports":[`)
 				for i := 1; i <= 8; i++ {
 					if i != 1 {
@@ -227,6 +233,24 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	pvids, err := connection.PortVLAN.PortVLANs(ctx)
 	if err != nil || len(pvids) != 16 || pvids[0].Admission != "All" || pvids[15].Port != "l8" {
 		t.Fatalf("unexpected port VLANs: %+v, %v", pvids, err)
+	}
+	// The hook must update the transport used by the readers that were
+	// already bound to this connection.
+	expired.Store(true)
+	if _, err := connection.Status.PortStatus(ctx); !errors.Is(err, switches.ErrSessionExpired) {
+		t.Fatalf("expired session was not identified: %v", err)
+	}
+	renewal, ok := connection.Session.(switches.SessionRenewal)
+	if !ok {
+		t.Fatal("GS308T cannot renew its session")
+	}
+	if err := renewal.RenewSession(ctx, func(bool) (string, string, error) {
+		return "", password, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Status.PortStatus(ctx); err != nil || logins.Load() != 2 {
+		t.Fatalf("read through renewed session: %v, logins=%d", err, logins.Load())
 	}
 	reorderPorts.Store(true)
 	if vlans, err := connection.VLAN.VLANs(ctx); err == nil || vlans != nil {

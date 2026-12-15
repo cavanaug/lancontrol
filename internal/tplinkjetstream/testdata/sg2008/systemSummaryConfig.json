@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "errorcode": 0,
+  "timeout": false,
+  "data": {
+    "dev_name": "SG2008 fixture",
+    "hw_version": "SG2008 4.30",
+    "fw_version": "4.30.0 Build 20251111 Rel.67974",
+    "bl_version": "TP-Link  BOOTUTIL(v1.0.0)"
+  }
+}

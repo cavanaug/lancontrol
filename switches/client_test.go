@@ -2,11 +2,30 @@ package switches
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	model "github.com/cavanaug/switchctl/internal/switches"
 )
+
+func TestDeviceMarksDraftQualificationInJSON(t *testing.T) {
+	for _, draft := range []bool{false, true} {
+		client := &Client{connection: &model.Connection{Session: legacyReaders{}, Draft: draft}}
+		payload, err := json.Marshal(client.Device())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		marker, ok := fields["draft"]
+		if ok != draft || draft && marker != true {
+			t.Fatalf("Draft=%t produced %s", draft, payload)
+		}
+	}
+}
 
 type legacyReaders struct{}
 

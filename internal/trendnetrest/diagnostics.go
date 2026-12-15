@@ -31,13 +31,13 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 	if err != nil {
 		return nil, err
 	}
-	out := make([]switches.PortCounters, physicalPorts)
+	p := d.profile
+	out := make([]switches.PortCounters, p.physicalPorts)
 	for _, row := range reply.Rows {
-		// This profile reports logical trunks as native counters 53–60.
-		if row.ID >= 53 && row.ID <= 60 {
+		if row.ID >= p.counterTrunkStart && row.ID < p.counterTrunkStart+p.trunkPorts {
 			continue
 		}
-		if row.ID < 1 || row.ID > physicalPorts || out[row.ID-1].Port != "" {
+		if row.ID < 1 || row.ID > p.physicalPorts || out[row.ID-1].Port != "" {
 			return nil, errors.New("TRENDnet returned an invalid or duplicate counter port")
 		}
 		rx, rxBad, rxOK := frameCounts(row.RXUnicast, row.RXOther, row.RXError)
@@ -87,7 +87,7 @@ func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 	out := make([]switches.MACEntry, 0, len(reply.Settings.Rows))
 	for _, row := range reply.Settings.Rows {
 		address, err := net.ParseMAC(row.MAC)
-		if err != nil || len(address) != 6 || !validVLAN(row.VLAN) || portNumber(row.Port) == 0 || row.Mode == "" {
+		if err != nil || len(address) != 6 || !validVLAN(row.VLAN) || d.profile.portNumber(row.Port) == 0 || row.Mode == "" {
 			return nil, errors.New("TRENDnet returned an invalid MAC table row")
 		}
 		out = append(out, switches.MACEntry{Address: address.String(), VLAN: row.VLAN, Port: row.Port, Type: row.Mode})
@@ -112,7 +112,7 @@ func (d *device) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error)
 	}
 	out := make([]switches.Neighbor, 0, len(reply.Rows))
 	for _, row := range reply.Rows {
-		if row.Port < 1 || row.Port > physicalPorts || row.Chassis == "" || row.Remote == "" {
+		if row.Port < 1 || row.Port > d.profile.physicalPorts || row.Chassis == "" || row.Remote == "" {
 			return nil, errors.New("TRENDnet returned an invalid LLDP neighbor")
 		}
 		out = append(out, switches.Neighbor{LocalPort: strconv.Itoa(row.Port), ChassisID: row.Chassis, RemotePort: row.Remote, SystemName: row.Name})
@@ -147,7 +147,8 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 			Role     string `json:"portRole"`
 			State    string `json:"portState"`
 			Priority *int   `json:"priority"`
-			Cost     *int   `json:"pathCostOper"`
+			CostOper *int   `json:"pathCostOper"`
+			Cost     *int   `json:"pathCost"`
 			P2P      string `json:"p2PMacOper"`
 			Edge     string `json:"edgePortOper"`
 		} `json:"cistPortConfs"`
@@ -160,19 +161,25 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		Forward: strconv.Itoa(*cfg.Global.Forward), MaxAge: strconv.Itoa(*cfg.Global.MaxAge),
 		Hello: strconv.Itoa(*cfg.Global.Hello), Ports: make([]switches.STPPort, 0, len(status.Rows)),
 	}
-	var seen [physicalPorts + trunkPorts + 1]bool
+	p := d.profile
+	seen := p.portSet()
 	for _, row := range status.Rows {
-		port := portNumber(row.Port)
-		if port == 0 || seen[port] || row.Priority == nil || row.Cost == nil || row.State == "" || row.Role == "" {
+		port := p.portNumber(row.Port)
+		cost := row.CostOper
+		if cost == nil && p.draft {
+			// The draft UIs display pathCost when reporting CIST port data.
+			cost = row.Cost
+		}
+		if port == 0 || seen[port] || row.Priority == nil || cost == nil || row.State == "" || row.Role == "" {
 			return switches.STPStatus{}, errors.New("TRENDnet returned invalid spanning tree port data")
 		}
 		seen[port] = true
 		out.Ports = append(out.Ports, switches.STPPort{
-			Port: row.Port, State: row.State, Role: row.Role, PathCost: strconv.Itoa(*row.Cost),
+			Port: row.Port, State: row.State, Role: row.Role, PathCost: strconv.Itoa(*cost),
 			Priority: strconv.Itoa(*row.Priority), P2P: row.P2P, Edge: row.Edge,
 		})
 	}
-	for _, found := range seen[1 : physicalPorts+1] {
+	for _, found := range seen[1 : p.physicalPorts+1] {
 		if !found {
 			return switches.STPStatus{}, errors.New("TRENDnet spanning tree port table is incomplete")
 		}
@@ -215,8 +222,7 @@ func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 			if !(ipErr == nil && ip.Is4() && ip.IsMulticast()) && !(macErr == nil && len(mac) == 6 && mac[0]&1 != 0) {
 				return switches.IGMPStatus{}, errors.New("TRENDnet returned an invalid IGMP multicast address")
 			}
-			var seen [physicalPorts + trunkPorts + 1]bool
-			ports, err := vlanMembers(group.Members, &seen)
+			ports, err := d.profile.vlanMembers(group.Members, d.profile.portSet())
 			if err != nil {
 				return switches.IGMPStatus{}, err
 			}

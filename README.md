@@ -27,7 +27,7 @@ rather than full coverage of any vendor's web interface.
 
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-- **Operators:** [Connect and inspect](#quick-start), [stage and commit changes](#stage-and-commit-changes), or [inspect a saved backup](#inspect-a-saved-backup).
+- **Operators:** [Connect and inspect](#quick-start), [stage and commit changes](#stage-and-commit-changes), or [inspect a saved backup](#inspect-a-saved-backup). Coming from IOS? See the [EOS CLI guide](docs/cli.md).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
 - **Driver contributors:** Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the repository guidance in [AGENTS.md](AGENTS.md).
@@ -69,6 +69,20 @@ in plain HTTP. To force the scheme, enter `connect https://192.0.2.10` or
 
 You can pass a username after the host or let the console prompt when the
 profile requires one. The password prompt does not echo.
+The connected prompt shows the switch model, login username when applicable,
+and management address. OpenWrt uses the short label `openwrt`, as in
+`openwrt:root@192.0.2.30#`.
+
+In a terminal, press Tab to complete commands, subcommands, and options
+available at the current prompt. For example, `show vlan b` completes to
+`show vlan brief` on devices that expose VLAN reads. Press Tab again to list
+ambiguous matches. Command history is available for the current session.
+
+The editor uses Emacs-style keys, including arrow-key history, by default.
+If `$EDITOR` names a Vim-family editor such as `nvim`, `vim`, or `vi`, it uses
+Vi keys: Esc enters Normal mode, `k` and `j` navigate history, and `i` returns
+to Insert mode for typing and Tab completion. Override detection with
+`switchctl shell --editing-mode vi` or `--editing-mode emacs`.
 
 At the connected prompt:
 
@@ -87,6 +101,12 @@ SODOLA profile, additional diagnostics include
 `show interfaces status`, `show interfaces counters` (native good/bad packet
 counts), `show mac address-table`, `show spanning-tree`, `show etherchannel summary`,
 `show ip igmp snooping`, and `show loop-protection`.
+
+On GS308T web and SODOLA, the shell renews a recognized expired session once
+using the connection's credentials, then retries live `show` commands or
+staged-change validation. The draft keeps its original baseline. A commit
+can recover during validation before any write is sent; if the outcome of a
+write is uncertain, read running state before attempting another change.
 
 ### NETGEAR GS308T
 
@@ -117,14 +137,37 @@ downloads the host's shared library to the user cache on first use.
 For an offline host, provision the matching release asset and set
 `LIBSCRAPLI_PATH` to its absolute path. Web connections do not load it.
 
+### OpenWrt DSA
+
+Use an explicit SSH target for an OpenWrt system with a VLAN-filtering DSA
+bridge. The local `ssh` executable uses your existing public-key credentials
+and requires a known host key.
+
+```sh
+./switchctl connect ssh://root@192.0.2.30
+./switchctl api snapshot --host ssh://root@192.0.2.30/br-lan
+```
+
+Choose a bridge by adding `/BRIDGE` to the target when multiple DSA bridges
+qualify. `show vlan`, `show interfaces switchport`, and `show interfaces status`
+cover the selected bridge's wired DSA ports. See
+[verified OpenWrt systems](docs/supported-devices.md#openwrt-dsa) for tested
+release series and inventory limits.
+
 ## Run a stateless command
 
-`switchctl command` connects, runs one complete command, and exits. For
-example, list VLANs or preview a rename on a profile with VLAN write support:
+`switchctl command` connects, runs a read command or a configuration session
+block, and exits. Pass the block as one multiline argument and end it with
+`commit`. For example, list VLANs or preview a rename on a profile with VLAN
+write support:
 
 ```sh
 switchctl command --host 192.0.2.10 show vlan
-switchctl command --dry-run --host 192.0.2.10 vlan rename 42 Lab
+switchctl command --dry-run --host 192.0.2.10 'configure session lab
+vlan 42
+ name Lab
+ exit
+commit'
 ```
 
 A write command executes when `--dry-run` is omitted. Use
@@ -132,22 +175,25 @@ A write command executes when `--dry-run` is omitted. Use
 
 ## Stage and commit changes
 
+The shell follows an [Arista EOS configuration-session subset](docs/cli.md).
+
 Qualified write-capable web profiles can stage one VLAN or physical port at a
 time. For example, to preview creating VLAN 120 with a numeric port 7 tagged,
 first confirm the VLAN is unused and port 7 is disconnected. At the prompt:
 
 ```text
-configure terminal
+configure session lab
 vlan 120
  name Lab
  tagged ports 7
-end
-show pending
+ exit
+show session-config diffs
 commit --dry-run
 ```
 
-Use `abort` to discard pending changes, or enter `commit` to apply the draft
-in the same session. `commit check` remains an alias for `commit --dry-run`.
+Use `abort` to discard pending changes, or enter `commit` in the configuration
+session to apply the draft. If you leave the session with `end`, `configure
+session lab` resumes it.
 
 `tagged ports` and `untagged ports` replace their respective membership lists.
 Use a comma-separated list of native port labels (`g2,g4` on NETGEAR), ranges
@@ -156,7 +202,7 @@ on switches with numeric ports (`2,4-6`), or `none` to clear a list.
 deleted.
 
 To change a port's PVID, first commit its untagged membership in the target
-VLAN. Then select it with `interface port PORT` and stage
+VLAN. Then select it with `interface PORT` and stage
 `switchport pvid ID`. On profiles with frame-admission writes,
 `switchport accept-frame MODE` accepts the modes qualified for that profile.
 After changing the PVID, you can remove
@@ -168,6 +214,21 @@ verifies readback. Some edits require more than one native write. See the
 [profile limits](docs/automation.md#supported-profiles) for affected links,
 management VLANs, and LAG membership. If an apply returns `apply_uncertain`,
 inspect running state before staging another change.
+
+## Inspect and preview management IPv4
+
+On the qualified GS308T web profile, `show ip interface` reports the
+management interface, static or active DHCP settings, gateway, and
+configured IPv4 DNS servers. The management interface is named for its
+reported VLAN, such as `Vlan10`.
+
+Use `ip address ADDRESS/PREFIX` or `ip address dhcp` under that interface in a
+configuration session. Set a static gateway with `ip route 0.0.0.0/0 GATEWAY`
+and add DNS servers with `ip name-server ADDRESS` at session configuration
+level. Use `show session-config diffs` and `commit --dry-run` to review and
+validate the draft. **Management IPv4 is preview-only**; applying it through
+the shell, `command`, or the [JSON API](docs/automation.md#management-ipv4)
+is unavailable.
 
 ## Inspect a saved backup
 

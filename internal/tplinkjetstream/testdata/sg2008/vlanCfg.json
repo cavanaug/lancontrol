@@ -1,0 +1,10 @@
+{
+  "success": true,
+  "errorcode": 0,
+  "timeout": false,
+  "data": [
+    {"vlanid":1,"key":1,"name":"System-VLAN","member1":"1/0/1-6,1/0/8","member2":""},
+    {"vlanid":20,"key":20,"name":"lab","member1":"1/0/7","member2":"1/0/8"},
+    {"vlanid":30,"key":30,"name":"test","member1":"1/0/7","member2":""}
+  ]
+}

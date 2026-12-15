@@ -11,38 +11,98 @@ import (
 )
 
 func (c *console) pending() bool {
+	if draft, ok := c.plan.(*managementIPv4Draft); ok {
+		return draft.intent.Mode != nil || draft.intent.Gateway != nil || draft.intent.NameServers != nil
+	}
 	return c.plan != nil && c.plan.Change() != (switches.Change{})
 }
 
-func (c *console) canConfigure() bool { return c.device.VLANEdit != nil || c.device.PortEdit != nil }
+func (c *console) canConfigure() bool {
+	return c.device.VLANEdit != nil || c.device.PortEdit != nil || c.device.ManagementIPv4Plan != nil
+}
 
 func (c *console) clearPlan() {
 	c.plan = nil
 	c.configMode = ""
+	c.stagedTarget = ""
+}
+
+func (c *console) closeConfigSession() {
+	c.clearPlan()
+	c.configuring = false
+	c.configSession = ""
+}
+
+func (c *console) exitConfiguration() {
+	if c.configSession != "" && c.configMode != "" {
+		c.configMode = ""
+		return
+	}
+	c.configuring = false
+}
+
+func isConfigureSession(words []string) bool {
+	return len(words) >= 2 && strings.EqualFold(words[0], "configure") &&
+		strings.EqualFold(words[1], "session")
+}
+
+func (c *console) beginConfigSession(words []string) error {
+	if !c.canConfigure() {
+		return c.unsupported("configure session")
+	}
+	if len(words) > 3 {
+		return errors.New("usage: configure session [NAME]")
+	}
+	name := "switchctl"
+	if len(words) == 3 {
+		name = words[2]
+	}
+	if c.configSession != "" && c.configSession != name {
+		return fmt.Errorf("configuration session %q is already open; commit or abort it first", c.configSession)
+	}
+	if c.configSession == "" && c.pending() {
+		return errors.New("commit or abort the existing draft before opening a configuration session")
+	}
+	if c.configSession == "" {
+		c.clearPlan()
+	}
+	c.configSession = name
+	c.configuring = true
+	c.configMode = ""
+	return nil
 }
 
 func (c *console) configure(ctx context.Context, command string, words []string) (bool, error) {
+	if isConfigureSession(words) {
+		return true, c.beginConfigSession(words)
+	}
 	switch command {
 	case "configure terminal":
 		if !c.canConfigure() {
 			return true, c.unsupported(command)
 		}
+		if c.configSession != "" {
+			return true, errors.New("resume the existing configuration session with configure session")
+		}
 		c.configuring = true
 		return true, nil
+	case "exit":
+		if c.configuring {
+			c.exitConfiguration()
+			return true, nil
+		}
 	case "end":
 		c.configuring = false
+		if c.configSession != "" {
+			c.configMode = ""
+		}
 		return true, nil
 	case "abort":
-		c.clearPlan()
-		c.configuring = false
+		c.closeConfigSession()
 		fmt.Fprintln(c.out, "Pending changes discarded.")
 		return true, nil
-	case "show pending":
-		if c.pending() {
-			fmt.Fprintln(c.out, formatChange(c.plan.Change()))
-		} else {
-			fmt.Fprintln(c.out, "No pending changes.")
-		}
+	case "show pending", "show session-config diffs":
+		c.showDraft(command == "show session-config diffs")
 		return true, nil
 	case "commit --dry-run", "commit check", "commit":
 		if !c.canConfigure() {
@@ -53,6 +113,9 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	if !c.configuring {
 		return false, nil
 	}
+	if handled, err := c.configureManagementIPv4(ctx, command, words); handled {
+		return true, err
+	}
 	switch {
 	case len(words) == 2 && strings.EqualFold(words[0], "vlan"):
 		return true, c.selectTarget(ctx, "vlan", words[1])
@@ -60,36 +123,60 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 		return true, c.selectTarget(ctx, "no vlan", words[2])
 	case len(words) == 3 && strings.HasPrefix(command, "interface port "):
 		return true, c.selectTarget(ctx, "interface", words[2])
+	case len(words) == 2 && strings.EqualFold(words[0], "interface"):
+		return true, c.selectTarget(ctx, "interface", words[1])
 	}
 	if c.plan == nil {
 		return false, nil
 	}
-	switch {
-	case c.configMode == "config-vlan" && len(words) >= 2 && strings.EqualFold(words[0], "name"):
-		return true, c.plan.(switches.VLANPlan).SetName(strings.Join(words[1:], " "))
-	case c.configMode == "config-vlan" && len(words) >= 3 && (strings.HasPrefix(command, "tagged ports ") || strings.HasPrefix(command, "untagged ports ")):
-		ports, err := parseMembers(strings.Join(words[2:], " "))
-		if err != nil {
-			return true, err
+	if c.configMode == "config-vlan" {
+		plan := c.plan.(switches.VLANPlan)
+		switch {
+		case len(words) >= 2 && strings.EqualFold(words[0], "name"):
+			return true, plan.SetName(strings.Join(words[1:], " "))
+		case strings.HasPrefix(command, "tagged ports ") || strings.HasPrefix(command, "untagged ports "):
+			ports, err := parseMembers(strings.Join(words[2:], " "))
+			if err != nil {
+				return true, err
+			}
+			return true, plan.SetMembers(strings.EqualFold(words[0], "tagged"), ports)
 		}
-		return true, c.plan.(switches.VLANPlan).SetMembers(strings.EqualFold(words[0], "tagged"), ports)
-	case c.configMode == "config-if" && len(words) == 3 && strings.HasPrefix(command, "switchport pvid "):
-		vid, err := strconv.Atoi(words[2])
-		if err != nil {
-			return true, errors.New("expected a numeric PVID")
-		}
-		return true, c.plan.(switches.PortPlan).SetPVID(vid)
-	case c.configMode == "config-if" && len(words) == 3 && strings.HasPrefix(command, "switchport accept-frame "):
-		return true, c.plan.(switches.PortPlan).SetAdmission(words[2])
-	default:
-		return false, nil
 	}
+	if plan, ok := c.plan.(switches.PortPlan); ok && c.configMode == "config-if" && len(words) == 3 {
+		switch {
+		case strings.HasPrefix(command, "switchport pvid "):
+			vid, err := strconv.Atoi(words[2])
+			if err != nil {
+				return true, errors.New("expected a numeric PVID")
+			}
+			return true, plan.SetPVID(vid)
+		case strings.HasPrefix(command, "switchport accept-frame "):
+			return true, plan.SetAdmission(words[2])
+		}
+	}
+	return false, nil
 }
 
 func (c *console) selectTarget(ctx context.Context, kind, number string) error {
-	if c.pending() {
-		return errors.New("finish the pending VLAN or port change before selecting another target")
+	target := kind + " " + number
+	if c.configSession != "" && c.plan != nil && c.stagedTarget == target {
+		switch kind {
+		case "vlan":
+			c.configMode = "config-vlan"
+		case "interface":
+			c.configMode = "config-if"
+		}
+		return nil
 	}
+	if c.pending() {
+		return errors.New("finish the pending change before selecting another target")
+	}
+	return c.retryExpiredRead(ctx, func() error {
+		return c.stageTarget(ctx, kind, number)
+	})
+}
+
+func (c *console) stageTarget(ctx context.Context, kind, number string) error {
 	var plan switches.Plan
 	var err error
 	mode := "config-vlan"
@@ -129,35 +216,70 @@ func (c *console) selectTarget(ctx context.Context, kind, number string) error {
 	}
 	c.plan = plan
 	c.configMode = mode
+	c.stagedTarget = kind + " " + number
+	if mode == "config" && c.configSession != "" {
+		c.configMode = ""
+	}
 	return nil
 }
 
 func (c *console) commit(ctx context.Context, checkOnly bool) error {
-	if c.configuring {
+	if c.configSession != "" && !c.configuring {
+		return fmt.Errorf("resume configuration session %q before committing", c.configSession)
+	}
+	if c.configSession == "" && c.configuring {
 		return errors.New("enter end before commit")
 	}
 	if !c.pending() {
-		c.clearPlan()
+		if !checkOnly {
+			c.closeConfigSession()
+		}
 		fmt.Fprintln(c.out, "No pending changes.")
 		return nil
 	}
 	if checkOnly {
-		fmt.Fprintln(c.out, formatChange(c.plan.Change()))
-		if err := c.plan.Check(ctx); err != nil {
+		c.showDraft(c.configSession != "")
+		if err := c.retryExpiredRead(ctx, func() error { return c.plan.Check(ctx) }); err != nil {
 			return err
 		}
 		fmt.Fprintln(c.out, "Commit check passed.")
 		return nil
 	}
 	attempted, err := c.plan.Apply(ctx)
+	if !attempted {
+		var retry bool
+		retry, err = c.renewExpiredSession(ctx, err)
+		if retry {
+			attempted, err = c.plan.Apply(ctx)
+		}
+	}
 	if attempted {
-		c.clearPlan()
+		c.closeConfigSession()
+		if err != nil && !errors.Is(err, switches.ErrApplyUncertain) {
+			err = fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
+		}
 	}
 	if err != nil {
 		return err
 	}
+	c.closeConfigSession()
 	fmt.Fprintln(c.out, "Committed and verified running configuration.")
 	return nil
+}
+
+func (c *console) showDraft(eos bool) {
+	var delta switches.Change
+	if c.plan != nil {
+		delta = c.plan.Change()
+	}
+	switch {
+	case delta == (switches.Change{}):
+		fmt.Fprintln(c.out, "No pending changes.")
+	case eos:
+		fmt.Fprintln(c.out, formatSessionDiff(delta))
+	default:
+		fmt.Fprintln(c.out, formatChange(delta))
+	}
 }
 
 func parseMembers(text string) ([]string, error) {
@@ -191,6 +313,9 @@ func parseMembers(text string) ([]string, error) {
 }
 
 func formatChange(delta switches.Change) string {
+	if delta.AfterManagementIPv4 != nil {
+		return formatSessionDiff(delta)
+	}
 	if delta.BeforePort != nil && delta.AfterPort != nil {
 		before, after := delta.BeforePort, delta.AfterPort
 		return fmt.Sprintf("Port %s: PVID %d -> %d, accepted frames %q -> %q",

@@ -24,11 +24,60 @@ and Telnet are separate profiles even when they connect to the same switch.
 | SODOLA SL-SWTGW218AS | Hardware `V1.1`, firmware `V1.9` | HRUI Smart-Web, username and password | Guarded VLAN, PVID, and frame-admission changes |
 | TP-Link TL-SG108E | Hardware `4.0`, firmware `1.0.0 Build 20211021 Rel.58928` | Easy Smart web UI over HTTP, username and password | Guarded 802.1Q VLAN, PVID, and port administrative state changes |
 
+## Draft web profiles
+
+Draft profiles use stock firmware and local protocol fixtures as evidence and
+still need hardware qualification. See the [qualification decision](adr/0001-emulator-derived-driver-qualification.md),
+the [TRENDnet catalog](adr/0002-trendnet-rest-and-rpc-families.md), and the
+[TP-Link catalog](adr/0003-tplink-standalone-family-boundaries.md) for emulator
+URLs and firmware references. The catalogs also include candidates that do not
+yet have a driver.
+
+Draft profiles are available by default. Use `--verified-only` with the
+shell, `command`, or `api` to exclude draft profiles and local replay.
+Established profiles keep their existing checks. In particular, OpenWrt DSA
+qualifies read-only access by checking the running system, and the existing
+TL-SG108E profile is fixture-tested pending a live hardware retest. Check
+`api snapshot` for `device.draft: true` and the profile's capabilities; the shell identifies
+drafts in `show version`. Each build exposes only the writes that passed
+its protocol qualification and still checks live state before apply.
+
+| Family | Draft profiles | Fixture-tested configuration |
+| --- | --- | --- |
+| TRENDnet REST | TEG-3524S, TPE-3524S, TPE-3524SF `v1.00.08`; TPE-3102WS `v1.00.16`; TEG-7124WS `v2.00.12` | Guarded VLANs and membership, PVID, admission, port description and administrative state; management IPv4 reads |
+| TRENDnet REST, demo builds | TPE-3102WS `v1.00.09`, TEG-7124WS `v2.00.05`, TPE-7124SBF `v1.00.07` | Read-only; no stock write bundle qualified |
+| TRENDnet RPC | TEG-3182WS `1.00.003` | Guarded VLANs and membership, PVID, port description and administrative state; management IPv4 reads and validated native startup backup export |
+| TRENDnet RPC | TEG-082WS v2.5R, TEG-284WS v1.5R, TEG-524WS v1.5R, each at `3.01.015` | Read-only VLAN, interface, LAG, and diagnostics inventory; native write UI and startup image format still need qualification |
+| TRENDnet EdgeSmart CGI | TEG-S50ES and TEG-S80ES v1.0R, runtime `1.01.020`, bootloader `1.00.003` | Guarded VLANs and membership, PVID and port administrative state; management IPv4 reads |
+| TP-Link Easy Managed | TL-SG205E, TL-SG205PE, TL-SG208E, TL-SG208PE, TL-SG216E v1.0; ES205G, ES208G, ES208GP v2.0 | Guarded 802.1Q VLANs and membership, PVID and port administrative state; management IPv4 reads. Omada Agile drafts require HTTPS with a trusted certificate matching the target. |
+
+### JetStream local replay
+
+Eight [JetStream/Omada demo builds](adr/0003-tplink-standalone-family-boundaries.md#jetstream-omada-access-and-omada-pro-evidence)
+support local inventory and simulated VLAN and interface changes. To try the
+bundled SG2008 example from a source checkout:
+
+```sh
+fixture="jetstream-fixture://$PWD/internal/tplinkjetstream/testdata/sg2008"
+switchctl api snapshot --host "$fixture"
+switchctl command --host "$fixture" --dry-run interface 1/0/7 switchport pvid 30
+```
+
+The target reads seven saved JSON tables from disk. It works with `api`,
+`command`, and shell `connect` without credentials or network access. The
+same typed VLAN and port commands run against a simulated backend, including
+stale-state checks and readback. Changes stay in the current connection:
+use a shell session to inspect the running configuration after `commit`.
+Every new connection reloads the original files. The replay is useful for
+testing scripts and configuration sessions; it does not verify switch login,
+firmware behavior, or persistence.
+
 ## JSON API feature matrix
 
 **Read** means the value is available through the normalized API.
 **Read/write** means the API also supports planning and applying a guarded
-change. A dash means the API does not expose the feature for that profile.
+change. **Read/preview** means applying changes is unavailable. A dash means
+the API does not expose the feature for that profile.
 
 | Core capability | TEG-3284WS web | TEG-3102WS web | GS308T web | GS308T Telnet | GS324T web | SODOLA web | TL-SG108E web |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -42,6 +91,7 @@ change. A dash means the API does not expose the feature for that profile.
 | Frame admission | — | Read/write | Read/write | Read | Read/write | Read/write | — |
 | Link aggregation groups (LAGs) and members | Read | — | — | — | — | Read | Read |
 | SSH and Telnet CLI listener settings | — | — | Read/write | — | — | — | — |
+| [Management IPv4](automation.md#management-ipv4) | Read (qualified UI) | Read | Read/preview | — | — | — | — |
 
 VLAN write operations vary by profile. See the
 [TRENDnet TEG-3284WS](automation.md#trendnet-write-restrictions),
@@ -62,6 +112,25 @@ covers 802.1Q only; it returns an empty list while that mode is disabled. Its
 PVID inventory reports the per-port values shown by the web UI. The Easy Smart
 session is tied to the client's source IP, so use one session at a time per
 source IP.
+
+## OpenWrt DSA
+
+OpenWrt uses one read-only SSH driver. It checks the authenticated OpenWrt
+identity, UCI, and the kernel's DSA bridge VLAN table rather than requiring a
+specific model or release. It uses the AP's `ucode` `rtnl` module over SSH to
+read the kernel table without an HTTP RPC endpoint. The table records systems
+actually verified; an entry does not qualify an entire release series.
+
+| OpenWrt series | Verified release and build | System | Target | Verified inventory |
+| --- | --- | --- | --- | --- |
+| `25.12` | `25.12.6 r33311-981c978eff` | GL.iNet GL-MT6000 (`glinet,gl-mt6000`) | `mediatek/filogic` | `br-lan`, `lan1`–`lan5`; VLAN IDs, tagged/untagged membership, effective PVIDs, and physical link state |
+
+The driver checks UCI membership against the kernel and reports effective
+PVIDs. It preserves local-only VLANs and excludes non-DSA members such as Wi-Fi
+interfaces from the port lists. It requires a VLAN-filtering bridge with DSA
+ports and a readable kernel VLAN table. Multiple qualifying bridges require
+explicit selection; a session stays on the bridge it qualified at connection
+time. VLAN names, writes, and backups are unavailable.
 
 ## Terraform and Ansible integrations
 
@@ -90,6 +159,7 @@ API and reject drafts whose target settings have changed since staging.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stage VLAN and PVID edits | Yes | Yes | Yes | — | Yes | Yes | Yes, 802.1Q |
 | Stage frame admission | — | Yes | Yes | — | Yes | Yes | — |
+| Read and preview management IPv4 | — | — | Yes | — | — | — | — |
 | Port counters | Read | Read | Read | — | Read | Read | — |
 | MAC address table | — | Read | Read | Read | Read | Read | — |
 | LLDP neighbors | Read | Read | Read | — | Read | — | — |

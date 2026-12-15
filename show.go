@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -15,17 +16,22 @@ type liveCommand struct {
 	run         func(context.Context) error
 }
 
-func bindRead[S, T any](out io.Writer, name string, service S,
+func bindRead[S, T any](c *console, name string, service S,
 	read func(S, context.Context) (T, error), show func(io.Writer, T) error,
 ) liveCommand {
 	entry := liveCommand{name: name}
 	if any(service) != nil {
 		entry.run = func(ctx context.Context) error {
-			data, err := read(service, ctx)
+			var data T
+			err := c.retryExpiredRead(ctx, func() error {
+				var err error
+				data, err = read(service, ctx)
+				return err
+			})
 			if err != nil {
 				return err
 			}
-			return show(out, data)
+			return show(c.out, data)
 		}
 	}
 	return entry
@@ -40,22 +46,26 @@ func (c *console) liveCommands() []liveCommand {
 		if err == nil && id.Boot != "" {
 			_, err = fmt.Fprintf(c.out, "Bootloader: %s\n", id.Boot)
 		}
+		if err == nil && c.device.Draft {
+			_, err = fmt.Fprintln(c.out, "Qualification: draft")
+		}
 		return err
 	}}
-	vlan := bindRead(c.out, "show vlan", s.VLAN, switches.VLANReader.VLANs, showVLANs)
+	vlan := bindRead(c, "show vlan", s.VLAN, switches.VLANReader.VLANs, showVLANs)
 	vlan.alias = "show vlan brief"
-	lldp := bindRead(c.out, "show lldp neighbors", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighbors)
+	lldp := bindRead(c, "show lldp neighbors", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighbors)
 	lldp.alias = "show lldp"
 	return []liveCommand{
 		version, vlan,
-		bindRead(c.out, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
-		bindRead(c.out, "show interfaces status", s.Status, switches.StatusReader.PortStatus, showPortStatus),
-		bindRead(c.out, "show interfaces counters", s.Counters, switches.CounterReader.PortCounters, showPortCounters),
-		bindRead(c.out, "show mac address-table", s.MAC, switches.MACReader.MACTable, showMAC),
-		bindRead(c.out, "show spanning-tree", s.STP, switches.STPReader.SpanningTree, showSTP),
-		bindRead(c.out, "show etherchannel summary", s.LAG, switches.LAGReader.LinkAggregation, showLAG),
-		bindRead(c.out, "show ip igmp snooping", s.IGMP, switches.IGMPReader.IGMPSnooping, showIGMP),
-		bindRead(c.out, "show loop-protection", s.Loop, switches.LoopReader.LoopProtection, showLoop),
+		bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
+		bindRead(c, "show interfaces status", s.Status, switches.StatusReader.PortStatus, showPortStatus),
+		bindRead(c, "show interfaces counters", s.Counters, switches.CounterReader.PortCounters, showPortCounters),
+		bindRead(c, "show mac address-table", s.MAC, switches.MACReader.MACTable, showMAC),
+		bindRead(c, "show spanning-tree", s.STP, switches.STPReader.SpanningTree, showSTP),
+		bindRead(c, "show etherchannel summary", s.LAG, switches.LAGReader.LinkAggregation, showLAG),
+		bindRead(c, "show ip igmp snooping", s.IGMP, switches.IGMPReader.IGMPSnooping, showIGMP),
+		bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
+		bindRead(c, "show loop-protection", s.Loop, switches.LoopReader.LoopProtection, showLoop),
 		lldp,
 		{name: "write memory"},
 	}
@@ -99,21 +109,14 @@ func (c *console) showCapabilities(includeProfile bool) error {
 		display(name, entry.run != nil)
 	}
 	display("export config PATH", c.device.Backup != nil)
-	display("configure terminal", c.canConfigure())
+	display("configure session [NAME]", c.canConfigure())
 	display("VLAN edits", c.device.VLANEdit != nil)
 	display("Physical port VLAN/PVID edits", c.device.PortEdit != nil)
-	display("show pending", true)
-	display("abort", true)
-	display("commit [--dry-run]", c.canConfigure())
+	display("Management IPv4 dry-run", c.device.ManagementIPv4Plan != nil)
+	display("show session-config diffs", true)
 	if c.configuring {
-		display("end", true)
-		if c.device.VLANEdit != nil {
-			fmt.Fprintln(table, "vlan ID / no vlan ID\tselect VLAN or stage deletion")
-			fmt.Fprintln(table, "name NAME / [tagged|untagged] ports LIST|none\tVLAN edits")
-		}
-		if c.device.PortEdit != nil {
-			fmt.Fprintln(table, "interface port PORT\tselect physical port")
-			fmt.Fprintln(table, "switchport pvid ID / switchport accept-frame MODE\tport VLAN edits")
+		for _, command := range c.configurationCommands() {
+			display(command, true)
 		}
 	}
 	return table.Flush()
@@ -137,16 +140,27 @@ func showVLANs(out io.Writer, vlans []switches.VLAN) error {
 func showPortVLANs(out io.Writer, ports []switches.PortVLAN) error {
 	table := newTable(out, "Port\tPVID\tAccepted frames")
 	for _, port := range ports {
-		fmt.Fprintf(table, "%s\t%d\t%q\n", port.Port, port.PVID, port.Admission)
+		pvid := "-"
+		if port.PVID != 0 {
+			pvid = strconv.Itoa(port.PVID)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%q\n", port.Port, pvid, port.Admission)
 	}
 	return table.Flush()
 }
 
 func showPortStatus(out io.Writer, ports []switches.PortStatus) error {
-	table := newTable(out, "Port\tAdmin\tSpeed/Duplex\tNegotiated\tFlow control\tActive flow control")
+	table := newTable(out, "Port\tAdmin\tLink\tSpeed/Duplex\tNegotiated\tFlow control\tActive flow control")
 	for _, port := range ports {
-		fmt.Fprintf(table, "%s\t%q\t%q\t%q\t%q\t%q\n",
-			port.Port, port.Admin, port.Speed, port.Negotiated, port.FlowControl, port.ActiveFlow)
+		link := ""
+		if port.LinkUp != nil {
+			link = "down"
+			if *port.LinkUp {
+				link = "up"
+			}
+		}
+		fmt.Fprintf(table, "%s\t%q\t%q\t%q\t%q\t%q\t%q\n",
+			port.Port, port.Admin, link, port.Speed, port.Negotiated, port.FlowControl, port.ActiveFlow)
 	}
 	return table.Flush()
 }

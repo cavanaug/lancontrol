@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
+	github.com/chzyer/readline v1.5.1
 	github.com/gofrs/flock v0.13.2
 	github.com/scrapli/scrapligo/v2 v2.0.4
 	golang.org/x/term v0.49.0

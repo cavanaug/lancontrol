@@ -35,10 +35,10 @@ func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeVLANs(rows)
+	return d.profile.decodeVLANs(rows)
 }
 
-func decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
+func (p portLayout) decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
 	if len(rows) == 0 {
 		return nil, errors.New("TRENDnet returned no VLAN rows")
 	}
@@ -50,10 +50,10 @@ func decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
 			return nil, errors.New("TRENDnet returned an invalid or duplicate VLAN row")
 		}
 		seenVLAN[row.ID] = true
-		var seenMember [physicalPorts + trunkPorts + 1]bool
-		tagged, errTagged := vlanMembers(*row.Tagged, &seenMember)
-		untagged, errUntagged := vlanMembers(*row.Untagged, &seenMember)
-		_, errForbidden := vlanMembers(*row.Forbidden, &seenMember)
+		seenMember := p.portSet()
+		tagged, errTagged := p.vlanMembers(*row.Tagged, seenMember)
+		untagged, errUntagged := p.vlanMembers(*row.Untagged, seenMember)
+		_, errForbidden := p.vlanMembers(*row.Forbidden, seenMember)
 		if errTagged != nil || errUntagged != nil || errForbidden != nil {
 			return nil, fmt.Errorf("TRENDnet returned invalid membership for VLAN %d", row.ID)
 		}
@@ -69,34 +69,38 @@ func decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
 func validVLAN(id int) bool { return id >= 1 && id <= 4094 }
 
 // portNumber gives logical trunks their own range after the physical ports.
-func portNumber(id string) int {
+func (p portLayout) portNumber(id string) int {
 	digits, trunk := strings.CutPrefix(id, "t")
 	number, err := strconv.Atoi(digits)
 	if err != nil || number < 1 || strconv.Itoa(number) != digits {
 		return 0
 	}
-	if trunk && number <= trunkPorts {
-		return physicalPorts + number
+	if trunk && number <= p.trunkPorts {
+		return p.physicalPorts + number
 	}
-	if !trunk && number <= physicalPorts {
+	if !trunk && number <= p.physicalPorts {
 		return number
 	}
 	return 0
 }
 
-func vlanMembers(text string, seen *[physicalPorts + trunkPorts + 1]bool) ([]string, error) {
+func (p portLayout) portSet() []bool {
+	return make([]bool, p.physicalPorts+p.trunkPorts+1)
+}
+
+func (p portLayout) vlanMembers(text string, seen []bool) ([]string, error) {
 	members := make([]string, 0)
 	if text == "" {
 		return members, nil
 	}
 	for _, entry := range strings.Split(text, ",") {
 		first, last, isRange := strings.Cut(entry, "-")
-		start := portNumber(first)
+		start := p.portNumber(first)
 		end := start
 		if isRange {
-			end = portNumber(last)
+			end = p.portNumber(last)
 		}
-		if start == 0 || end == 0 || (start > physicalPorts) != (end > physicalPorts) {
+		if start == 0 || end == 0 || (start > p.physicalPorts) != (end > p.physicalPorts) {
 			return nil, errors.New("invalid VLAN port or range")
 		}
 		if end < start {
@@ -108,8 +112,8 @@ func vlanMembers(text string, seen *[physicalPorts + trunkPorts + 1]bool) ([]str
 			}
 			seen[number] = true
 			id := strconv.Itoa(number)
-			if number > physicalPorts {
-				id = "t" + strconv.Itoa(number-physicalPorts)
+			if number > p.physicalPorts {
+				id = "t" + strconv.Itoa(number-p.physicalPorts)
 			}
 			members = append(members, id)
 		}
@@ -146,6 +150,7 @@ type nativePort struct {
 	Priority    *int    `json:"802_1p"`
 	MTU         *int    `json:"mtu"`
 	SecurityMax *int    `json:"portSecMaxCount"`
+	BPDU        *bool   `json:"bpduForward,omitempty"`
 	EAP         *bool   `json:"eapPassthrough,omitempty"`
 	Tagged      *string `json:"tagged_vlans"`
 	Untagged    *string `json:"untagged_vlans"`
@@ -166,19 +171,19 @@ func (d *device) ports(ctx context.Context) ([]port, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodePorts(rows)
+	return d.profile.decodePorts(rows)
 }
 
-func decodePorts(rows []nativePort) ([]port, error) {
-	ports := make([]port, physicalPorts)
-	var seen [physicalPorts + trunkPorts + 1]bool
+func (p portLayout) decodePorts(rows []nativePort) ([]port, error) {
+	ports := make([]port, p.physicalPorts)
+	seen := p.portSet()
 	for _, row := range rows {
-		number := portNumber(row.ID)
+		number := p.portNumber(row.ID)
 		if number == 0 || seen[number] {
 			return nil, errors.New("TRENDnet returned an invalid or duplicate port ID")
 		}
 		seen[number] = true
-		if number > physicalPorts {
+		if number > p.physicalPorts {
 			continue
 		}
 		admission := admissionModes[row.Admission]
@@ -207,7 +212,7 @@ func decodePorts(rows []nativePort) ([]port, error) {
 			},
 		}
 	}
-	for number := 1; number <= physicalPorts; number++ {
+	for number := 1; number <= p.physicalPorts; number++ {
 		if !seen[number] {
 			return nil, fmt.Errorf("TRENDnet port table is missing physical port %d", number)
 		}

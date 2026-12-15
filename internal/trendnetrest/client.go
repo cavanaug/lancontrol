@@ -21,20 +21,15 @@ import (
 )
 
 const (
-	family           = "TRENDnet web REST"
-	model            = "TEG-3102WS"
-	writeBundle      = "/static/js/main.3a004a2c.chunk.js"
-	stockWriteDigest = "f68d4e5ce170688cea6bd13757fb9ce47747b342c058a7395ffa1a20761156e0"
-
-	physicalPorts = 10
-	fiberPorts    = 2 // Ports 9–10; the preceding ports are copper.
-	trunkPorts    = 8
-	maxBody       = 2 << 20
+	family    = "TRENDnet web REST"
+	maxBody   = 2 << 20
+	maxBundle = 3 << 20
 )
 
 type device struct {
-	origin *url.URL
-	client *http.Client
+	origin  *url.URL
+	client  *http.Client
+	profile profile
 
 	mu      sync.RWMutex
 	token   string
@@ -43,10 +38,10 @@ type device struct {
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
-	return connect(ctx, target, allowHTTP, credentials, stockWriteDigest)
+	return connect(ctx, target, allowHTTP, credentials, profiles)
 }
 
-func connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials, writeDigest string) (*switches.Connection, error) {
+func connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials, candidates []profile) (*switches.Connection, error) {
 	origin, err := webmgmt.Origin(target, allowHTTP)
 	if err != nil {
 		return nil, err
@@ -63,7 +58,8 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 			d.Close()
 		}
 	}()
-	if err := d.probe(ctx); err != nil {
+	page, matches, demo, err := d.probe(ctx, candidates)
+	if err != nil {
 		return nil, err
 	}
 	username, password, err := credentials(true)
@@ -73,22 +69,27 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err := d.login(ctx, username, password); err != nil {
 		return nil, err
 	}
-	if err := d.qualify(ctx); err != nil {
+	exactProtocol, err := d.qualify(ctx, matches, demo)
+	if err != nil {
 		return nil, err
 	}
 	services := switches.Services{
 		VLAN: d, PortVLAN: d, Status: d, Inventory: d,
 		Counters: d, MAC: d, LLDP: d, STP: d, IGMP: d, Loop: d,
+		ManagementIPv4Read: d,
 	}
 	var capabilityErr error
-	if d.writeUI {
-		bundle, err := d.publicPage(ctx, writeBundle, maxBody)
-		d.writeUI = err == nil && fmt.Sprintf("%x", sha256.Sum256(bundle)) == writeDigest
+	p := d.profile
+	bundle := p.writeBundle
+	if !demo && exactProtocol && referencesBundle(page, bundle.path, p.draft) {
+		d.writeUI, err = d.matchBundle(ctx, bundle)
 		if d.mac != "" && err != nil && !errors.Is(err, switches.ErrNoMatch) {
 			capabilityErr = err
 		}
 		if d.writeUI {
-			services.Backup = d
+			if !p.draft {
+				services.Backup = d
+			}
 			if d.mac != "" {
 				services.VLANWrite, services.InterfaceWrite = d, d
 			}
@@ -96,37 +97,79 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	connected = true
 	conn := &switches.Connection{
-		Session: d, Family: family,
+		Session: d, Family: family, Draft: p.draft,
 		Services: services, WriteCapabilityError: capabilityErr,
 	}
 	conn.BindStagedEdits()
 	return conn, nil
 }
 
-func (d *device) probe(ctx context.Context) error {
+func (d *device) probe(ctx context.Context, candidates []profile) ([]byte, []profile, bool, error) {
 	page, err := d.publicPage(ctx, "/", maxBody)
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
-	if !bytes.Contains(page, []byte(`href="/faviconTrendnet.ico"`)) ||
-		!bytes.Contains(page, []byte(`id="app"`)) ||
+	drafts := !webmgmt.VerifiedOnly(ctx)
+	stockFavicon := bytes.Contains(page, []byte(`href="/faviconTrendnet.ico"`))
+	draftFavicon := drafts && bytes.Contains(page, []byte(`href="./faviconTrendnet.ico"`))
+	if !(stockFavicon || draftFavicon) || !bytes.Contains(page, []byte(`id="app"`)) ||
 		!bytes.Contains(page, []byte(`webpackJsonpswitch-new-gui`)) {
-		return switches.ErrNoMatch
+		return nil, nil, false, switches.ErrNoMatch
 	}
 
 	marker, err := d.publicPage(ctx, "/static/js/module_name.js", 256)
-	if err != nil {
-		return err
+	if err != nil && !errors.Is(err, switches.ErrNoMatch) {
+		return nil, nil, false, err
 	}
 	var info struct {
 		Model string `json:"modelName"`
 	}
 	// The native UI treats this static, single-quoted marker as JSON.
-	if json.Unmarshal(bytes.ReplaceAll(marker, []byte("'"), []byte(`"`)), &info) != nil || info.Model != model {
-		return switches.ErrNoMatch
+	if json.Unmarshal(bytes.ReplaceAll(marker, []byte("'"), []byte(`"`)), &info) != nil {
+		info.Model = ""
 	}
-	d.writeUI = bytes.Contains(page, []byte(`"`+writeBundle+`"`))
-	return nil
+	var matches []profile
+	for _, p := range candidates {
+		if (!p.draft && !stockFavicon) || (p.draft && !drafts) {
+			continue
+		}
+		if info.Model != "" {
+			if info.Model != p.model {
+				continue
+			}
+		} else {
+			// The published demos omit module_name.js. Recognize only a
+			// model-specific, byte-for-byte known bundle in that case.
+			if !p.draft || !referencesBundle(page, p.demoBundle.path, true) {
+				continue
+			}
+			ok, err := d.matchBundle(ctx, p.demoBundle)
+			if err != nil && !errors.Is(err, switches.ErrNoMatch) {
+				return nil, nil, false, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		matches = append(matches, p)
+	}
+	if len(matches) == 0 {
+		return nil, nil, false, switches.ErrNoMatch
+	}
+	if info.Model == "" && len(matches) != 1 {
+		return nil, nil, false, fmt.Errorf("%w: ambiguous TRENDnet public demo bundles", switches.ErrUnsupported)
+	}
+	return page, matches, info.Model == "", nil
+}
+
+func referencesBundle(page []byte, path string, relative bool) bool {
+	return path != "" && (bytes.Contains(page, []byte(`"`+path+`"`)) ||
+		(relative && bytes.Contains(page, []byte(`"./`+strings.TrimPrefix(path, "/")+`"`))))
+}
+
+func (d *device) matchBundle(ctx context.Context, bundle uiBundle) (bool, error) {
+	body, err := d.publicPage(ctx, bundle.path, maxBundle)
+	return err == nil && fmt.Sprintf("%x", sha256.Sum256(body)) == bundle.digest, err
 }
 
 func (d *device) publicPage(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -172,42 +215,75 @@ func (d *device) login(ctx context.Context, username, password string) error {
 }
 
 func (d *device) Identity() switches.Identity {
-	return switches.Identity{Brand: "TRENDnet", Model: model, Hardware: "v1.0R", Firmware: "v1.00.16"}
+	return d.profile.identity()
 }
 
-func (d *device) qualifiedMAC(ctx context.Context) (string, error) {
+type nativeSystemInfo struct {
+	Model    string          `json:"modelName"`
+	Hardware string          `json:"hardwareVersion"`
+	Firmware string          `json:"firmwareVersion"`
+	Protocol json.RawMessage `json:"protocolVersion"`
+	Ports    int             `json:"totalPorts"`
+	Fiber    int             `json:"fiberPortCount"`
+	MAC      string          `json:"macAddr"`
+}
+
+func (d *device) systemInfo(ctx context.Context) (nativeSystemInfo, error) {
 	var reply struct {
-		SystemInfo struct {
-			Model    string `json:"modelName"`
-			Hardware string `json:"hardwareVersion"`
-			Firmware string `json:"firmwareVersion"`
-			Protocol string `json:"protocolVersion"`
-			Ports    int    `json:"totalPorts"`
-			Fiber    int    `json:"fiberPortCount"`
-			MAC      string `json:"macAddr"`
-		} `json:"systemInfo"`
+		SystemInfo nativeSystemInfo `json:"systemInfo"`
 	}
-	if err := d.get(ctx, "/api/system/status", &reply); err != nil {
-		return "", err
+	err := d.get(ctx, "/api/system/status", &reply)
+	return reply.SystemInfo, err
+}
+
+func (p profile) matchesProtocol(info nativeSystemInfo) bool {
+	if p.protocol == "" {
+		return len(info.Protocol) == 0
 	}
-	info, want := reply.SystemInfo, d.Identity()
-	if info.Model != want.Model || info.Hardware != want.Hardware || info.Firmware != want.Firmware ||
-		info.Protocol != "v3.01.347" || info.Ports != physicalPorts || info.Fiber != fiberPorts {
-		return "", fmt.Errorf("%w: unqualified TRENDnet model, revision, protocol, or port count", switches.ErrUnsupported)
-	}
+	var protocol string
+	return json.Unmarshal(info.Protocol, &protocol) == nil && protocol == p.protocol
+}
+
+func (p profile) matchesIdentity(info nativeSystemInfo) bool {
+	return info.Model == p.model && info.Hardware == p.hardware && info.Firmware == p.firmware &&
+		info.Ports == p.physicalPorts && info.Fiber == p.fiberPorts
+}
+
+func (info nativeSystemInfo) deviceMAC() string {
 	mac, err := net.ParseMAC(info.MAC)
 	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" {
-		return "", nil
+		return ""
 	}
-	return mac.String(), nil
+	return mac.String()
 }
 
-func (d *device) qualify(ctx context.Context) error {
-	mac, err := d.qualifiedMAC(ctx)
+func (d *device) qualify(ctx context.Context, candidates []profile, demo bool) (bool, error) {
+	info, err := d.systemInfo(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	d.mac = mac
+	var matched *profile
+	for i := range candidates {
+		p := &candidates[i]
+		// A demo systemInfo can omit a protocol revision evidenced for the
+		// same shipping build. In that case only reads can be enabled.
+		demoProtocol := demo && len(info.Protocol) == 0
+		if p.matchesIdentity(info) && (p.matchesProtocol(info) || demoProtocol) {
+			if matched != nil {
+				return false, fmt.Errorf("%w: ambiguous TRENDnet authenticated profile", switches.ErrUnsupported)
+			}
+			matched = p
+		}
+	}
+	if matched == nil {
+		return false, fmt.Errorf("%w: unqualified TRENDnet model, revision, protocol, or port count", switches.ErrUnsupported)
+	}
+	d.profile = *matched
+	d.mac = info.deviceMAC()
+	return matched.matchesProtocol(info), d.checkLayout(ctx)
+}
+
+func (d *device) checkLayout(ctx context.Context) error {
 	var layout struct {
 		Ports []struct {
 			Number int    `json:"portNo"`
@@ -217,16 +293,17 @@ func (d *device) qualify(ctx context.Context) error {
 	if err := d.get(ctx, "/api/ports/portprofile", &layout); err != nil {
 		return err
 	}
-	if len(layout.Ports) != physicalPorts {
+	p := d.profile
+	if len(layout.Ports) != p.physicalPorts {
 		return fmt.Errorf("%w: unqualified TRENDnet port layout", switches.ErrUnsupported)
 	}
-	var seen [physicalPorts + 1]bool
+	seen := make([]bool, p.physicalPorts+1)
 	for _, port := range layout.Ports {
 		media := "Copper"
-		if port.Number > physicalPorts-fiberPorts {
+		if port.Number > p.physicalPorts-p.fiberPorts {
 			media = "Fiber"
 		}
-		if port.Number < 1 || port.Number > physicalPorts || seen[port.Number] || port.Media != media {
+		if port.Number < 1 || port.Number > p.physicalPorts || seen[port.Number] || port.Media != media {
 			return fmt.Errorf("%w: unqualified TRENDnet port layout", switches.ErrUnsupported)
 		}
 		seen[port.Number] = true

@@ -7,11 +7,16 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 var backupPath = regexp.MustCompile(`^/?backup/[A-Za-z0-9][A-Za-z0-9_.-]*\.cfg$`)
 
 func (d *device) NativeBackup(ctx context.Context) ([]byte, error) {
+	if d.profile.draft || !d.writeUI {
+		return nil, switches.ErrUnsupported
+	}
 	var reply struct {
 		Config struct {
 			URL  string `json:"backupURL"`

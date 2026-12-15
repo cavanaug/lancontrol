@@ -121,13 +121,14 @@ type CLIAccess struct {
 }
 
 type Mutation struct {
-	Resource  string           `json:"resource"`
-	Action    string           `json:"action"`
-	VLAN      *VLANIntent      `json:"vlan"`
-	VLANMode  *VLANModeIntent  `json:"vlan_mode,omitempty"`
-	Interface *InterfaceIntent `json:"interface"`
-	TelnetCLI *CLIAccessIntent `json:"telnet_cli,omitempty"`
-	SSHCLI    *CLIAccessIntent `json:"ssh_cli,omitempty"`
+	Resource       string                `json:"resource"`
+	Action         string                `json:"action"`
+	VLAN           *VLANIntent           `json:"vlan"`
+	VLANMode       *VLANModeIntent       `json:"vlan_mode,omitempty"`
+	Interface      *InterfaceIntent      `json:"interface"`
+	TelnetCLI      *CLIAccessIntent      `json:"telnet_cli,omitempty"`
+	SSHCLI         *CLIAccessIntent      `json:"ssh_cli,omitempty"`
+	ManagementIPv4 *ManagementIPv4Intent `json:"management_ipv4,omitempty"`
 }
 
 type Result struct {
@@ -162,6 +163,14 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		mutator = c.TelnetCLIWrite
 	case "ssh_cli":
 		mutator = c.SSHCLIWrite
+	case "management_ipv4":
+		if apply || c.ManagementIPv4Plan == nil {
+			return Result{}, ErrUnsupported
+		}
+		if request.Action != "update" || request.ManagementIPv4 == nil {
+			return Result{}, ErrInvalidRequest
+		}
+		return c.ManagementIPv4Plan.PlanManagementIPv4(ctx, *request.ManagementIPv4)
 	}
 	if mutator == nil {
 		return Result{}, ErrUnsupported

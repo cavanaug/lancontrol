@@ -22,15 +22,22 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	host := flags.String("host", "", "switch management target")
 	username := flags.String("username", "", "switch username")
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
+	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Usage: switchctl command [OPTIONS] COMMAND
+       switchctl command [OPTIONS] 'configure session [NAME]
+  ... configuration commands ...
+commit'
 
 Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
 
   show capabilities
   show vlan
   show interfaces status
+  show ip interface
+
+Legacy one-command writes:
   vlan dot1q enable
   vlan create ID NAME [with {tagged|untagged} ports LIST]
   vlan rename ID NAME
@@ -58,14 +65,23 @@ Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
 	if strings.TrimSpace(*host) == "" || len(words) == 0 {
 		return errors.New("command requires --host and a complete command; see command --help")
 	}
+	sessionCommands, err := parseSessionBlock(words)
+	if err != nil {
+		return err
+	}
 	read := strings.EqualFold(words[0], "show")
 	var request switches.Mutation
-	if read {
+	if sessionCommands != nil {
+		if *dryRun {
+			sessionCommands[len(sessionCommands)-1] = []string{"commit", "--dry-run"}
+		}
+	} else if read {
 		if *dryRun {
 			return errors.New("--dry-run is only available for write commands")
 		}
-		if strings.EqualFold(strings.Join(words, " "), "show pending") {
-			return errors.New("show pending is only available in the interactive shell")
+		switch strings.ToLower(strings.Join(words, " ")) {
+		case "show pending", "show session-config diffs":
+			return errors.New("a draft diff requires a configuration session")
 		}
 	} else {
 		var err error
@@ -77,7 +93,7 @@ Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
 			return errors.New("invalid write command fields; see command --help")
 		}
 	}
-	c := console{out: out, stdin: in, in: bufio.NewScanner(in), allowHTTP: *allowHTTP}
+	c := console{out: out, stdin: in, in: bufio.NewScanner(in), allowHTTP: *allowHTTP, verifiedOnly: *verifiedOnly}
 	defer c.disconnect()
 	target := []string{*host}
 	if *username != "" {
@@ -85,6 +101,14 @@ Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
 	}
 	if err := c.openDevice(ctx, target); err != nil {
 		return err
+	}
+	if sessionCommands != nil {
+		for i, command := range sessionCommands {
+			if err := c.execute(ctx, command); err != nil {
+				return fmt.Errorf("configuration command %d: %w", i+1, err)
+			}
+		}
+		return nil
 	}
 	if read {
 		return c.execute(ctx, words)
@@ -111,6 +135,35 @@ Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
 	}
 	_, err = fmt.Fprintf(out, "%s:\n- %s\n+ %s\n", label, before, after)
 	return err
+}
+
+func parseSessionBlock(args []string) ([][]string, error) {
+	if !strings.ContainsAny(args[0], "\r\n") {
+		if isConfigureSession(args) {
+			return nil, errors.New("pass the entire configure session block as one argument")
+		}
+		return nil, nil
+	}
+	if len(args) != 1 {
+		return nil, errors.New("pass the entire configure session block as one argument")
+	}
+	var commands [][]string
+	for line := range strings.SplitSeq(args[0], "\n") {
+		if words := strings.Fields(line); len(words) != 0 {
+			commands = append(commands, words)
+		}
+	}
+	if len(commands) < 3 || !isConfigureSession(commands[0]) ||
+		!strings.EqualFold(strings.Join(commands[len(commands)-1], " "), "commit") {
+		return nil, errors.New("a configuration block must begin with configure session and end with commit")
+	}
+	for _, words := range commands[1 : len(commands)-1] {
+		switch strings.ToLower(words[0]) {
+		case "configure", "commit", "abort", "connect", "disconnect", "export":
+			return nil, errors.New("a configuration block can contain only one session and one final commit")
+		}
+	}
+	return commands, nil
 }
 
 func splitCommandArgs(args []string) (options, words []string, err error) {

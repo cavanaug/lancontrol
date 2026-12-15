@@ -21,23 +21,27 @@ var (
 )
 
 type (
-	VLAN            = model.VLAN
-	Interface       = model.Interface
-	LAG             = model.Aggregate
-	Inventory       = model.Inventory
-	Mutation        = model.Mutation
-	VLANIntent      = model.VLANIntent
-	VLANModeIntent  = model.VLANModeIntent
-	VLANMode        = model.VLANMode
-	InterfaceIntent = model.InterfaceIntent
-	CLIAccessIntent = model.CLIAccessIntent
-	CLIAccess       = model.CLIAccess
-	Result          = model.Result
+	VLAN                 = model.VLAN
+	Interface            = model.Interface
+	LAG                  = model.Aggregate
+	Inventory            = model.Inventory
+	Mutation             = model.Mutation
+	VLANIntent           = model.VLANIntent
+	VLANModeIntent       = model.VLANModeIntent
+	VLANMode             = model.VLANMode
+	InterfaceIntent      = model.InterfaceIntent
+	CLIAccessIntent      = model.CLIAccessIntent
+	CLIAccess            = model.CLIAccess
+	IPv4Network          = model.IPv4Network
+	ManagementIPv4       = model.ManagementIPv4
+	ManagementIPv4Intent = model.ManagementIPv4Intent
+	Result               = model.Result
 )
 
 type Config struct {
 	Host, Username, Password string
 	AllowHTTP                bool
+	VerifiedOnly             bool
 }
 
 type Device struct {
@@ -46,6 +50,7 @@ type Device struct {
 	Hardware string `json:"hardware,omitempty"`
 	Firmware string `json:"firmware"`
 	Boot     string `json:"boot,omitempty"`
+	Draft    bool   `json:"draft,omitempty"`
 }
 
 type Snapshot struct {
@@ -60,10 +65,11 @@ type Client struct {
 
 // Connect discovers a supported profile and authenticates without prompting.
 func Connect(ctx context.Context, config Config) (*Client, error) {
-	if config.Password == "" {
+	if config.Password == "" && drivers.RequiresPassword(config.Host) {
 		return nil, fmt.Errorf("%w: password is required", ErrInvalidRequest)
 	}
-	connection, err := drivers.Open(ctx, config.Host, config.AllowHTTP, func(usernameRequired bool) (string, string, error) {
+	options := drivers.Options{AllowHTTP: config.AllowHTTP, VerifiedOnly: config.VerifiedOnly}
+	connection, err := drivers.Open(ctx, config.Host, options, func(usernameRequired bool) (string, string, error) {
 		if usernameRequired && strings.TrimSpace(config.Username) == "" {
 			return "", "", fmt.Errorf("%w: username is required for this profile", ErrInvalidRequest)
 		}
@@ -86,7 +92,7 @@ func (c *Client) Device() Device {
 	if hardware == "not reported" {
 		hardware = ""
 	}
-	return Device{Brand: id.Brand, Model: id.Model, Hardware: hardware, Firmware: id.Firmware, Boot: id.Boot}
+	return Device{Brand: id.Brand, Model: id.Model, Hardware: hardware, Firmware: id.Firmware, Boot: id.Boot, Draft: c.connection.Draft}
 }
 
 // Capabilities reports an error when discovery could not determine write support.
@@ -96,14 +102,17 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	}
 	s := c.connection.Services
 	return map[string]bool{
-		"vlans":            s.VLAN != nil,
-		"interfaces":       s.PortVLAN != nil,
-		"lags":             s.LAG != nil,
-		"vlan_write":       s.VLANWrite != nil,
-		"vlan_mode_write":  s.VLANModeWrite != nil,
-		"interface_write":  s.InterfaceWrite != nil,
-		"telnet_cli_write": s.TelnetCLIWrite != nil,
-		"ssh_cli_write":    s.SSHCLIWrite != nil,
+		"vlans":                 s.VLAN != nil,
+		"interfaces":            s.PortVLAN != nil,
+		"lags":                  s.LAG != nil,
+		"vlan_write":            s.VLANWrite != nil,
+		"vlan_mode_write":       s.VLANModeWrite != nil,
+		"interface_write":       s.InterfaceWrite != nil,
+		"telnet_cli_write":      s.TelnetCLIWrite != nil,
+		"ssh_cli_write":         s.SSHCLIWrite != nil,
+		"management_ipv4":       s.ManagementIPv4Read != nil,
+		"management_ipv4_plan":  s.ManagementIPv4Plan != nil,
+		"management_ipv4_write": false,
 	}, nil
 }
 
@@ -202,13 +211,30 @@ func (c *Client) LAGs(ctx context.Context) ([]LAG, error) {
 	return lags, nil
 }
 
+func (c *Client) ManagementIPv4(ctx context.Context) (ManagementIPv4, error) {
+	reader := c.connection.ManagementIPv4Read
+	if reader == nil {
+		return ManagementIPv4{}, ErrUnsupported
+	}
+	return reader.ManagementIPv4(ctx)
+}
+
 // ValidateMutation checks the vendor-independent request shape. The driver
 // checks hardware-specific support, field constraints, and live state.
 func ValidateMutation(request Mutation) error {
 	if request.VLANMode != nil && request.Resource != "vlan_mode" {
 		return ErrInvalidRequest
 	}
+	if request.ManagementIPv4 != nil && request.Resource != "management_ipv4" {
+		return ErrInvalidRequest
+	}
 	switch request.Resource {
+	case "management_ipv4":
+		if request.Action != "update" || request.ManagementIPv4 == nil || request.VLAN != nil ||
+			request.Interface != nil || request.TelnetCLI != nil || request.SSHCLI != nil {
+			return ErrInvalidRequest
+		}
+		return request.ManagementIPv4.Validate()
 	case "vlan_mode":
 		if request.Action != "enable" || request.VLANMode == nil || request.VLANMode.Mode != "802.1q" ||
 			request.VLAN != nil || request.Interface != nil || request.TelnetCLI != nil || request.SSHCLI != nil {

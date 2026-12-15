@@ -2,6 +2,7 @@ package trendnet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math/bits"
 	"strconv"
@@ -24,8 +25,18 @@ func readQualified[T any](ctx context.Context, c *Client, read func(*session) (T
 	return read(s)
 }
 
+func readDiagnostics[T any](ctx context.Context, c *Client, read func(*session) (T, error)) (T, error) {
+	return readQualified(ctx, c, func(s *session) (T, error) {
+		if !s.profile.diagnostics {
+			var empty T
+			return empty, ErrUnsupportedProfile
+		}
+		return read(s)
+	})
+}
+
 func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
-	return readQualified(ctx, c, func(s *session) ([]switches.PortCounters, error) {
+	return readDiagnostics(ctx, c, func(s *session) ([]switches.PortCounters, error) {
 		var rows []struct {
 			Index                                                    number `json:"statisIndex"`
 			StatisInUcastPkts, StatisInNUcastPkts, StatisInErrors    string
@@ -34,17 +45,17 @@ func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		if err := s.get(ctx, "statisticsChartEntry", &rows); err != nil {
 			return nil, err
 		}
-		if len(rows) != PortCount {
+		if len(rows) != s.profile.ports {
 			return nil, errors.New("TRENDnet physical port counters are incomplete")
 		}
 		state, err := s.read(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]switches.PortCounters, PortCount)
+		out := make([]switches.PortCounters, s.profile.ports)
 		for _, row := range rows {
 			index := int(row.Index)
-			if !validPort(index) || out[index-1].Port != "" {
+			if !s.profile.validPort(index) || out[index-1].Port != "" {
 				return nil, errors.New("TRENDnet returned an invalid port counter index")
 			}
 			rx, rxBad, rxOK := frameCounters(row.StatisInUcastPkts, row.StatisInNUcastPkts, row.StatisInErrors)
@@ -75,7 +86,7 @@ func frameCounters(unicast, other, failures string) (good, bad uint64, ok bool) 
 }
 
 func (c *Client) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
-	return readQualified(ctx, c, func(s *session) (switches.STPStatus, error) {
+	return readDiagnostics(ctx, c, func(s *session) (switches.STPStatus, error) {
 		var cfg struct {
 			StpStatus, StpVersion, StpBridgePriority, StpBridgeHelloTime, StpBridgeMaxAge, StpBridgeForwardDelay string
 		}
@@ -93,13 +104,13 @@ func (c *Client) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		if err := s.get(ctx, "stpPortConfigurationEntry", &rows); err != nil {
 			return switches.STPStatus{}, err
 		}
-		if len(rows) != PortCount {
+		if len(rows) != s.profile.ports {
 			return switches.STPStatus{}, errors.New("TRENDnet physical spanning tree port table is incomplete")
 		}
 		out := switches.STPStatus{
 			Enabled: cfg.StpStatus == "1", Version: protocol, Priority: cfg.StpBridgePriority,
 			Hello: cfg.StpBridgeHelloTime, MaxAge: cfg.StpBridgeMaxAge, Forward: cfg.StpBridgeForwardDelay,
-			Ports: make([]switches.STPPort, PortCount),
+			Ports: make([]switches.STPPort, s.profile.ports),
 		}
 		states := [...]string{"Disabled", "Disabled", "Discarding", "Unknown", "Learning", "Forwarding"}
 		roles := [...]string{"Disabled", "Alternate", "Backup", "Root", "Designated", "Master"}
@@ -107,7 +118,7 @@ func (c *Client) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 			index := int(row.Port)
 			state, stateErr := strconv.Atoi(row.StpPortState)
 			role, roleErr := strconv.Atoi(row.StpPortRole)
-			if !validPort(index) || out.Ports[index-1].Port != "" || stateErr != nil || state < 0 || state >= len(states) ||
+			if !s.profile.validPort(index) || out.Ports[index-1].Port != "" || stateErr != nil || state < 0 || state >= len(states) ||
 				roleErr != nil || role < 0 || role >= len(roles) {
 				return switches.STPStatus{}, errors.New("TRENDnet returned invalid spanning tree port data")
 			}
@@ -121,20 +132,28 @@ func (c *Client) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 }
 
 func (c *Client) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error) {
-	return readQualified(ctx, c, func(s *session) ([]switches.Neighbor, error) {
+	return readDiagnostics(ctx, c, func(s *session) ([]switches.Neighbor, error) {
+		var raw json.RawMessage
+		if err := s.get(ctx, "lldpRemEntry", &raw); err != nil {
+			return nil, err
+		}
 		var rows []struct {
 			Port                                            number `json:"lldpRemLocalPortNum"`
 			LldpRemChassisId, LldpRemPortId, LldpRemSysName string
 		}
-		if err := s.get(ctx, "lldpRemEntry", &rows); err != nil {
-			return nil, err
-		}
-		if rows == nil {
-			return nil, errors.New("TRENDnet LLDP table is missing")
+		if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
+			// The shared UI returns a count object when no remotes exist.
+			// A positive or missing count cannot stand in for rows.
+			var summary struct{ Count, UnActiveCount *number }
+			if json.Unmarshal(raw, &summary) == nil && summary.Count != nil && *summary.Count == 0 &&
+				summary.UnActiveCount != nil && *summary.UnActiveCount == 0 {
+				return []switches.Neighbor{}, nil
+			}
+			return nil, errors.New("unrecognized TRENDnet LLDP table")
 		}
 		out := make([]switches.Neighbor, 0, len(rows))
 		for _, row := range rows {
-			if !validPort(int(row.Port)) || row.LldpRemChassisId == "" || row.LldpRemPortId == "" {
+			if !s.profile.validPort(int(row.Port)) || row.LldpRemChassisId == "" || row.LldpRemPortId == "" {
 				return nil, errors.New("TRENDnet returned invalid LLDP neighbor data")
 			}
 			out = append(out, switches.Neighbor{
@@ -147,7 +166,7 @@ func (c *Client) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error)
 }
 
 func (c *Client) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) {
-	return readQualified(ctx, c, func(s *session) (switches.IGMPStatus, error) {
+	return readDiagnostics(ctx, c, func(s *session) (switches.IGMPStatus, error) {
 		var cfg struct{ IgsStatus string }
 		if err := s.get(ctx, "igsSystem", &cfg); err != nil {
 			return switches.IGMPStatus{}, err
@@ -160,7 +179,7 @@ func (c *Client) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 }
 
 func (c *Client) LoopProtection(ctx context.Context) (switches.LoopStatus, error) {
-	return readQualified(ctx, c, func(s *session) (switches.LoopStatus, error) {
+	return readDiagnostics(ctx, c, func(s *session) (switches.LoopStatus, error) {
 		var cfg struct{ LbdStatus, LbdInterval, LbdRecoverTime string }
 		if err := s.get(ctx, "lbdGlobal", &cfg); err != nil {
 			return switches.LoopStatus{}, err

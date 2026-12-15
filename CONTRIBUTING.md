@@ -4,7 +4,8 @@ Use Go 1.26 or later from the directory containing `go.mod`.
 The suite uses local fixtures and does not require a physical switch or
 live credentials.
 Use [AGENTS.md](AGENTS.md) for repository guidance and the
-[automation guide](docs/automation.md) for the public wire contract.
+[automation guide](docs/automation.md) for the public wire contract. For
+operator-facing commands, follow the [EOS subset and its exceptions](docs/cli.md).
 
 ## 1. Qualify a read-only profile
 
@@ -69,6 +70,11 @@ Define the prompts, modes, and transitions in a profile as in
 verified SSH host keys for SSH and an explicit plaintext origin for Telnet.
 Return typed inventory after parsing complete command results, including
 handling paging, command rejection, and incomplete responses.
+
+OpenWrt DSA qualifies read-only support by the authenticated OpenWrt identity
+and its DSA bridge, UCI, and kernel VLAN data. Record successful checks by release
+series, exact release/build, system, and topology in the
+[OpenWrt verification table](docs/supported-devices.md#openwrt-dsa).
 
 ## 2. Qualify the write path separately
 

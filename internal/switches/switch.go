@@ -10,6 +10,9 @@ import (
 // Authentication failures and unsupported authenticated profiles are terminal.
 var ErrNoMatch = errors.New("switch did not match a known driver family")
 
+// ErrSessionExpired is a protocol-confirmed loss of an authenticated session.
+var ErrSessionExpired = errors.New("switch session expired")
+
 type Identity struct {
 	Brand, Model, Hardware, Firmware string
 	Boot                             string
@@ -23,10 +26,21 @@ type Session interface {
 	Close()
 }
 
+// SessionRenewal is implemented by drivers that can requalify the device and
+// replace the authenticated transport in place. Call between operations.
+type SessionRenewal interface {
+	RenewSession(context.Context, Credentials) error
+}
+
 type Connection struct {
 	Session
 	Family string
 	Services
+	// Draft marks profiles that still need hardware qualification.
+	Draft bool
+	// LoginUsername records the selected account when the driver resolves it
+	// independently of the credentials callback, including SSH defaults.
+	LoginUsername string
 	// WriteCapabilityError means discovery could not determine write support.
 	// Inventory services may still be usable.
 	WriteCapabilityError error
@@ -35,25 +49,27 @@ type Connection struct {
 // Services are bound by the exact device profile. A nil interface is
 // unavailable, even if the underlying family has code for that operation.
 type Services struct {
-	VLAN           VLANReader
-	PortVLAN       PortVLANReader
-	VLANEdit       VLANEditor
-	PortEdit       PortEditor
-	Status         StatusReader
-	Counters       CounterReader
-	MAC            MACReader
-	STP            STPReader
-	LAG            LAGReader
-	IGMP           IGMPReader
-	Loop           LoopReader
-	Backup         BackupExporter
-	LLDP           LLDPReader
-	Inventory      InventoryReader
-	VLANWrite      Mutator
-	VLANModeWrite  Mutator
-	InterfaceWrite Mutator
-	TelnetCLIWrite Mutator
-	SSHCLIWrite    Mutator
+	VLAN               VLANReader
+	PortVLAN           PortVLANReader
+	VLANEdit           VLANEditor
+	PortEdit           PortEditor
+	Status             StatusReader
+	Counters           CounterReader
+	MAC                MACReader
+	STP                STPReader
+	LAG                LAGReader
+	IGMP               IGMPReader
+	Loop               LoopReader
+	Backup             BackupExporter
+	LLDP               LLDPReader
+	Inventory          InventoryReader
+	VLANWrite          Mutator
+	VLANModeWrite      Mutator
+	InterfaceWrite     Mutator
+	TelnetCLIWrite     Mutator
+	SSHCLIWrite        Mutator
+	ManagementIPv4Read ManagementIPv4Reader
+	ManagementIPv4Plan ManagementIPv4Planner
 }
 
 type VLAN struct {
@@ -83,11 +99,12 @@ type Plan interface {
 	Apply(context.Context) (attempted bool, err error)
 }
 
-// Change is the staged delta for one VLAN or physical port. A nil VLAN on one
+// Change is the staged delta for one resource. A nil VLAN on one
 // side denotes creation or deletion; a zero Change denotes a no-op.
 type Change struct {
-	BeforeVLAN, AfterVLAN *VLAN
-	BeforePort, AfterPort *PortVLAN
+	BeforeVLAN, AfterVLAN                     *VLAN
+	BeforePort, AfterPort                     *PortVLAN
+	BeforeManagementIPv4, AfterManagementIPv4 *ManagementIPv4
 }
 
 type VLANPlan interface {

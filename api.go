@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cavanaug/switchctl/internal/drivers"
 	"github.com/cavanaug/switchctl/switches"
 )
 
@@ -21,12 +22,15 @@ const (
 var errAPIReported = errors.New("automation request failed")
 
 const apiUsage = `Usage:
-  switchctl api [--dry-run] --host HOST [--username USER] [--allow-http] < mutation.json
-  switchctl api {snapshot|device|vlans|interfaces|lags} --host HOST [--username USER] [--allow-http]
+  switchctl api [--dry-run] --host HOST [--username USER] [--allow-http] [--verified-only] < mutation.json
+  switchctl api {snapshot|device|vlans|interfaces|lags|management_ipv4} --host HOST [--username USER] [--allow-http] [--verified-only]
 
 Mutation requests use JSON on stdin. They execute unless --dry-run is set.
 Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
-Set SWITCHCTL_PASSWORD in the environment.`
+Set SWITCHCTL_PASSWORD for password-authenticated targets.
+OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
+JetStream local replay uses jetstream-fixture:///absolute/directory.
+Use --verified-only to exclude draft profiles and local replay.`
 
 type apiFailure struct {
 	Code    string `json:"code"`
@@ -69,7 +73,7 @@ func executeAPI(ctx context.Context, args []string, in io.Reader) (any, error) {
 	var operation string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		operation, args = args[0], args[1:]
-		if !slices.Contains([]string{"snapshot", "device", "vlans", "interfaces", "lags", "plan", "apply"}, operation) {
+		if !slices.Contains([]string{"snapshot", "device", "vlans", "interfaces", "lags", "management_ipv4", "plan", "apply"}, operation) {
 			return nil, invalidAPI("expected an inventory command or a mutation on stdin; see api --help")
 		}
 	}
@@ -85,7 +89,7 @@ func executeAPI(ctx context.Context, args []string, in io.Reader) (any, error) {
 		}
 	}
 	config.Password = os.Getenv("SWITCHCTL_PASSWORD")
-	if config.Password == "" {
+	if config.Password == "" && drivers.RequiresPassword(config.Host) {
 		return nil, invalidAPI("set SWITCHCTL_PASSWORD in the environment")
 	}
 	client, err := switches.Connect(ctx, config)
@@ -104,6 +108,8 @@ func executeAPI(ctx context.Context, args []string, in io.Reader) (any, error) {
 		return client.Interfaces(ctx)
 	case "lags":
 		return client.LAGs(ctx)
+	case "management_ipv4":
+		return client.ManagementIPv4(ctx)
 	default:
 		if dryRun {
 			return client.Plan(ctx, request)
@@ -143,7 +149,7 @@ func parseAPIFlags(operation string, args []string) (switches.Config, bool, erro
 			case "--input":
 				input = value
 			}
-		case "--allow-http", "--apply", "--dry-run":
+		case "--allow-http", "--apply", "--dry-run", "--verified-only":
 			if inline {
 				return config, false, invalidAPI("automation toggle flags do not take values")
 			}
@@ -152,6 +158,7 @@ func parseAPIFlags(operation string, args []string) (switches.Config, bool, erro
 		}
 	}
 	config.AllowHTTP = seen["--allow-http"]
+	config.VerifiedOnly = seen["--verified-only"]
 	if strings.TrimSpace(config.Host) == "" {
 		return config, false, invalidAPI("--host is required")
 	}
@@ -184,7 +191,7 @@ func readAPIInput(in io.Reader) (switches.Mutation, error) {
 	if err != nil || len(data) > maxAPIInput {
 		return wire.Mutation, invalidAPI("could not read the request or its size exceeds 64 KiB")
 	}
-	fields, err := apiObject(data, "api_version", "resource", "action", "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli")
+	fields, err := apiObject(data, "api_version", "resource", "action", "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4")
 	if err != nil {
 		return wire.Mutation, err
 	}
@@ -200,6 +207,11 @@ func readAPIInput(in io.Reader) (switches.Mutation, error) {
 	}
 	if port, ok := fields["interface"]; ok {
 		if _, err := apiObject(port, "port", "pvid", "description", "enabled", "admission"); err != nil {
+			return wire.Mutation, err
+		}
+	}
+	if management, ok := fields["management_ipv4"]; ok {
+		if _, err := apiObject(management, "mode", "address", "gateway", "name_servers"); err != nil {
 			return wire.Mutation, err
 		}
 	}

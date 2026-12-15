@@ -1,0 +1,15 @@
+{
+  "success": true,
+  "errorcode": 0,
+  "timeout": false,
+  "data": [
+    {"port":"1/0/1","key":"1/0/1","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/2","key":"1/0/2","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/3","key":"1/0/3","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/4","key":"1/0/4","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/5","key":"1/0/5","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/6","key":"1/0/6","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/7","key":"1/0/7","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0},
+    {"port":"1/0/8","key":"1/0/8","type":0,"status":1,"description":"","lag":"--","speed":0,"duplex":0,"flowControl":0}
+  ]
+}

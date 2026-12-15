@@ -1,7 +1,6 @@
 package trendnetrest
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,14 +17,83 @@ import (
 )
 
 func TestFirmwareWriteRoundTrip(t *testing.T) {
-	conn, f := newFirmwareFixture(t)
-	name, members := "LabTest", []string{"4"}
+	t.Run("stock", func(t *testing.T) {
+		conn, f := newFirmwareFixture(t)
+		checkWriteRoundTrip(t, conn, f)
+	})
+	for _, m := range draftFixtureModels {
+		t.Run(m.model+"/"+m.firmware, func(t *testing.T) {
+			p := profileForFixture(t, m)
+			if p.writeBundle.path == "" {
+				target, _ := newFixture(t, m.overrides(t))
+				conn, err := Connect(t.Context(), target, true, credentials(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if !conn.Draft || conn.VLANWrite != nil || conn.InterfaceWrite != nil {
+					t.Fatalf("unexpected demo-only services: %+v", conn.Services)
+				}
+				return
+			}
+			conn, f := newFirmwareFixtureFor(t, p, m.overrides(t), strconv.Itoa(m.total))
+			if !conn.Draft || conn.Backup != nil || conn.VLANWrite == nil || conn.InterfaceWrite == nil {
+				t.Fatalf("unexpected draft services: %+v", conn.Services)
+			}
+			checkWriteRoundTrip(t, conn, f)
+		})
+	}
+}
+
+func TestDraftExtendedFormAndVTPGuards(t *testing.T) {
+	m := draftFixtureModels[7]
+	intent := "changed"
+	req := switches.Mutation{Resource: "interface", Action: "update", Interface: &switches.InterfaceIntent{Port: "12", Description: &intent}}
+	for name, want := range map[string]string{
+		"GVRP enabled": "GVRP must be confirmed disabled", "VTP enabled": "trunking protocol must be confirmed disabled",
+		"missing extended field": "BPDU", "layout changed": "unqualified TRENDnet port layout",
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, f := newFirmwareFixtureFor(t, profileForFixture(t, m), m.overrides(t), "12")
+			if conn.InterfaceWrite == nil {
+				t.Fatal("stock draft write service is unavailable")
+			}
+			f.mu.Lock()
+			f.gvrpEnabled = name == "GVRP enabled"
+			f.vtpEnabled = name == "VTP enabled"
+			f.omitExtended = name == "missing extended field"
+			f.layoutChanged = name == "layout changed"
+			f.mu.Unlock()
+			_, err := conn.Mutate(t.Context(), req, true)
+			if err == nil || !strings.Contains(err.Error(), want) || f.count() != 0 {
+				t.Fatalf("unsafe draft write: %v, writes=%d", err, f.count())
+			}
+		})
+	}
+}
+
+func TestDraftRejectsUnrelatedMembershipDivergence(t *testing.T) {
+	m := draftFixtureModels[0]
+	conn, f := newFirmwareFixtureFor(t, profileForFixture(t, m), m.overrides(t), "4")
+	f.mu.Lock()
+	f.divergenceOnWrite = true
+	f.mu.Unlock()
+	name := "EmptyVLAN"
+	req := switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 300, Name: &name}}
+	if _, err := conn.Mutate(t.Context(), req, true); !errors.Is(err, switches.ErrApplyUncertain) || f.count() != 1 {
+		t.Fatalf("unrelated membership divergence: %v, writes=%d", err, f.count())
+	}
+}
+
+func checkWriteRoundTrip(t *testing.T, conn *switches.Connection, f *firmwareFixture) {
+	t.Helper()
+	name, members := "LabTest", []string{f.port}
 	create := switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 300, Name: &name, Untagged: &members}}
 	rename := "LabRename"
 	update := switches.Mutation{Resource: "vlan", Action: "update", VLAN: &switches.VLANIntent{ID: 300, Name: &rename}}
 	pvid, description, enabled, frames := 300, "Lab port", false, "untagged-only"
 	edit := switches.Mutation{Resource: "interface", Action: "update", Interface: &switches.InterfaceIntent{
-		Port: "4", Description: &description, Enabled: &enabled, PVID: &pvid, Admission: &frames,
+		Port: f.port, Description: &description, Enabled: &enabled, PVID: &pvid, Admission: &frames,
 	}}
 	remove := switches.Mutation{Resource: "vlan", Action: "delete", VLAN: &switches.VLANIntent{ID: 300}}
 	for _, tc := range []struct {
@@ -145,6 +213,7 @@ func TestFirmwareRejectsDisagreeingPortMembership(t *testing.T) {
 
 type firmwareFixture struct {
 	mu                sync.Mutex
+	port              string
 	vlans             map[int]map[string]any
 	portChanges       map[string]any
 	writes            int
@@ -154,25 +223,50 @@ type firmwareFixture struct {
 	protectionReads   int
 	omitUplink        bool
 	badMembership     bool
+	divergenceOnWrite bool
+	gvrpEnabled       bool
+	vtpEnabled        bool
+	omitExtended      bool
+	layoutChanged     bool
 }
 
 func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 	t.Helper()
+	return newFirmwareFixtureFor(t, profiles[0], map[string]string{"/api/system/status": deviceInfo}, "4")
+}
+
+func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string, targetPort string) (*switches.Connection, *firmwareFixture) {
+	t.Helper()
 	f := &firmwareFixture{
+		port: targetPort,
 		vlans: map[int]map[string]any{
-			1:  {"vlanID": 1, "vlanName": "Default", "tagged_ports": "", "untagged_ports": "1-10", "forbidden_ports": "", "advertise_state": true},
+			1:  {"vlanID": 1, "vlanName": "Default", "tagged_ports": "", "untagged_ports": fmt.Sprintf("1-%d", p.physicalPorts), "forbidden_ports": "", "advertise_state": true},
 			50: {"vlanID": 50, "vlanName": "Uplink", "tagged_ports": "", "untagged_ports": "2", "forbidden_ports": "", "advertise_state": true},
 		},
 		portChanges: make(map[string]any),
 	}
-	target, _ := newFixture(t, map[string]string{
-		"/":                  strings.Replace(loginPage, "</html>", `<script src="/static/js/main.3a004a2c.chunk.js"></script></html>`, 1),
-		"/api/system/status": strings.Replace(deviceInfo, `"modelName":`, `"macAddr":"02:00:00:00:03:10","modelName":`, 1),
-	}, func(w http.ResponseWriter, r *http.Request) bool {
+	bundle := p.writeBundle
+	overrides["/"] = strings.Replace(loginPage, "</html>", `<script src="`+bundle.path+`"></script></html>`, 1)
+	if p.draft {
+		if p.protocol != "" && !strings.Contains(overrides["/api/system/status"], `"protocolVersion"`) {
+			overrides["/api/system/status"] = strings.Replace(overrides["/api/system/status"], `"modelName":`, fmt.Sprintf(`"protocolVersion":%q,"modelName":`, p.protocol), 1)
+		}
+	} else {
+		overrides["/api/system/status"] = strings.Replace(deviceInfo, `"modelName":`, `"macAddr":"02:00:00:00:03:10","modelName":`, 1)
+	}
+	target, _ := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		var reply string
 		switch r.Method + " " + r.URL.Path {
+		case "GET " + bundle.path:
+			_, _ = io.WriteString(w, fixtureBundle)
+			return true
+		case "GET /api/ports/portprofile":
+			if !f.layoutChanged {
+				return false
+			}
+			reply = `{"restful_res":{"errCode":0,"portProfile":[]}}`
 		case "GET /api/customize_vlan", "GET /api/vlans/advanced":
 			rows := make([]map[string]any, 0, len(f.vlans))
 			for _, row := range f.vlans {
@@ -188,30 +282,36 @@ func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 			}
 			reply = tableReply(t, key, rows)
 		case "GET /api/ports":
-			reply = portReply(t, func(rows []map[string]any) []map[string]any {
+			reply = portReplyWithCount(t, p.physicalPorts, func(rows []map[string]any) []map[string]any {
 				for _, row := range rows {
-					if row["portID"] == "4" {
+					portID := row["portID"].(string)
+					for _, role := range []string{"tagged", "untagged"} {
+						var ids []int
+						for id, vlan := range f.vlans {
+							ports, _ := p.vlanMembers(vlan[role+"_ports"].(string), p.portSet())
+							if slices.Contains(ports, portID) {
+								ids = append(ids, id)
+							}
+						}
+						slices.Sort(ids)
+						list := make([]string, 0, len(ids))
+						for _, id := range ids {
+							list = append(list, strconv.Itoa(id))
+						}
+						row[role+"_vlans"] = strings.Join(list, ",")
+					}
+					if portID == "2" && f.divergenceOnWrite && f.writes != 0 {
+						row["untagged_vlans"] = ""
+					}
+					if portID == f.port {
 						row["eapPassthrough"] = true
+						if p.extendedPortForm && !f.omitExtended {
+							row["bpduForward"] = false
+						}
 						row["linkSpeedConf"] = "1G"
 						row["802_1p"] = 5
 						for k, v := range f.portChanges {
 							row[k] = v
-						}
-						for _, role := range []string{"tagged", "untagged"} {
-							var ids []int
-							for id, vlan := range f.vlans {
-								var seen [physicalPorts + trunkPorts + 1]bool
-								ports, _ := vlanMembers(vlan[role+"_ports"].(string), &seen)
-								if slices.Contains(ports, "4") {
-									ids = append(ids, id)
-								}
-							}
-							slices.Sort(ids)
-							list := make([]string, 0, len(ids))
-							for _, id := range ids {
-								list = append(list, strconv.Itoa(id))
-							}
-							row[role+"_vlans"] = strings.Join(list, ",")
 						}
 						if f.linkDuringRecheck && f.protectionReads > 1 {
 							row["linkSpeed"] = "1G"
@@ -243,6 +343,10 @@ func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 				groups = append(groups, fmt.Sprintf(`{"lagID":%d,"memberPorts":"","activePorts":""}`, i))
 			}
 			reply = `{"restful_res":{"errCode":0,"lagConfs":{"portTrunkings":[` + strings.Join(groups, ",") + `]}}}`
+		case "GET /api/vlans/vtp":
+			reply = fmt.Sprintf(`{"restful_res":{"errCode":0,"vtpConfs":{"vtpState":%t}}}`, f.vtpEnabled)
+		case "GET /api/gvrp":
+			reply = fmt.Sprintf(`{"restful_res":{"errCode":0,"gvrpConfs":{"gvrpState":%t}}}`, f.gvrpEnabled)
 		case "POST /api/customize_vlan", "PATCH /api/customize_vlan", "POST /api/delete_vlans", "PATCH /api/ports":
 			f.writes++
 			var rows []map[string]any
@@ -254,13 +358,19 @@ func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 			row := rows[0]
 			switch r.URL.Path {
 			case "/api/ports":
-				if row["portID"] != "4" || row["ingressFilter"] != true {
+				if row["portID"] != f.port || row["ingressFilter"] != true {
 					t.Error("native port patch targeted the wrong port or changed the ingress setting")
 				}
 				want := []string{"acceptFrameType", "ingressFilter", "portID", "pvid"}
 				if _, admin := row["enable"]; admin {
 					want = append(want, "802_1p", "description", "enable", "flowControl", "isolation",
 						"linkSpeed", "linkSpeedConf", "mtu", "portSecMaxCount", "tagged_vlans", "untagged_vlans")
+					if p.extendedPortForm {
+						want = append(want, "bpduForward", "eapPassthrough")
+						if row["bpduForward"] != false || row["eapPassthrough"] != true {
+							t.Error("physical port form did not preserve BPDU or EAP settings")
+						}
+					}
 					if row["linkSpeed"] != "1G" || row["linkSpeedConf"] != "1G" || row["802_1p"] != float64(5) {
 						t.Error("physical port form did not preserve configured speed or priority")
 					}
@@ -317,8 +427,7 @@ func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 		io.WriteString(w, reply)
 		return true
 	})
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fixtureBundle)))
-	conn, err := connect(t.Context(), target, true, credentials(t), digest)
+	conn, err := connect(t.Context(), target, true, credentials(t), []profile{withFixtureWriteDigest(p)})
 	if err != nil {
 		t.Fatal(err)
 	}

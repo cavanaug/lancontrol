@@ -74,6 +74,9 @@ func (c *Client) change(ctx context.Context, apply bool, operation func(*session
 	if _, err := s.identify(ctx); err != nil {
 		return err
 	}
+	if err := s.checkWriteProfile(); err != nil {
+		return err
+	}
 	before, err := s.read(ctx)
 	if err != nil {
 		return err
@@ -160,7 +163,7 @@ func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string
 			desired.Untagged = slices.Clone(*input.Untagged)
 			slices.Sort(desired.Untagged)
 		}
-		if err := validateMembers(desired); err != nil {
+		if err := s.profile.validateMembers(desired); err != nil {
 			return err
 		}
 		if present {
@@ -178,9 +181,14 @@ func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string
 				return fmt.Errorf("%w: move the PVID on port %d before removing its untagged membership", ErrConflict, port)
 			}
 		}
-		affected := changedPorts(old, desired)
+		affected := s.profile.changedPorts(old, desired)
 		if err := s.preflight(ctx, before, affected); err != nil {
 			return err
+		}
+		if s.profile.draft {
+			if err := s.checkVLANBinding(ctx, desired.ID); err != nil {
+				return err
+			}
 		}
 		if !apply {
 			return nil
@@ -250,17 +258,8 @@ func (c *Client) changeDeleteVLAN(ctx context.Context, id int, apply bool, expec
 		if err := s.preflight(ctx, before, slices.Concat(old.Tagged, old.Untagged)); err != nil {
 			return err
 		}
-		var bindings []struct {
-			VLAN number `json:"multiIfIpBindVlanId"`
-		}
-		// multiIfMainEntry contains VLANs bound to management/L3 interfaces.
-		if err := s.get(ctx, "multiIfMainEntry", &bindings); err != nil {
+		if err := s.checkVLANBinding(ctx, id); err != nil {
 			return err
-		}
-		for _, row := range bindings {
-			if row.VLAN == 0 || int(row.VLAN) == id {
-				return fmt.Errorf("%w: cannot delete a VLAN bound to an IP interface or with an unknown binding", ErrConflict)
-			}
 		}
 		result.Changed, result.Before = true, &old
 		if !apply {
@@ -288,11 +287,14 @@ func (c *Client) SetInterface(ctx context.Context, in InterfaceIntent) (Interfac
 // ChangeInterface previews or applies an update to a fixed hardware port.
 func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply bool) (Transition[Interface], error) {
 	var result Transition[Interface]
-	if !validPort(in.Port) || in.PVID != nil && !validVID(*in.PVID) ||
+	if in.Port < 1 || in.Port > PortCount || in.PVID != nil && !validVID(*in.PVID) ||
 		in.Description != nil && !printable(*in.Description, 0, 32) {
 		return result, fmt.Errorf("%w: invalid port number, PVID or interface description", ErrInvalidIntent)
 	}
 	err := c.change(ctx, apply, func(s *session, before State) error {
+		if !s.profile.validPort(in.Port) {
+			return fmt.Errorf("%w: invalid port number", ErrInvalidIntent)
+		}
 		current := before.Interfaces[in.Port]
 		if in.ExpectedPVID != nil && current.PVID != *in.ExpectedPVID {
 			return fmt.Errorf("%w: staged PVID changed; abort and restage", ErrConflict)
@@ -343,6 +345,13 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 				return err
 			}
 			row := rows[in.Port]
+			var livePVID number
+			if err := json.Unmarshal(row["dot1qPvid"], &livePVID); err != nil {
+				return errors.New("TRENDnet did not return a valid PVID before apply")
+			}
+			if int(livePVID) != current.PVID {
+				return fmt.Errorf("%w: TRENDnet PVID changed before apply; refresh and start a fresh plan", ErrConflict)
+			}
 			// TaggedVLAN_PVID needs the native row, preserving its other fields.
 			row["dot1qPvid"] = json.RawMessage(strconv.Quote(strconv.Itoa(desired.PVID)))
 			row["FuncName"] = json.RawMessage(`"TaggedVLAN_PVID"`)
@@ -412,6 +421,9 @@ func (s *session) physicalFields(ctx context.Context, current, desired Interface
 		if json.Unmarshal(row.Link, &link) != nil || link != linkDown {
 			return nil, fmt.Errorf("%w: port %d link is not confirmed down", ErrConflict, current.Port)
 		}
+		if s.profile.draft && row.Media != "1" {
+			return nil, errors.New("unexpected media field on TRENDnet writable port")
+		}
 		fields["phyInfMediaType"] = row.Media
 	}
 	if fields["phyInfMediaType"] == "" {
@@ -461,8 +473,22 @@ func (s *session) verify(ctx context.Context, expected State) (State, error) {
 	return after, nil
 }
 
-func (c *Client) qualifyWriteUI(ctx context.Context) error {
-	page, err := c.request(ctx, "/main.html", "", "")
+func (s *session) checkWriteProfile() error {
+	if s.profile.draft && !s.profile.draftWrites {
+		return ErrUnsupportedProfile
+	}
+	return nil
+}
+
+func (s *session) qualifyWriteUI(ctx context.Context) error {
+	if err := s.checkWriteProfile(); err != nil {
+		return err
+	}
+	return s.qualifyWebUI(ctx)
+}
+
+func (s *session) qualifyWebUI(ctx context.Context) error {
+	page, err := s.client.request(ctx, "/main.html", "", "")
 	if err != nil {
 		return err
 	}
@@ -473,7 +499,7 @@ func (c *Client) qualifyWriteUI(ctx context.Context) error {
 }
 
 func (s *session) preflight(ctx context.Context, before State, ports []int) error {
-	if err := s.client.qualifyWriteUI(ctx); err != nil {
+	if err := s.qualifyWriteUI(ctx); err != nil {
 		return err
 	}
 	if _, err := s.startupBackup(ctx); err != nil {
@@ -484,7 +510,31 @@ func (s *session) preflight(ctx context.Context, before State, ports []int) erro
 
 // NativeBackup downloads the currently selected startup slot.
 func (c *Client) NativeBackup(ctx context.Context) ([]byte, error) {
-	return readQualified(ctx, c, func(s *session) ([]byte, error) { return s.startupBackup(ctx) })
+	return readQualified(ctx, c, func(s *session) ([]byte, error) {
+		if !s.profile.backup {
+			return nil, ErrUnsupportedProfile
+		}
+		return s.startupBackup(ctx)
+	})
+}
+
+func (s *session) checkVLANBinding(ctx context.Context, id int) error {
+	var bindings []struct {
+		VLAN number `json:"multiIfIpBindVlanId"`
+	}
+	// multiIfMainEntry contains VLANs bound to management/L3 interfaces.
+	if err := s.get(ctx, "multiIfMainEntry", &bindings); err != nil {
+		return err
+	}
+	if s.profile.draft && len(bindings) == 0 {
+		return fmt.Errorf("%w: missing TRENDnet management VLAN bindings", ErrConflict)
+	}
+	for _, row := range bindings {
+		if row.VLAN == 0 || int(row.VLAN) == id || s.profile.draft && !validVID(int(row.VLAN)) {
+			return fmt.Errorf("%w: cannot change a VLAN bound to an IP interface or with an unknown binding", ErrConflict)
+		}
+	}
+	return nil
 }
 
 func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
@@ -503,7 +553,7 @@ func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateStartupBackup(image); err != nil {
+	if err := validateStartupBackup(image, s.profile.model); err != nil {
 		return nil, err
 	}
 	return image, nil
@@ -513,13 +563,22 @@ const MaxStartupBackupBytes = maxBody
 
 // ValidateStartupBackup checks the TEG-3284WS model marker and checksum.
 func ValidateStartupBackup(image []byte) error {
-	if len(image) > MaxStartupBackupBytes || !validImage(image) {
+	return validateStartupBackup(image, Model)
+}
+
+func validateStartupBackup(image []byte, model string) error {
+	if len(image) > MaxStartupBackupBytes || !validImage(image, model) {
 		return errors.New("could not qualify the TRENDnet startup image")
 	}
 	return nil
 }
 
 func (s *session) checkFresh(ctx context.Context, before State, ports []int) error {
+	if s.profile.draft {
+		if _, err := s.identify(ctx); err != nil {
+			return err
+		}
+	}
 	fresh, err := s.read(ctx)
 	if err != nil {
 		return err
@@ -527,12 +586,12 @@ func (s *session) checkFresh(ctx context.Context, before State, ports []int) err
 	if !sameConfig(before, fresh) {
 		return fmt.Errorf("%w: TRENDnet state changed before apply; refresh and start a fresh plan", ErrConflict)
 	}
-	return checkPorts(fresh, ports)
+	return s.profile.checkPorts(fresh, ports)
 }
 
-func checkPorts(fresh State, ports []int) error {
+func (p *profile) checkPorts(fresh State, ports []int) error {
 	for _, port := range ports {
-		if slices.Contains([]int{1, 24, 25, 26, 28}, port) || fresh.Interfaces[port].LinkUp ||
+		if slices.Contains(p.protectedPorts, port) || fresh.Interfaces[port].LinkUp ||
 			slices.ContainsFunc(fresh.LAGs, func(l LAG) bool { return slices.Contains(l.Members, port) }) {
 			return fmt.Errorf("%w: cannot change active, aggregated or protected port %d", ErrConflict, port)
 		}
@@ -540,8 +599,8 @@ func checkPorts(fresh State, ports []int) error {
 	return nil
 }
 
-func validImage(data []byte) bool {
-	if len(data) < 56 || !bytes.HasPrefix(data, []byte(Model+"\x00")) {
+func validImage(data []byte, model string) bool {
+	if len(data) < 56 || !bytes.HasPrefix(data, []byte(model+"\x00")) {
 		return false
 	}
 	i := bytes.LastIndex(data, []byte("CKSUM:")) + len("CKSUM:")
@@ -575,23 +634,23 @@ func printable(text string, min, max int) bool {
 	return true
 }
 
-func validateMembers(vlan VLAN) error {
+func (p *profile) validateMembers(vlan VLAN) error {
 	seen := make(map[int]bool, len(vlan.Tagged)+len(vlan.Untagged))
 	for _, port := range slices.Concat(vlan.Tagged, vlan.Untagged) {
-		if !validPort(port) || seen[port] {
-			return fmt.Errorf("%w: VLAN membership must use unique physical ports 1–28 with no tagged/untagged overlap", ErrInvalidIntent)
+		if !p.validPort(port) || seen[port] {
+			return fmt.Errorf("%w: VLAN membership must use unique physical ports 1–%d with no tagged/untagged overlap", ErrInvalidIntent, p.ports)
 		}
 		seen[port] = true
 	}
 	return nil
 }
 
-func changedPorts(before, after VLAN) []int {
+func (p *profile) changedPorts(before, after VLAN) []int {
 	var ports []int
-	for p := 1; p <= PortCount; p++ {
-		if slices.Contains(before.Tagged, p) != slices.Contains(after.Tagged, p) ||
-			slices.Contains(before.Untagged, p) != slices.Contains(after.Untagged, p) {
-			ports = append(ports, p)
+	for port := 1; port <= p.ports; port++ {
+		if slices.Contains(before.Tagged, port) != slices.Contains(after.Tagged, port) ||
+			slices.Contains(before.Untagged, port) != slices.Contains(after.Untagged, port) {
+			ports = append(ports, port)
 		}
 	}
 	return ports

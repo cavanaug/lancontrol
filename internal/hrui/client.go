@@ -31,6 +31,7 @@ type Device struct {
 	client   *http.Client
 	origin   *url.URL
 	identity Identity
+	mac      string
 	profile  *modelProfile
 }
 
@@ -73,6 +74,20 @@ func (d *Device) Identity() Identity { return d.identity }
 func (d *Device) Close() {
 	d.client.CloseIdleConnections()
 	d.client.Jar = nil
+}
+
+func (d *Device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
+	fresh, err := open(ctx, d.origin.String(), true, credentials)
+	if err != nil {
+		return err
+	}
+	if fresh.identity != d.identity || d.mac == "" || fresh.mac != d.mac {
+		fresh.Close()
+		return fmt.Errorf("%w: could not verify the original SODOLA identity", switches.ErrConflict)
+	}
+	d.Close()
+	d.client = fresh.client
+	return nil
 }
 
 func (d *Device) login(ctx context.Context, credentials switches.Credentials) error {
@@ -119,7 +134,7 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 
 	// Reading the root or login page again can reset the session. Verify
 	// authentication using the actual system-info page instead.
-	identity, err := d.readIdentity(ctx)
+	identity, mac, err := d.readSystemInfo(ctx)
 	if err != nil {
 		return err
 	}
@@ -128,13 +143,19 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 		return err
 	}
 	d.identity = d.profile.identity
+	d.mac = mac
 	return nil
 }
 
 func (d *Device) readIdentity(ctx context.Context) (Identity, error) {
+	id, _, err := d.readSystemInfo(ctx)
+	return id, err
+}
+
+func (d *Device) readSystemInfo(ctx context.Context) (Identity, string, error) {
 	info, err := d.readPage(ctx, "/info.cgi")
 	if err != nil {
-		return Identity{}, fmt.Errorf("read authenticated system information: %w", err)
+		return Identity{}, "", fmt.Errorf("read authenticated system information: %w", err)
 	}
 	return parseIdentity(info)
 }
@@ -145,7 +166,7 @@ func (d *Device) readPage(ctx context.Context, path string) (*goquery.Document, 
 		return nil, err
 	}
 	if showsLogin(page) {
-		return nil, errors.New("switch rejected the login or the session expired")
+		return nil, switches.ErrSessionExpired
 	}
 	return page, nil
 }

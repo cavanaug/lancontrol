@@ -75,6 +75,8 @@ func newFixture(t *testing.T, overrides map[string]string, routes ...func(http.R
 		case "/api/ports":
 			f.portReads.Add(1)
 			auth, reply = "Bearer fixture-token", portReply(t, nil)
+		case "/api/system/settings/mgmtinterface":
+			auth, reply = "Bearer fixture-token", managementReply
 		case "/api/system/logout":
 			f.logout.Add(1)
 			method, auth, reply = http.MethodPatch, "Bearer fixture-token", `{"restful_res":{"errCode":0}}`
@@ -113,8 +115,12 @@ func portProfileReply(t *testing.T) string {
 }
 
 func portReply(t *testing.T, change func([]map[string]any) []map[string]any) string {
+	return portReplyWithCount(t, 10, change)
+}
+
+func portReplyWithCount(t *testing.T, total int, change func([]map[string]any) []map[string]any) string {
 	var rows []map[string]any
-	for i := 10; i >= 1; i-- {
+	for i := total; i >= 1; i-- {
 		row := map[string]any{
 			"portID": strconv.Itoa(i), "pvid": 1, "enable": true, "description": "", "linkSpeed": "Disabled",
 			"linkSpeedConf": "Auto", "acceptFrameType": "acceptAll", "flowControl": true,
@@ -166,8 +172,7 @@ func TestQualifiedWriteUI(t *testing.T) {
 		"/":                  strings.Replace(loginPage, "</html>", `<script src="/static/js/main.3a004a2c.chunk.js"></script></html>`, 1),
 		"/api/system/status": strings.Replace(deviceInfo, `"modelName":`, `"macAddr":"02:00:00:00:03:10","modelName":`, 1),
 	})
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fixtureBundle)))
-	conn, err := connect(t.Context(), target, true, credentials(t), digest)
+	conn, err := connect(t.Context(), target, true, credentials(t), []profile{withFixtureWriteDigest(profiles[0])})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +231,7 @@ func TestConnectAndRead(t *testing.T) {
 	if services != (switches.Services{
 		VLAN: services.VLAN, PortVLAN: services.PortVLAN, Status: services.Status, Inventory: services.Inventory,
 		Counters: services.Counters, MAC: services.MAC, LLDP: services.LLDP,
-		STP: services.STP, IGMP: services.IGMP, Loop: services.Loop,
+		STP: services.STP, IGMP: services.IGMP, Loop: services.Loop, ManagementIPv4Read: services.ManagementIPv4Read,
 	}) || services.VLAN == nil || services.PortVLAN == nil || services.Status == nil || services.Inventory == nil {
 		t.Fatal("expected read-only inventory and diagnostics")
 	}
@@ -348,8 +353,7 @@ func TestNativeBackupUsesOnlyQualifiedDownload(t *testing.T) {
 				}
 				return true
 			})
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fixtureBundle)))
-			conn, err := connect(t.Context(), target, true, credentials(t), digest)
+			conn, err := connect(t.Context(), target, true, credentials(t), []profile{withFixtureWriteDigest(profiles[0])})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,6 +371,11 @@ func TestNativeBackupUsesOnlyQualifiedDownload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withFixtureWriteDigest(p profile) profile {
+	p.writeBundle.digest = fmt.Sprintf("%x", sha256.Sum256([]byte(fixtureBundle)))
+	return p
 }
 
 func TestConnectRequiresBothPublicFingerprints(t *testing.T) {

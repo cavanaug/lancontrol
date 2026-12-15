@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/cavanaug/switchctl/internal/webmgmt"
 )
 
 const PortCount = 28
@@ -25,6 +27,9 @@ type Interface struct {
 	Port, PVID                 int
 	Description                string
 	Enabled, LinkUp, LinkKnown bool
+	// Combo ports have two native media rows, without a single qualified
+	// admin status or description. Link status covers both media.
+	Combo bool
 }
 
 type LAG struct {
@@ -40,13 +45,18 @@ type State struct {
 }
 
 type Info struct {
-	Boot string
+	Boot                      string
+	Model, Firmware, Hardware string
+	PortCount                 int
+	Draft                     bool
+	Diagnostics, Backup       bool
+	ManagementIPv4            bool
 	// WriteUIError is nil for the qualified web UI, wraps ErrUnsupportedProfile
 	// for an unrecognized revision, or holds the error that prevented the probe.
 	WriteUIError error
 }
 
-var ErrUnsupportedProfile = errors.New("unsupported TRENDnet model or firmware; expected TEG-3284WS 1.00.003")
+var ErrUnsupportedProfile = errors.New("unsupported TRENDnet device profile")
 
 // Some firmware fields are JSON strings containing integers, others are JSON
 // integers. In both cases reject invalid numbers rather than assuming zero.
@@ -80,14 +90,23 @@ func (s *session) identify(ctx context.Context) (Info, error) {
 		Description string `json:"sysInfoDescr"`
 		Firmware    string `json:"sysInfoFirmwareVersion"`
 		Boot        string `json:"sysInfoBootloaderVersion"`
+		ObjectID    string `json:"sysInfoObjectID"`
 	}
 	if err := s.get(ctx, "sysSystemInfo", &info); err != nil {
 		return Info{}, err
 	}
-	if info.Firmware != Firmware || !strings.Contains(info.Description, Model) {
+	p, err := matchProfile(info.Description, info.Firmware, info.Boot, info.ObjectID, webmgmt.VerifiedOnly(ctx))
+	if err != nil {
+		return Info{}, err
+	}
+	if s.client.profile != nil && s.client.profile != p || s.profile != nil && s.profile != p {
 		return Info{}, ErrUnsupportedProfile
 	}
-	return Info{Boot: info.Boot}, nil
+	s.profile = p
+	return Info{
+		Model: p.model, Firmware: p.firmware, Hardware: p.hardware, Boot: info.Boot,
+		PortCount: p.ports, Draft: p.draft, Diagnostics: p.diagnostics, Backup: p.backup,
+	}, nil
 }
 
 func (s *session) read(ctx context.Context) (State, error) {
@@ -100,28 +119,54 @@ func (s *session) read(ctx context.Context) (State, error) {
 		return State{}, err
 	}
 	var rows []struct {
-		Port        number  `json:"phyInfIndex"`
-		Description *string `json:"phyInfportDescription"`
-		Enabled     number  `json:"phyInfAdminStatus"`
-		Link        number  `json:"phyInfLinkStatus"`
+		Port        number          `json:"phyInfIndex"`
+		Description *string         `json:"phyInfportDescription"`
+		Enabled     number          `json:"phyInfAdminStatus"`
+		Link        number          `json:"phyInfLinkStatus"`
+		Media       json.RawMessage `json:"phyInfMediaType"`
 	}
 	// The interface page is a separate authenticated lookup, not an RPC.
 	if err := s.fields(ctx, "/iss/specific/phyInfEntry.js", &rows); err != nil {
 		return State{}, err
 	}
-	if len(rows) != PortCount {
+	p := s.profile
+	wantRows := p.ports
+	if p.combo {
+		wantRows += p.ports - p.copper
+	}
+	if len(rows) != wantRows {
 		return State{}, errors.New("incomplete TRENDnet physical interface table")
 	}
-	ports := make(map[int]Interface, PortCount)
+	ports := make(map[int]Interface, p.ports)
+	comboMedia := make(map[int]uint8)
 	for _, row := range rows {
 		index := int(row.Port)
+		combo := p.combo && index > p.copper
 		var id number
-		if !validPort(index) || ports[index].Port != 0 || row.Description == nil ||
+		if !p.validPort(index) || !combo && ports[index].Port != 0 || row.Description == nil ||
 			row.Enabled != 1 && row.Enabled != 2 || json.Unmarshal(pvids[index]["dot1qPvid"], &id) != nil {
 			return State{}, errors.New("invalid TRENDnet physical interface row")
 		}
 		if _, present := vlans[int(id)]; !present {
 			return State{}, errors.New("TRENDnet PVID refers to an unknown VLAN")
+		}
+		var media number
+		if p.draft && (json.Unmarshal(row.Media, &media) != nil || media != 1 && media != 2) {
+			return State{}, errors.New("unexpected TRENDnet physical port media")
+		}
+		if combo {
+			if comboMedia[index]&uint8(media) != 0 {
+				return State{}, errors.New("duplicate TRENDnet combo port media")
+			}
+			previous := ports[index]
+			linkUp := row.Link == 1 || previous.LinkUp
+			linkKnown := linkUp || row.Link == linkDown && (previous.Port == 0 || previous.LinkKnown)
+			comboMedia[index] |= uint8(media)
+			ports[index] = Interface{Port: index, PVID: int(id), LinkUp: linkUp, LinkKnown: linkKnown, Combo: true}
+			continue
+		}
+		if p.draft && (index <= p.copper && media != 1 || index > p.copper && media != 2) {
+			return State{}, errors.New("unexpected TRENDnet physical port media")
 		}
 		// Unknown link codes must never qualify a port as safe to edit.
 		ports[index] = Interface{
@@ -129,11 +174,14 @@ func (s *session) read(ctx context.Context) (State, error) {
 			LinkUp: row.Link != linkDown, LinkKnown: row.Link == 1 || row.Link == linkDown,
 		}
 	}
+	if len(ports) != p.ports {
+		return State{}, errors.New("incomplete TRENDnet physical interface table")
+	}
 	lags, err := s.lags(ctx)
 	if err != nil {
 		return State{}, err
 	}
-	return State{Model: Model, Firmware: Firmware, VLANs: vlans, Interfaces: ports, LAGs: lags}, nil
+	return State{Model: p.model, Firmware: p.firmware, VLANs: vlans, Interfaces: ports, LAGs: lags}, nil
 }
 
 func (s *session) vlans(ctx context.Context) (map[int]VLAN, error) {
@@ -166,8 +214,8 @@ func (s *session) vlans(ctx context.Context) (map[int]VLAN, error) {
 			if !validVID(id) || out[id].ID != 0 || row.Name == nil {
 				return nil, errors.New("invalid TRENDnet VLAN row")
 			}
-			untagged, untErr := decodePorts(row.Untagged)
-			egress, egErr := decodePorts(row.Egress)
+			untagged, untErr := decodePorts(row.Untagged, s.profile.ports, s.profile.vlanBitmapBytes)
+			egress, egErr := decodePorts(row.Egress, s.profile.ports, s.profile.vlanBitmapBytes)
 			if untErr != nil || egErr != nil || !subset(untagged, egress) {
 				return nil, errors.New("unsupported TRENDnet VLAN membership bitmap")
 			}
@@ -187,15 +235,16 @@ func (s *session) pvids(ctx context.Context) (map[int]map[string]json.RawMessage
 	if err := s.get(ctx, "dot1qPortVlanEntry", &rows); err != nil {
 		return nil, err
 	}
-	out := make(map[int]map[string]json.RawMessage, PortCount)
+	p := s.profile
+	out := make(map[int]map[string]json.RawMessage, p.ports)
 	for _, row := range rows {
 		var index number
-		if json.Unmarshal(row["dot1qPortIndex"], &index) != nil || !validPort(int(index)) || out[int(index)] != nil {
+		if json.Unmarshal(row["dot1qPortIndex"], &index) != nil || !p.validPort(int(index)) || out[int(index)] != nil {
 			return nil, errors.New("invalid TRENDnet PVID row")
 		}
 		out[int(index)] = row
 	}
-	if len(out) != PortCount {
+	if len(out) != p.ports {
 		return nil, errors.New("incomplete TRENDnet PVID table")
 	}
 	return out, nil
@@ -209,13 +258,14 @@ func (s *session) lags(ctx context.Context) ([]LAG, error) {
 	if err := s.get(ctx, "laPortChannelEntry", &rows); err != nil {
 		return nil, err
 	}
-	if len(rows) != 8 {
+	p := s.profile
+	if len(rows) != p.lags {
 		return nil, errors.New("incomplete TRENDnet LAG table")
 	}
-	lags := make([]LAG, 8)
+	lags := make([]LAG, p.lags)
 	for _, row := range rows {
-		id := int(row.Index) - PortCount
-		members, err := decodePorts(row.Members)
+		id := int(row.Index) - p.ports
+		members, err := decodePorts(row.Members, p.ports, 8)
 		if id < 1 || id > len(lags) || lags[id-1].ID != 0 || err != nil {
 			return nil, errors.New("invalid TRENDnet LAG row")
 		}
@@ -224,15 +274,15 @@ func (s *session) lags(ctx context.Context) ([]LAG, error) {
 	return lags, nil
 }
 
-// Native reads are colon-delimited eight-byte bitmaps. The leading bit is
-// physical port 1; only the first 28 bits represent physical ports.
-func decodePorts(value string) ([]int, error) {
+// Native reads use colon-delimited octets with physical port 1 at the
+// leading bit. The width is qualified independently of the physical range.
+func decodePorts(value string, portCount, width int) ([]int, error) {
 	parts := strings.Split(value, ":")
-	if len(parts) != 8 {
+	if len(parts) != width {
 		return nil, errors.New("invalid native port bitmap")
 	}
 	bitmap, err := hex.DecodeString(strings.Join(parts, ""))
-	if err != nil || len(bitmap) != 8 || bitmap[3]&15 != 0 || !bytes.Equal(bitmap[4:], make([]byte, 4)) {
+	if err != nil || len(bitmap) != width {
 		return nil, errors.New("invalid native physical port bitmap")
 	}
 	for _, p := range parts {
@@ -241,8 +291,11 @@ func decodePorts(value string) ([]int, error) {
 		}
 	}
 	var ports []int
-	for i := range PortCount {
+	for i := range width * 8 {
 		if bitmap[i/8]&(0x80>>(i%8)) != 0 {
+			if i >= portCount {
+				return nil, errors.New("invalid native physical port bitmap")
+			}
 			ports = append(ports, i+1)
 		}
 	}
@@ -268,5 +321,4 @@ func subset(left, right []int) bool {
 	return true
 }
 
-func validVID(id int) bool  { return id >= 1 && id <= 4094 }
-func validPort(id int) bool { return id >= 1 && id <= PortCount }
+func validVID(id int) bool { return id >= 1 && id <= 4094 }

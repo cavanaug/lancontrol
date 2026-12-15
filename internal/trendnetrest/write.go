@@ -24,6 +24,7 @@ type writeVLAN struct {
 }
 
 type writeState struct {
+	profile
 	vlans     map[int]writeVLAN
 	ports     map[string]nativePort
 	protected map[int]bool
@@ -57,12 +58,15 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 			return switches.Result{}, err
 		}
 		defer lock.Close()
-		mac, err := d.qualifiedMAC(ctx)
+		info, err := d.systemInfo(ctx)
 		if err != nil {
 			return switches.Result{}, err
 		}
-		if mac != d.mac {
+		if !d.profile.matchesIdentity(info) || !d.profile.matchesProtocol(info) || info.deviceMAC() != d.mac {
 			return switches.Result{}, fmt.Errorf("%w: TRENDnet device identity changed", switches.ErrConflict)
+		}
+		if err := d.checkLayout(ctx); err != nil {
+			return switches.Result{}, err
 		}
 	}
 	before, err := d.readWriteState(ctx)

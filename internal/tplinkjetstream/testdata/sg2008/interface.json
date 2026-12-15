@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "errorcode": -1,
+  "timeout": false,
+  "data": [
+    {"type":0,"vlan":1,"mode":2,"ip":"192.0.2.1","mask":"255.255.255.0","admin_status":1,"intf_status":1,"key":"0:1"}
+  ]
+}

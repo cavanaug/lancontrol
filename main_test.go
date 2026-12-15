@@ -32,7 +32,7 @@ func TestVersionExitsWithoutStdin(t *testing.T) {
 }
 
 func TestDefaultAndExplicitShell(t *testing.T) {
-	for _, args := range [][]string{nil, {"shell"}} {
+	for _, args := range [][]string{nil, {"shell"}, {"shell", "--editing-mode", "vi"}} {
 		in, err := os.CreateTemp(t.TempDir(), "stdin")
 		if err != nil {
 			t.Fatal(err)
@@ -48,14 +48,36 @@ func TestDefaultAndExplicitShell(t *testing.T) {
 		var out, stderr bytes.Buffer
 		err = run(context.Background(), args, in, &out, &stderr)
 		in.Close()
-		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") {
+		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") || strings.Contains(out.String(), "switchctl#") {
 			t.Fatalf("%v did not start the shell: output %q, stderr %q, error %v", args, out.String(), stderr.String(), err)
 		}
 	}
 }
 
+func TestConsolePromptShowsTargetAndMode(t *testing.T) {
+	c := console{}
+	if got := c.prompt(); got != "switchctl# " {
+		t.Fatalf("disconnected prompt = %q", got)
+	}
+	c.device = &switches.Connection{Session: testReadOnlySwitch{}}
+	c.promptHost = promptHost("https://rack-switch:8443")
+	if got := c.prompt(); got != "READ-ONLY:rack-switch:8443# " {
+		t.Fatalf("password-only prompt = %q", got)
+	}
+	c.promptHost = promptHost("2001:db8::10")
+	c.promptUser = "admin"
+	c.configuring, c.configMode = true, "config-vlan"
+	if got := c.prompt(); got != "READ-ONLY:admin@[2001:db8::10](config-vlan)# " {
+		t.Fatalf("configuration prompt = %q", got)
+	}
+	c.disconnect()
+	if got := c.prompt(); got != "switchctl# " {
+		t.Fatalf("prompt after disconnect = %q", got)
+	}
+}
+
 type testStagedVLAN struct {
-	checks, applies int
+	stages, checks, applies int
 }
 
 func (*testStagedVLAN) Change() switches.Change {
@@ -73,6 +95,7 @@ func (p *testStagedVLAN) Apply(context.Context) (bool, error) {
 }
 
 func (p *testStagedVLAN) StageVLAN(context.Context, int, bool) (switches.VLANPlan, error) {
+	p.stages++
 	return p, nil
 }
 
@@ -91,6 +114,40 @@ func TestShellCommitOnlyPreviewsWithDryRun(t *testing.T) {
 	}
 	if err := c.execute(ctx, []string{"commit"}); err != nil || plan.applies != 1 || c.pending() {
 		t.Fatalf("commit: writes %d, pending %t, error %v", plan.applies, c.pending(), err)
+	}
+}
+
+func TestEOSSessionStagesAndCommitsFromConfigurationMode(t *testing.T) {
+	plan := &testStagedVLAN{}
+	var out bytes.Buffer
+	c := console{out: &out, device: &switches.Connection{
+		Session: testReadOnlySwitch{}, Services: switches.Services{VLANEdit: plan},
+	}}
+	ctx := context.Background()
+	for _, command := range []string{
+		"configure session lab",
+		"vlan 42",
+		"name Fixture",
+		"exit",
+		"end",
+		"configure session lab",
+		"vlan 42",
+		"exit",
+		"show session-config diffs",
+		"commit --dry-run",
+	} {
+		if err := c.execute(ctx, strings.Fields(command)); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	if !c.configuring || !c.pending() || plan.stages != 1 || plan.checks != 1 || plan.applies != 0 {
+		t.Fatalf("preview changed the session: configuring=%t, pending=%t, plan=%+v", c.configuring, c.pending(), plan)
+	}
+	if !strings.Contains(out.String(), "+vlan 42") {
+		t.Fatalf("diff omitted VLAN 42: %q", &out)
+	}
+	if err := c.execute(ctx, []string{"commit"}); err != nil || c.configuring || c.pending() || plan.applies != 1 {
+		t.Fatalf("commit: configuring=%t, pending=%t, applies=%d, error=%v", c.configuring, c.pending(), plan.applies, err)
 	}
 }
 

@@ -1,0 +1,6 @@
+---
+prompt_pattern: '^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:[^\r\n]*[#$][ \t]*$'
+default_mode: 'shell'
+modes:
+  - name: 'shell'
+    prompt_pattern: '^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:[^\r\n]*[#$][ \t]*$'

@@ -36,7 +36,7 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 				return nil, fmt.Errorf("%w: TRENDnet VLAN is in use as a PVID", switches.ErrConflict)
 			}
 		}
-		affected := membershipDelta(old, writeVLAN{})
+		affected := s.membershipDelta(old, writeVLAN{})
 		s.vlans = maps.Clone(s.vlans)
 		delete(s.vlans, intent.ID)
 		return []writeStep{{http.MethodPost, "/api/delete_vlans", []vlanBinding{{ID: intent.ID}}, affected, s}}, nil
@@ -67,12 +67,12 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		desired.Name = *intent.Name
 	}
 	if intent.Tagged != nil {
-		desired.Tagged = orderedPorts(append([]string{}, (*intent.Tagged)...))
+		desired.Tagged = s.orderedPorts(append([]string{}, (*intent.Tagged)...))
 	}
 	if intent.Untagged != nil {
-		desired.Untagged = orderedPorts(append([]string{}, (*intent.Untagged)...))
+		desired.Untagged = s.orderedPorts(append([]string{}, (*intent.Untagged)...))
 	}
-	if err := validateMembership(desired); err != nil {
+	if err := s.validateMembership(desired); err != nil {
 		return nil, err
 	}
 	if reflect.DeepEqual(old, desired) {
@@ -88,7 +88,7 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		}
 	}
 	s.vlans = maps.Clone(s.vlans)
-	affected := membershipDelta(old, desired)
+	affected := s.membershipDelta(old, desired)
 	steps := make([]writeStep, 0, 2)
 	if !exists {
 		// The stock UI creates an empty VLAN before editing membership.
@@ -110,11 +110,11 @@ func (v writeVLAN) native() nativeVLAN {
 	return nativeVLAN{ID: v.ID, Name: &v.Name, Tagged: &tagged, Untagged: &untagged, Forbidden: &forbidden, Advertise: &v.advertise}
 }
 
-func validateMembership(v writeVLAN) error {
+func (p portLayout) validateMembership(v writeVLAN) error {
 	seen := make(map[string]bool)
 	for _, group := range [][]string{v.Tagged, v.Untagged, v.forbidden} {
 		for _, id := range group {
-			if portNumber(id) == 0 || seen[id] {
+			if p.portNumber(id) == 0 || seen[id] {
 				return fmt.Errorf("%w: TRENDnet VLAN membership contains an unknown or repeated port", switches.ErrInvalidRequest)
 			}
 			seen[id] = true
@@ -123,7 +123,7 @@ func validateMembership(v writeVLAN) error {
 	return nil
 }
 
-func membershipDelta(before, after writeVLAN) []string {
+func (p portLayout) membershipDelta(before, after writeVLAN) []string {
 	diff := make(map[string]bool)
 	for _, pair := range [][2][]string{{before.Tagged, after.Tagged}, {before.Untagged, after.Untagged}, {before.forbidden, after.forbidden}} {
 		for _, id := range pair[0] {
@@ -137,14 +137,14 @@ func membershipDelta(before, after writeVLAN) []string {
 			}
 		}
 	}
-	return orderedPorts(slices.Collect(maps.Keys(diff)))
+	return p.orderedPorts(slices.Collect(maps.Keys(diff)))
 }
 
 func (s writeState) checkPorts(affected []string) error {
 	for _, id := range affected {
-		number := portNumber(id)
+		number := s.portNumber(id)
 		port, ok := s.ports[id]
-		if number == 0 || number > physicalPorts || !ok || s.blocked[id] || linkUp(port) {
+		if number == 0 || number > s.physicalPorts || !ok || s.blocked[id] || linkUp(port) {
 			return fmt.Errorf("%w: TRENDnet port %s is up, a LAG, or protected", switches.ErrConflict, id)
 		}
 	}
@@ -152,8 +152,8 @@ func (s writeState) checkPorts(affected []string) error {
 }
 
 func (s writeState) planPort(intent switches.InterfaceIntent) ([]writeStep, error) {
-	number := portNumber(intent.Port)
-	if number == 0 || number > physicalPorts {
+	number := s.portNumber(intent.Port)
+	if number == 0 || number > s.physicalPorts {
 		return nil, switches.ErrInvalidRequest
 	}
 	before := s.ports[intent.Port]
@@ -205,12 +205,17 @@ func (s writeState) planPort(intent switches.InterfaceIntent) ([]writeStep, erro
 		steps = append(steps, writeStep{http.MethodPatch, "/api/ports", payload, affected, pvidState})
 	}
 	if *before.Enabled != *after.Enabled || *before.Description != *after.Description {
+		if s.extendedPortForm && (before.BPDU == nil || before.EAP == nil) {
+			return nil, fmt.Errorf("%w: TRENDnet port %s lacks BPDU forwarding or EAP passthrough settings", switches.ErrConflict, before.ID)
+		}
 		s.ports = maps.Clone(s.ports)
 		s.ports[after.ID] = after
 		// The physical settings form preserves PVID and admission from the previous step.
 		native := after
 		native.LinkSpeed = after.ConfigSpeed
-		native.EAP = nil // The form does not edit 802.1X passthrough.
+		if !s.extendedPortForm {
+			native.BPDU, native.EAP = nil, nil
+		}
 		steps = append(steps, writeStep{http.MethodPatch, "/api/ports", []nativePort{native}, affected, s})
 	}
 	return steps, nil

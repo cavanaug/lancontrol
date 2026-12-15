@@ -45,6 +45,7 @@ var profiles = []profile{{
 			Status: d, LLDP: d, VLAN: d, PortVLAN: d,
 			MAC: d, Counters: d, STP: d, IGMP: d, Loop: d,
 			VLANWrite: d, InterfaceWrite: d, TelnetCLIWrite: d, SSHCLIWrite: d,
+			ManagementIPv4Read: d, ManagementIPv4Plan: d,
 		}
 	},
 }}
@@ -60,6 +61,18 @@ type device struct {
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
+	d, err := openWeb(ctx, target, allowHTTP, credentials)
+	if err != nil {
+		return nil, err
+	}
+	conn := &switches.Connection{
+		Session: d, Family: family, Services: d.profile.services(d),
+	}
+	conn.BindStagedEdits()
+	return conn, nil
+}
+
+func openWeb(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*device, error) {
 	origin, err := webmgmt.Origin(target, allowHTTP)
 	if err != nil {
 		return nil, err
@@ -122,11 +135,21 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, err
 	}
 	connected = true
-	conn := &switches.Connection{
-		Session: d, Family: family, Services: d.profile.services(d),
+	return d, nil
+}
+
+func (d *device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
+	fresh, err := openWeb(ctx, d.origin.String(), true, credentials)
+	if err != nil {
+		return err
 	}
-	conn.BindStagedEdits()
-	return conn, nil
+	if fresh.Identity() != d.Identity() || strings.TrimSpace(d.serial) == "" || fresh.serial != d.serial {
+		fresh.Close()
+		return fmt.Errorf("%w: could not verify the original NETGEAR identity", switches.ErrConflict)
+	}
+	d.Close()
+	d.client, d.session, d.key = fresh.client, fresh.session, fresh.key
+	return nil
 }
 
 func (d *device) Identity() switches.Identity { return d.profile.identity }
@@ -275,7 +298,7 @@ func (d *device) get(ctx context.Context, command string, result any) error {
 		return err
 	}
 	if len(envelope.Logout) != 0 {
-		return errors.New("NETGEAR session expired")
+		return switches.ErrSessionExpired
 	}
 	if len(envelope.Data) == 0 || bytes.Equal(envelope.Data, []byte("null")) ||
 		json.Unmarshal(envelope.Data, result) != nil {

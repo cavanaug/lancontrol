@@ -14,6 +14,7 @@ import (
 type trendnetDevice struct {
 	client   *trendnet.Client
 	identity switches.Identity
+	ports    int
 }
 
 func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -28,11 +29,19 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	}
 	device := &trendnetDevice{
 		client:   client,
-		identity: switches.Identity{Brand: "TRENDnet", Model: trendnet.Model, Firmware: trendnet.Firmware, Boot: info.Boot},
+		identity: switches.Identity{Brand: "TRENDnet", Model: info.Model, Hardware: info.Hardware, Firmware: info.Firmware, Boot: info.Boot},
+		ports:    info.PortCount,
 	}
-	services := switches.Services{
-		VLAN: device, PortVLAN: device, LAG: device, Inventory: device,
-		Counters: client, STP: client, LLDP: client, IGMP: client, Loop: client, Backup: client,
+	services := switches.Services{VLAN: device, PortVLAN: device, LAG: device, Inventory: device}
+	if info.Diagnostics {
+		services.Counters, services.STP, services.LLDP = client, client, client
+		services.IGMP, services.Loop = client, client
+	}
+	if info.Backup {
+		services.Backup = client
+	}
+	if info.ManagementIPv4 {
+		services.ManagementIPv4Read = device
 	}
 	var capabilityErr error
 	switch {
@@ -43,7 +52,7 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		capabilityErr = info.WriteUIError
 	}
 	conn := &switches.Connection{
-		Session: device, Family: "TRENDnet web RPC", Services: services,
+		Session: device, Family: "TRENDnet web RPC", Services: services, Draft: info.Draft,
 		WriteCapabilityError: capabilityErr,
 	}
 	conn.BindStagedEdits()
@@ -54,6 +63,11 @@ func (d *trendnetDevice) Identity() switches.Identity { return d.identity }
 
 // The native client logs out before returning from each operation.
 func (d *trendnetDevice) Close() {}
+
+func (d *trendnetDevice) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
+	info, err := d.client.ManagementIPv4(ctx)
+	return info, trendnetError(err)
+}
 
 func (d *trendnetDevice) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	state, err := d.client.Read(ctx)
@@ -108,11 +122,11 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 	if v := request.VLAN; v != nil {
 		intent := trendnet.VLANIntent{ID: v.ID}
 		if v.Expected != nil {
-			tagged, err := physicalPorts(&v.Expected.Tagged)
+			tagged, err := d.physicalPorts(&v.Expected.Tagged)
 			if err != nil {
 				return switches.Result{}, err
 			}
-			untagged, err := physicalPorts(&v.Expected.Untagged)
+			untagged, err := d.physicalPorts(&v.Expected.Untagged)
 			if err != nil {
 				return switches.Result{}, err
 			}
@@ -123,11 +137,11 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 				intent.Name = *v.Name
 			}
 			var err error
-			intent.Tagged, err = physicalPorts(v.Tagged)
+			intent.Tagged, err = d.physicalPorts(v.Tagged)
 			if err != nil {
 				return switches.Result{}, err
 			}
-			intent.Untagged, err = physicalPorts(v.Untagged)
+			intent.Untagged, err = d.physicalPorts(v.Untagged)
 			if err != nil {
 				return switches.Result{}, err
 			}
@@ -142,7 +156,7 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 	if in.Admission != nil {
 		return switches.Result{}, switches.ErrUnsupported
 	}
-	port, err := physicalPort(in.Port)
+	port, err := d.physicalPort(in.Port)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -183,7 +197,10 @@ func trendnetVLAN(vlan trendnet.VLAN) switches.VLAN {
 }
 
 func trendnetInterface(port trendnet.Interface) switches.Interface {
-	row := switches.Interface{Port: strconv.Itoa(port.Port), PVID: &port.PVID, Description: &port.Description, Enabled: &port.Enabled}
+	row := switches.Interface{Port: strconv.Itoa(port.Port), PVID: &port.PVID}
+	if !port.Combo {
+		row.Description, row.Enabled = &port.Description, &port.Enabled
+	}
 	if port.LinkKnown {
 		row.LinkUp = &port.LinkUp
 	}
@@ -198,21 +215,21 @@ func portIDs(ports []int) []string {
 	return ids
 }
 
-func physicalPort(id string) (int, error) {
+func (d *trendnetDevice) physicalPort(id string) (int, error) {
 	port, err := strconv.Atoi(id)
-	if err != nil || strconv.Itoa(port) != id || port < 1 || port > trendnet.PortCount {
+	if err != nil || strconv.Itoa(port) != id || port < 1 || port > d.ports {
 		return 0, switches.ErrNotFound
 	}
 	return port, nil
 }
 
-func physicalPorts(ids *[]string) (*[]int, error) {
+func (d *trendnetDevice) physicalPorts(ids *[]string) (*[]int, error) {
 	if ids == nil {
 		return nil, nil
 	}
 	ports := make([]int, 0, len(*ids))
 	for _, id := range *ids {
-		port, err := physicalPort(id)
+		port, err := d.physicalPort(id)
 		if err != nil {
 			return nil, switches.ErrInvalidRequest
 		}

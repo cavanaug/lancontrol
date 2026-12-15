@@ -308,8 +308,15 @@ func TestVLANCommitPreviewAndReadback(t *testing.T) {
 }
 
 func TestVLANCommitRejectsActivePortAndStaleBaseline(t *testing.T) {
-	for _, reason := range []string{"active", "stale"} {
-		t.Run(reason, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		renew        bool
+	}{
+		{"active", "active", false},
+		{"stale", "stale", false},
+		{"stale after renewal", "stale", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			device, state := writeFixture(t)
 			ctx := context.Background()
 			plan, err := device.EditVLAN(ctx, 120, false)
@@ -320,10 +327,17 @@ func TestVLANCommitRejectsActivePortAndStaleBaseline(t *testing.T) {
 				t.Fatal(err)
 			}
 			state.mu.Lock()
-			state.active = reason == "active"
-			state.alterPVID = reason == "stale"
+			state.active = tc.reason == "active"
+			state.alterPVID = tc.reason == "stale"
 			state.mu.Unlock()
-			if attempted, err := plan.apply(ctx, t.TempDir()); attempted || err == nil || !strings.Contains(err.Error(), reason) {
+			if tc.renew {
+				if err := device.RenewSession(ctx, func(bool) (string, string, error) {
+					return "lab-admin", "demo", nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if attempted, err := plan.apply(ctx, t.TempDir()); attempted || err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("apply: attempted %t, error %v", attempted, err)
 			}
 			if posts, _ := state.inspect(); posts != 0 {

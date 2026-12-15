@@ -1,0 +1,85 @@
+# Follow-up work
+
+## Management IPv4 on every supported switch
+
+Provide the same EOS commands and JSON resource for management IPv4 across
+all supported switches. Qualify reads, dry-runs, and apply per profile for
+static/DHCP mode, address and prefix (netmask), default gateway, and IPv4 DNS.
+Record any fields or modes the hardware does not expose.
+
+- [ ] NETGEAR GS308T web (`1.0.5.12`, bootloader `1.0.0.1`): reads and
+  dry-runs are supported; qualify apply.
+- [ ] NETGEAR GS324T web: qualify reads, dry-runs, and apply.
+- [ ] TRENDnet REST: management IPv4 reads are implemented for TEG-3102WS
+  and the draft profiles. The TEG-3102WS read matched hardware running
+  `v1.00.16`; qualify dry-runs, apply, and DHCP lease readback.
+- [ ] TRENDnet TEG-3284WS web: verified a static management IPv4 read on the
+  qualified UI, including address, gateway, and DNS. Qualify DHCP readback,
+  dry-runs, and apply.
+- [ ] TRENDnet TEG-3182WS RPC and TEG-S50ES/TEG-S80ES EdgeSmart: verify
+  draft management IPv4 reads on hardware, then qualify dry-runs and apply.
+- [ ] TRENDnet TEG-082WS, TEG-284WS, and TEG-524WS RPC: qualify management
+  interface selection and the DHCP, route, and DNS read formats before
+  exposing management IPv4.
+- [ ] SODOLA SL-SWTGW218AS web: qualify reads, dry-runs, and apply.
+- [ ] TP-Link TL-SG108E web: qualify reads, dry-runs, and apply when live
+  hardware is available.
+- [ ] TP-Link Easy Managed: qualify hardware reads, then add management
+  IPv4 previews and apply. Confirm manual/automatic DNS and preservation of
+  the management VLAN and DHCP options.
+- [ ] OpenWrt DSA: identify the interface carrying management traffic and
+  qualify reads, dry-runs, and apply on the verified GL-MT6000.
+
+Before enabling apply on a profile, test native writes with separate
+authorization and a local recovery path. Verify the same device at its
+new static address, and establish how to find and verify it after a DHCP
+change. Treat a disconnect without verified readback as an uncertain outcome
+and never replay an attempted write.
+
+## Draft profile qualification
+
+- [ ] TRENDnet REST: verify the exact stock login, identity, read payloads,
+  and port layout on the 3524 series, TPE-3102WS, and TEG-7124WS. Test guarded
+  writes and persistence on those builds. Qualify native bundles for the
+  demo-only builds before enabling their writes.
+- [ ] TRENDnet RPC: verify TEG-3182WS `1.00.003` writes and startup format
+  on hardware. Qualify native write UI and startup validation for TEG-082WS,
+  TEG-284WS, and TEG-524WS; verify media and LAG mappings on physical units.
+- [ ] TRENDnet EdgeSmart: verify the `1.01.020` CGI login and exact revision
+  on TEG-S50ES and TEG-S80ES. Test guarded VLAN and port writes on isolated
+  hardware, including management VLAN and trunk protection.
+- [ ] TP-Link Easy Managed: verify the stock login/session and exact builds,
+  then test VLAN and port writes for both TL-SG and Omada Agile. Qualify
+  the Agile HTTP login separately. Confirm whether hardware presents the
+  embedded localhost-only certificate or a certificate valid for its
+  management address.
+- [ ] TP-Link JetStream/Omada: qualify standalone native authentication,
+  populated LAG tables, and management IPv4 gateway and DNS before adding
+  a network opener. Use the local replay for VLAN and port write tests.
+
+The [TRENDnet ADR](docs/adr/0002-trendnet-rest-and-rpc-families.md) and
+[TP-Link ADR](docs/adr/0003-tplink-standalone-family-boundaries.md) record
+exact emulator URLs, firmware evidence, and unimplemented candidates.
+
+## EOS CLI and configuration
+
+- [ ] Qualify EOS `switchport` commands against actual port membership, PVID,
+  and admission behavior before replacing the current switchctl extensions.
+  Keep the command and its effects consistent across the shell and one-shot
+  sessions.
+- [ ] Qualify LAG configuration and startup configuration saves separately.
+  Revisit timed commit only on devices that can roll back after the management
+  connection is lost.
+
+## Device qualification
+
+- [ ] OpenWrt DSA: verify speed/duplex, counters, and VLAN-aware MAC inventory
+  before exposing them. Qualify STP and IGMP on a system where each is enabled.
+- [ ] NETGEAR: qualify native backup transfers and GS324T loop protection.
+- [ ] TRENDnet TEG-3284WS: verify the complete learned MAC table and decode
+  VLAN membership and PVIDs from the native backup.
+- [ ] TP-Link TL-SG108E: verify the supported profile on live hardware when
+  one is available.
+
+See the [EOS CLI guide](docs/cli.md) and [support matrix](docs/supported-devices.md)
+for current behavior.
