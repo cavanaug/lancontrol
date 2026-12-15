@@ -20,7 +20,7 @@ gap. It talks to each supported switch through its native interface and
 presents a consistent console and versioned JSON API. Start by reading
 inventory across brands. Where writes are qualified, preview VLAN or
 port changes before applying them, then verify them by reading the switch
-back. The [supported devices and automation matrix](docs/supported-devices.md)
+back. The [supported devices guide](docs/supported-devices.md)
 shows what each model, firmware revision, and transport supports in
 Terraform and Ansible. The focus is core VLAN and port configuration,
 rather than full coverage of any vendor's web interface.
@@ -154,7 +154,7 @@ requires a verified known host key.
 Choose a bridge by adding `/BRIDGE` to the target when multiple DSA bridges
 qualify. `show vlan`, `show interfaces switchport`, and `show interfaces status`
 cover the selected bridge's wired DSA ports. See
-[verified OpenWrt systems](docs/supported-devices.md#openwrt-dsa) for tested
+[verified OpenWrt systems](docs/supported-devices.md#gl-mt6000) for tested
 release series and inventory limits.
 
 ## Run a stateless command

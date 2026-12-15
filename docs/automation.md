@@ -40,9 +40,9 @@ switchctl api --host HOST [--username USER] [--allow-http] [--verified-only] < m
   must be able to log in with a key and verify the server against a known host
   key. The user defaults to `root`; `--username` can also set it. Bridge
   selection is required when more than one VLAN-filtering DSA bridge qualifies.
-  Use `snapshot`, `device`, `vlans`, or `interfaces` for [OpenWrt DSA inventory](supported-devices.md#openwrt-dsa).
+  Use `snapshot`, `device`, `vlans`, or `interfaces` for [OpenWrt DSA inventory](supported-devices.md#gl-mt6000).
 - For offline JetStream testing, use `jetstream-fixture:///absolute/directory`.
-  The [local fixture](supported-devices.md#jetstream-local-replay)
+  The [local fixture](supported-devices.md#tp-link-models-available-for-offline-replay)
   does not use credentials. A replay apply changes only the current connection's
   in-memory state; reopening the fixture restores the original data.
 - Use `--verified-only` to exclude draft profiles and local replay.
@@ -84,7 +84,7 @@ and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
 capability; check the profile restrictions and use `--dry-run` to validate a request.
 
-Available [draft profiles](supported-devices.md#draft-web-profiles) report
+Available [draft builds](supported-devices.md#supported-devices) report
 `draft: true` in `device` and `snapshot.device`. This marks profiles that still
 need hardware qualification. A false write capability means the operation
 is unavailable for the connection.

@@ -79,7 +79,7 @@ handling paging, command rejection, and incomplete responses.
 OpenWrt DSA qualifies read-only support by the authenticated OpenWrt identity
 and its DSA bridge, UCI, and kernel VLAN data. Record successful checks by release
 series, exact release/build, system, and topology in the
-[OpenWrt verification table](docs/supported-devices.md#openwrt-dsa).
+[entry for the tested device](docs/supported-devices.md#glinet).
 
 ## 2. Qualify the write path separately
 
