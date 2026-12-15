@@ -8,6 +8,9 @@ set of resources across affordable switches, not a copy of every vendor web
 page. LAG membership can be read on some profiles; LAG configuration and
 saving to flash are outside the JSON API.
 
+If your model is missing, see the [device support wishlist](candidate-devices.md)
+for research leads and what evidence you can contribute.
+
 ## Qualified devices
 
 Support is specific to the model, revision, firmware, and transport shown.

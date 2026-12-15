@@ -12,6 +12,23 @@ import (
 
 const managementIPv4Path = "/api/system/settings/mgmtinterface"
 
+func (d *device) ManagementUplink(ctx context.Context) (string, error) {
+	var reply struct {
+		Interface struct {
+			Uplink string `json:"uplinkPort"`
+		} `json:"mgmtInterface"`
+	}
+	if err := d.get(ctx, managementIPv4Path, &reply); err != nil {
+		return "", err
+	}
+	port := reply.Interface.Uplink
+	number := d.profile.portNumber(port)
+	if number == 0 || number > d.profile.physicalPorts {
+		return "", nil
+	}
+	return port, nil
+}
+
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
 	var reply struct {
 		Interface struct {

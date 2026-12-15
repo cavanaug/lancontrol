@@ -6,11 +6,93 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/webmgmt"
 )
+
+func TestDiscoveryCacheOnlyRemembersSuccessfulHTTPFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir)
+	target := "192.0.2.20"
+	authFailure := errors.New("authentication failed")
+	result := authFailure
+	schemes := []bool{}
+	registry := familyRegistry{func(_ context.Context, _ string, allowHTTP bool, _ switches.Credentials) (*switches.Connection, error) {
+		schemes = append(schemes, allowHTTP)
+		if !allowHTTP {
+			return nil, webmgmt.ErrHTTPSUnavailable
+		}
+		if result != nil {
+			return nil, result
+		}
+		return &switches.Connection{Session: &draftSession{}}, nil
+	}}
+	options := Options{CacheDiscovery: true}
+	if _, err := registry.openWeb(t.Context(), target, options, nil); !errors.Is(err, authFailure) {
+		t.Fatalf("failed login: got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "switchctl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed login should not create a cache: %v", err)
+	}
+	result = nil
+	for range 2 {
+		if _, err := registry.openWeb(t.Context(), target, options, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := fallbackCachePath(target)
+	stat, err := os.Stat(path)
+	if err != nil || stat.Size() != 0 || stat.Mode().Perm() != 0600 {
+		t.Fatalf("expected a private timestamp-only cache entry, got %v (%v)", stat, err)
+	}
+	if !slices.Equal(schemes, []bool{false, true, false, true, false, true}) {
+		t.Fatalf("expected HTTPS first, even with a warm cache: %v", schemes)
+	}
+}
+
+func TestWarmHTTPHintDoesNotOverrideHTTPS(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const target = "192.0.2.20"
+	cache := fallbackCachePath(target)
+	rememberHTTPFallback(cache)
+
+	options := Options{CacheDiscovery: true}
+	tlsFailure := errors.New("fixture certificate failed verification")
+	registry := familyRegistry{func(_ context.Context, _ string, allowHTTP bool, _ switches.Credentials) (*switches.Connection, error) {
+		if allowHTTP {
+			t.Fatal("HTTPS failure retried over HTTP despite the warm hint")
+		}
+		return nil, tlsFailure
+	}}
+	if _, err := registry.openWeb(t.Context(), target, options, nil); !errors.Is(err, tlsFailure) {
+		t.Fatalf("got %v, want HTTPS error", err)
+	}
+
+	var attempts []bool
+	secure := &switches.Connection{Session: &draftSession{}}
+	registry[0] = func(_ context.Context, _ string, allowHTTP bool, _ switches.Credentials) (*switches.Connection, error) {
+		attempts = append(attempts, allowHTTP)
+		switch {
+		case len(attempts) == 1:
+			return nil, webmgmt.ErrHTTPSUnavailable
+		case allowHTTP:
+			return nil, switches.ErrNoMatch
+		}
+		return secure, nil
+	}
+	got, err := registry.openWeb(t.Context(), target, options, nil)
+	if err != nil || got != secure || !slices.Equal(attempts, []bool{false, true, false}) {
+		t.Fatalf("stale HTTP hint did not give HTTPS a full retry: got (%v, %v), attempts %v", got, err, attempts)
+	}
+	if cachedHTTPFallback(cache) {
+		t.Fatal("successful HTTPS should clear the HTTP hint")
+	}
+}
 
 func TestRegistryFallsThroughOnlyOnUnauthenticatedFamilyMiss(t *testing.T) {
 	ctx := context.Background()

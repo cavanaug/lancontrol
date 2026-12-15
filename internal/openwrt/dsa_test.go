@@ -29,7 +29,7 @@ const fixtureKernel = `[
 ]`
 
 func TestWiredInventoryReadsKernelPVIDAndPreservesLocalVLAN(t *testing.T) {
-	ports := map[string]dsaPort{"lan1": {"br-lan", "1"}, "port2": {"br-lan", "0"}}
+	ports := map[string]dsaPort{"lan1": {bridge: "br-lan", carrier: "1"}, "port2": {bridge: "br-lan", carrier: "0"}}
 	got, err := decodeInventory("br-lan", ports, fixtureUCI, fixtureKernel)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestRejectsConflictingOrIncompleteVLANState(t *testing.T) {
 		{"no verified PVID for explicit PVID", strings.Replace(fixtureKernel, "[20,2,null]", "[20,0,null]", 1), "br-lan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ports := map[string]dsaPort{"lan1": {"br-lan", "1"}, "port2": {tc.portBridge, "0"}}
+			ports := map[string]dsaPort{"lan1": {bridge: "br-lan", carrier: "1"}, "port2": {bridge: tc.portBridge, carrier: "0"}}
 			if _, err := decodeInventory("br-lan", ports, fixtureUCI, tc.live); err == nil {
 				t.Fatal("accepted incomplete or inconsistent VLAN data")
 			}
@@ -71,7 +71,7 @@ func TestRejectsConflictingOrIncompleteVLANState(t *testing.T) {
 
 func TestUnassignedPVIDAndUnknownLinkAreOmitted(t *testing.T) {
 	status := strings.Replace(fixtureKernel, `["lan1", [[10,6,null]`, `["lan1", [[10,4,null]`, 1)
-	ports := map[string]dsaPort{"lan1": {"br-lan", "-"}, "port2": {"br-lan", "0"}}
+	ports := map[string]dsaPort{"lan1": {bridge: "br-lan", carrier: "-"}, "port2": {bridge: "br-lan", carrier: "0"}}
 	got, err := decodeInventory("br-lan", ports, fixtureUCI, status)
 	if err != nil {
 		t.Fatal(err)
@@ -82,13 +82,31 @@ func TestUnassignedPVIDAndUnknownLinkAreOmitted(t *testing.T) {
 }
 
 func TestBridgeSelectionDoesNotMergeVLANSpaces(t *testing.T) {
-	const topology = "lan1 br-lan 1\nport2 br-guest 0\n"
+	const topology = "lan1 br-lan 1 1000\nport2 br-guest 0 -\n"
 	if _, _, err := selectBridge(topology, ""); !errors.Is(err, switches.ErrInvalidRequest) {
 		t.Fatalf("ambiguous target: %v", err)
 	}
 	name, ports, err := selectBridge(topology, "br-guest")
-	if err != nil || name != "br-guest" || ports["port2"] != (dsaPort{"br-guest", "0"}) {
+	if err != nil || name != "br-guest" || ports["port2"] != (dsaPort{bridge: "br-guest", carrier: "0"}) {
 		t.Fatalf("selected %q, %+v: %v", name, ports, err)
+	}
+}
+
+func TestDSAPortStatusUsesKernelSpeedOnlyWithCarrier(t *testing.T) {
+	topology := "lan1 br-lan 1 1000\nlan2 br-lan 0 1000\nlan3 br-lan 1 100\nlan4 br-lan 1 -1\nlan5 br-lan - -\n"
+	_, ports, err := selectBridge(topology, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var interfaces []switches.Interface
+	for _, name := range []string{"lan1", "lan2", "lan3", "lan4", "lan5"} {
+		interfaces = append(interfaces, switches.Interface{Port: name})
+	}
+	status := decodePortStatus(interfaces, ports)
+	for i, want := range []string{"1000 Mbps", "", "100 Mbps", "", ""} {
+		if status[i].Negotiated != want {
+			t.Errorf("port %s negotiated %q, want %q", status[i].Port, status[i].Negotiated, want)
+		}
 	}
 }
 

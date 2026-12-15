@@ -35,6 +35,33 @@ var draftFixtureModels = []draftFixtureModel{
 
 const managementReply = `{"restful_res":{"errCode":0,"mgmtInterface":{"vlanID":1,"configuration":"static","IP":"192.0.2.20","submask":"255.255.255.0","defaultGateway":"192.0.2.1","dns1IP":"192.0.2.53","dns2IP":"0.0.0.0","uplinkPort":"1","dhcpOption43":""}}}`
 
+func Test3102ManagementUplink(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"uplinkPort":"8"`, "8"},
+		{`"uplinkPort":"0"`, ""},
+		{`"uplinkPort":"t1"`, ""},
+		{`"uplinkPort":"11"`, ""},
+		{`"vlanID":1`, ""},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			target, _ := newFixture(t, map[string]string{
+				managementIPv4Path: `{"restful_res":{"errCode":0,"mgmtInterface":{` + tc.fields + `}}}`,
+			})
+			conn, err := Connect(t.Context(), target, true, credentials(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if conn.ManagementUplink == nil {
+				t.Fatal("3102WS has no management uplink reader")
+			}
+			if port, err := conn.ManagementUplink.ManagementUplink(t.Context()); err != nil || port != tc.want {
+				t.Fatalf("management uplink = %q, %v; want %q", port, err, tc.want)
+			}
+		})
+	}
+}
+
 func (m draftFixtureModel) overrides(t *testing.T) map[string]string {
 	t.Helper()
 	var media, ports []map[string]any

@@ -33,6 +33,9 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		ports:    info.PortCount,
 	}
 	services := switches.Services{VLAN: device, PortVLAN: device, LAG: device, Inventory: device}
+	if info.Model == trendnet.Model && info.Firmware == trendnet.Firmware {
+		services.Status = device
+	}
 	if info.Diagnostics {
 		services.Counters, services.STP, services.LLDP = client, client, client
 		services.IGMP, services.Loop = client, client
@@ -86,6 +89,23 @@ func (d *trendnetDevice) PortVLANs(ctx context.Context) ([]switches.PortVLAN, er
 	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
 		port := state.Interfaces[id]
 		ports = append(ports, switches.PortVLAN{Port: strconv.Itoa(port.Port), PVID: port.PVID})
+	}
+	return ports, nil
+}
+
+func (d *trendnetDevice) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	ports := make([]switches.PortStatus, 0, len(state.Interfaces))
+	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
+		port := state.Interfaces[id]
+		iface := trendnetInterface(port)
+		ports = append(ports, switches.PortStatus{
+			Port: iface.Port, LinkUp: iface.LinkUp, Enabled: iface.Enabled, Description: iface.Description,
+			Negotiated: port.Negotiated,
+		})
 	}
 	return ports, nil
 }

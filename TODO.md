@@ -1,5 +1,8 @@
 # Follow-up work
 
+For new models or protocol families to investigate, see the
+[device support wishlist](docs/candidate-devices.md).
+
 ## Management IPv4 on every supported switch
 
 Provide the same EOS commands and JSON resource for management IPv4 across

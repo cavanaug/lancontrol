@@ -158,6 +158,36 @@ func TestTRENDnet3284ManagementIPv4(t *testing.T) {
 	}
 }
 
+func TestTRENDnet3284ReportsNegotiatedSpeed(t *testing.T) {
+	f := newDraftRPCFixture(t)
+	f.model, f.ports, f.copper, f.bitmap = "TEG-3284WS", 28, 24, "ff:ff:ff:f0:00:00:00:00"
+	f.negotiatedFixture = true
+	server := httptest.NewServer(f)
+	defer server.Close()
+	conn, err := connectTRENDnet(t.Context(), server.URL, true, draftRPCCredentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.Status == nil {
+		t.Fatal("TEG-3284WS did not expose port status")
+	}
+	ports, err := conn.Status.PortStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		port  int
+		up    bool
+		speed string
+	}{{1, true, "2.5G"}, {2, false, ""}, {3, true, ""}, {4, true, ""}, {25, true, "10G"}} {
+		port := ports[check.port-1]
+		if port.Port != strconv.Itoa(check.port) || port.LinkUp == nil || *port.LinkUp != check.up || port.Negotiated != check.speed {
+			t.Errorf("port %d: got %+v, want up=%t, negotiated=%q", check.port, port, check.up, check.speed)
+		}
+	}
+}
+
 func TestTRENDnet3182ManagementIPv4WithoutQualifiedStartupImage(t *testing.T) {
 	f := newDraftRPCFixture(t)
 	f.ipv4Mode = "1"
@@ -425,6 +455,7 @@ type draftRPCFixture struct {
 	corruptBackup              bool
 	ipv4Mode                   string
 	extraIPv4                  bool
+	negotiatedFixture          bool
 }
 
 func draftRPCCredentials(required bool) (string, string, error) {
@@ -502,8 +533,22 @@ func (f *draftRPCFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					admin = "2"
 				}
 			}
-			rows = append(rows, map[string]string{"phyInfIndex": strconv.Itoa(i), "phyInfMediaType": media, "phyInfAdminStatus": admin,
-				"phyInfLinkStatus": "2", "phyInfportDescription": description})
+			row := map[string]string{"phyInfIndex": strconv.Itoa(i), "phyInfMediaType": media, "phyInfAdminStatus": admin,
+				"phyInfLinkStatus": "2", "phyInfportDescription": description}
+			if f.negotiatedFixture {
+				row["phyInfMode"], row["phyInfSpeed"] = "1", "5"
+				switch i {
+				case 1:
+					row["phyInfLinkStatus"] = "1"
+				case 3:
+					row["phyInfLinkStatus"], row["phyInfMode"], row["phyInfSpeed"] = "1", "2", "3"
+				case 4:
+					row["phyInfLinkStatus"], row["phyInfSpeed"] = "1", "99"
+				case 25:
+					row["phyInfLinkStatus"], row["phyInfSpeed"] = "1", "4"
+				}
+			}
+			rows = append(rows, row)
 			if f.combo && i > f.copper {
 				link := "2"
 				if i == f.ports {

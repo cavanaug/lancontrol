@@ -30,11 +30,13 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
   ... configuration commands ...
 commit'
 
-Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
+Bare hosts detect HTTP or HTTPS and use SSH for recognized OpenWrt hosts.
+An explicit URL forces its scheme.
 
   show capabilities
   show vlan
   show interfaces status
+  show front-panel [uplink PORT]
   show ip interface
 
 Legacy one-command writes:

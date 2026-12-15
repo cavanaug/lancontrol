@@ -123,7 +123,7 @@ while IFS= read -r input; do
     *'vlan_filtering'*)
       reads=$((reads + 1))
       if [ "$FIXTURE_BRIDGE_DRIFT" = yes ] && [ "$reads" -gt 1 ]; then bridge=br-other; fi
-      data="port3 $bridge 1";;
+      data="port3 $bridge 1 1000";;
     *'uci -q -X show network'*) data="network.lab=bridge-vlan
 network.lab.device='$bridge'
 network.lab.vlan='42'
@@ -160,6 +160,7 @@ done`
 		var out bytes.Buffer
 		err := run(t.Context(), []string{"command", "--host", "ssh://192.0.2.10", "show", "interfaces", "status"}, os.Stdin, &out, io.Discard)
 		if err != nil || !strings.Contains(out.String(), "Link") || !strings.Contains(out.String(), `"up"`) ||
+			!strings.Contains(out.String(), `"1000 Mbps"`) ||
 			!strings.Contains(out.String(), "port3") {
 			t.Fatalf("console port status: %q, %v", out.String(), err)
 		}

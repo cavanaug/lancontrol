@@ -17,6 +17,15 @@ var interfaceName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]{0,14}$`)
 
 type dsaPort struct {
 	bridge, carrier string
+	speedMbps       int
+}
+
+func (p dsaPort) linkUp() *bool {
+	if p.carrier != "0" && p.carrier != "1" {
+		return nil
+	}
+	up := p.carrier == "1"
+	return &up
 }
 
 // Include detached DSA ports so a stale UCI membership cannot silently be
@@ -26,7 +35,8 @@ const topologyCommand = `for n in /sys/class/net/*; do for lower in "$n"/lower_*
 	`master=$(readlink "$n/master"); b=${master##*/}; ` +
 	`[ "$(cat "/sys/class/net/$b/bridge/vlan_filtering" 2>/dev/null)" = 1 ] || b=-; ` +
 	`link=$(cat "$n/carrier" 2>/dev/null) || link=-; ` +
-	`printf '%s %s %s\n' "${n##*/}" "$b" "$link"; break; done; done`
+	`speed=-; if [ "$link" = 1 ]; then speed=$(cat "$n/speed" 2>/dev/null) || speed=-; fi; ` +
+	`printf '%s %s %s %s\n' "${n##*/}" "$b" "$link" "$speed"; break; done; done`
 
 func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 	ports := make(map[string]dsaPort)
@@ -36,7 +46,7 @@ func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 || !interfaceName.MatchString(fields[0]) ||
+		if len(fields) != 4 || !interfaceName.MatchString(fields[0]) ||
 			(fields[1] != "-" && !interfaceName.MatchString(fields[1])) ||
 			!slices.Contains([]string{"0", "1", "-"}, fields[2]) {
 			return "", nil, errors.New("invalid OpenWrt DSA topology")
@@ -45,7 +55,11 @@ func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 		if _, exists := ports[port]; exists {
 			return "", nil, errors.New("duplicate OpenWrt DSA port")
 		}
-		ports[port] = dsaPort{bridge, link}
+		speed, err := strconv.ParseInt(fields[3], 10, 32)
+		if err != nil || speed < 1 || link != "1" {
+			speed = 0
+		}
+		ports[port] = dsaPort{bridge: bridge, carrier: link, speedMbps: int(speed)}
 		if bridge != "-" {
 			bridges[bridge] = true
 		}
@@ -155,13 +169,23 @@ func decodeInventory(bridge string, ports map[string]dsaPort, config, status str
 		if pvid, ok := pvids[name]; ok {
 			item.PVID = &pvid
 		}
-		if port.carrier != "-" {
-			up := port.carrier == "1"
-			item.LinkUp = &up
-		}
+		item.LinkUp = port.linkUp()
 		out.Interfaces = append(out.Interfaces, item)
 	}
 	return out, nil
+}
+
+func decodePortStatus(interfaces []switches.Interface, topology map[string]dsaPort) []switches.PortStatus {
+	ports := make([]switches.PortStatus, 0, len(interfaces))
+	for _, iface := range interfaces {
+		port := topology[iface.Port]
+		row := switches.PortStatus{Port: iface.Port, LinkUp: port.linkUp()}
+		if port.speedMbps > 0 {
+			row.Negotiated = strconv.Itoa(port.speedMbps) + " Mbps"
+		}
+		ports = append(ports, row)
+	}
+	return ports
 }
 
 func parseKernelVLANs(bridge string, ports map[string]dsaPort, text string) (map[string]map[int]vlanFlags, error) {

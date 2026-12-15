@@ -232,6 +232,7 @@ func TestConnectAndRead(t *testing.T) {
 		VLAN: services.VLAN, PortVLAN: services.PortVLAN, Status: services.Status, Inventory: services.Inventory,
 		Counters: services.Counters, MAC: services.MAC, LLDP: services.LLDP,
 		STP: services.STP, IGMP: services.IGMP, Loop: services.Loop, ManagementIPv4Read: services.ManagementIPv4Read,
+		ManagementUplink: services.ManagementUplink,
 	}) || services.VLAN == nil || services.PortVLAN == nil || services.Status == nil || services.Inventory == nil {
 		t.Fatal("expected read-only inventory and diagnostics")
 	}

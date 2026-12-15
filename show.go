@@ -56,7 +56,7 @@ func (c *console) liveCommands() []liveCommand {
 	lldp := bindRead(c, "show lldp neighbors", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighbors)
 	lldp.alias = "show lldp"
 	return []liveCommand{
-		version, vlan,
+		version, vlan, c.frontPanelCommand(""),
 		bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
 		bindRead(c, "show interfaces status", s.Status, switches.StatusReader.PortStatus, showPortStatus),
 		bindRead(c, "show interfaces counters", s.Counters, switches.CounterReader.PortCounters, showPortCounters),

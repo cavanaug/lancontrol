@@ -7,6 +7,11 @@ Use [AGENTS.md](AGENTS.md) for repository guidance and the
 [automation guide](docs/automation.md) for the public wire contract. For
 operator-facing commands, follow the [EOS subset and its exceptions](docs/cli.md).
 
+Looking for a contribution? See the [device support wishlist](docs/candidate-devices.md)
+for research leads and the evidence that would help. Agents implementing or
+modifying a driver should follow the [driver development checklist](docs/driver-development.md)
+alongside this guide.
+
 ## 1. Qualify a read-only profile
 
 Prioritize the [core automation resources](docs/supported-devices.md) used

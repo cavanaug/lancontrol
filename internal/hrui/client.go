@@ -225,8 +225,13 @@ func (d *Device) requestBytes(ctx context.Context, path, form string, limit int6
 			return nil, ctx.Err()
 		}
 		if path == loginPath && method == http.MethodGet {
-			if d.origin.Scheme == "https" && webmgmt.CanTryHTTP(err) {
-				return nil, webmgmt.ErrHTTPSUnavailable
+			if d.origin.Scheme == "https" {
+				if webmgmt.IsCertificateError(err) {
+					return nil, webmgmt.ErrHTTPSCertificate
+				}
+				if webmgmt.CanTryHTTP(err) {
+					return nil, webmgmt.ErrHTTPSUnavailable
+				}
 			}
 			if d.origin.Scheme == "http" && errors.Is(err, io.EOF) {
 				return nil, webmgmt.ErrProbeClosed

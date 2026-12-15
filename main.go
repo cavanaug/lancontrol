@@ -196,8 +196,12 @@ func (c *console) connect(ctx context.Context, args []string) error {
 	if err := c.openDevice(ctx, args); err != nil {
 		return err
 	}
-	id := c.device.Identity()
-	fmt.Fprintf(c.out, "Connected to %s (hardware %s, firmware %s).\n", id.Model, id.Hardware, id.Firmware)
+	panel := c.frontPanelCommand("")
+	if panel.run == nil {
+		fmt.Fprintf(c.out, "Connected to %s.\n", c.device.Identity().Model)
+	} else if err := panel.run(ctx); err != nil {
+		fmt.Fprintf(c.out, "Connected to %s. Front panel unavailable: %v\n", c.device.Identity().Model, err)
+	}
 	if c.canConfigure() {
 		fmt.Fprintln(c.out, "Configuration is staged until commit. Enter ? for commands.")
 	} else {
@@ -218,7 +222,13 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		return errors.New("disconnect from the current switch first")
 	}
 	var loginUsername, loginPassword string
-	options := drivers.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly}
+	options := drivers.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true}
+	options.OpenWrtSSH = func(bool) (string, string, error) {
+		if len(args) == 2 {
+			return args[1], "", nil
+		}
+		return "", "", nil
+	}
 	device, err := drivers.Open(ctx, args[0], options, func(usernameRequired bool) (string, string, error) {
 		username := ""
 		switch {
@@ -333,6 +343,13 @@ func (c *console) execute(ctx context.Context, words []string) error {
 	}
 	if command == "show capabilities" {
 		return c.showCapabilities(true)
+	}
+	if len(words) == 4 && strings.HasPrefix(command, "show front-panel uplink ") {
+		panel := c.frontPanelCommand(words[3])
+		if panel.run == nil {
+			return c.unsupported("show front-panel")
+		}
+		return panel.run(ctx)
 	}
 	if command == "export config" || strings.HasPrefix(command, "export config ") {
 		return c.exportBackup(ctx, words[2:])

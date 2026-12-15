@@ -186,31 +186,36 @@ func (d *device) closeSession() {
 }
 
 func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
+	state, _, err := d.readInventory(ctx)
+	return state, err
+}
+
+func (d *device) readInventory(ctx context.Context) (switches.Inventory, map[string]dsaPort, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	topology, err := d.read(ctx, "DSA topology", topologyCommand)
 	if err != nil {
-		return switches.Inventory{}, err
+		return switches.Inventory{}, nil, err
 	}
 	bridge, ports, err := selectBridge(topology, d.bridge)
 	if err != nil {
-		return switches.Inventory{}, err
+		return switches.Inventory{}, nil, err
 	}
 	config, err := d.read(ctx, "UCI VLANs", uciCommand)
 	if err != nil {
-		return switches.Inventory{}, err
+		return switches.Inventory{}, nil, err
 	}
 	// selectBridge validated the Linux interface name before it is embedded
 	// in the fixed read-only netlink query.
 	status, err := d.read(ctx, "kernel bridge VLAN table (requires ucode rtnl)", kernelVLANCommand(bridge))
 	if err != nil {
-		return switches.Inventory{}, err
+		return switches.Inventory{}, nil, err
 	}
 	out, err := decodeInventory(bridge, ports, config, status)
 	if err == nil {
 		d.bridge = bridge
 	}
-	return out, err
+	return out, ports, err
 }
 
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
@@ -235,15 +240,11 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 }
 
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
-	state, err := d.Inventory(ctx)
+	state, topology, err := d.readInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ports := make([]switches.PortStatus, 0, len(state.Interfaces))
-	for _, port := range state.Interfaces {
-		ports = append(ports, switches.PortStatus{Port: port.Port, LinkUp: port.LinkUp})
-	}
-	return ports, nil
+	return decodePortStatus(state.Interfaces, topology), nil
 }
 
 func (d *device) read(ctx context.Context, label, command string) (string, error) {

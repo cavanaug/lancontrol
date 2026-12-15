@@ -10,11 +10,30 @@ Use `?` and `show capabilities` in the connected shell to see what's available.
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
 
+### Repeat connections to a management IP
+
+After a successful automatic fallback to HTTP, the shell and `command`
+remember that result under `$XDG_CACHE_HOME/switchctl/http-fallback-v1/`
+(`~/.cache/switchctl/http-fallback-v1/` by default). On repeat connections
+to that IP, the initial public HTTPS TCP probe gets a shorter timeout.
+The CLI still checks the live login surface, authenticates and checks the
+device profile. The cache contains empty, private timestamp markers; it
+stores no credentials or session data. Entries expire after seven days.
+Explicit HTTP(S), SSH, Telnet, and replay targets do not use this cache.
+
+For bare-host shell and one-shot connections, a public LuCI landing page can
+identify an OpenWrt target before web authentication. The CLI switches to SSH
+using public-key authentication and a verified known host key; it verifies
+the OpenWrt board over that connection. An explicit scheme follows only that
+transport. Use `ssh://[USER@]HOST[:PORT][/BRIDGE]` when LuCI is unavailable
+or SSH needs a non-default port or bridge.
+
 ## Coming from Cisco IOS or IOS XE
 
 Read commands such as `show version`, `show vlan`, and `show interfaces status`
-will look familiar. The main adjustment is how you start, review, and apply
-configuration changes.
+will look familiar. [`show front-panel`](front-panel.md) adds a terminal view
+of the switch's physical ports. The main adjustment is how you start, review,
+and apply configuration changes.
 
 | Task | Typical Cisco IOS / IOS XE | switchctl's EOS subset |
 | --- | --- | --- |

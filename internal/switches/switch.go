@@ -70,6 +70,7 @@ type Services struct {
 	SSHCLIWrite        Mutator
 	ManagementIPv4Read ManagementIPv4Reader
 	ManagementIPv4Plan ManagementIPv4Planner
+	ManagementUplink   ManagementUplinkReader
 }
 
 type VLAN struct {
@@ -139,6 +140,11 @@ type PortStatus struct {
 
 type StatusReader interface {
 	PortStatus(context.Context) ([]PortStatus, error)
+}
+
+type ManagementUplinkReader interface {
+	// ManagementUplink reports a physical port ID, or an empty string if unavailable.
+	ManagementUplink(context.Context) (string, error)
 }
 
 type PortCounters struct {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/hrui"
@@ -40,8 +41,10 @@ func RequiresPassword(target string) bool {
 }
 
 type Options struct {
-	AllowHTTP    bool
-	VerifiedOnly bool
+	AllowHTTP      bool
+	VerifiedOnly   bool
+	CacheDiscovery bool
+	OpenWrtSSH     switches.Credentials // Optional username source for automatically detected OpenWrt.
 }
 
 func Open(ctx context.Context, target string, options Options, credentials switches.Credentials) (*switches.Connection, error) {
@@ -57,18 +60,74 @@ func Open(ctx context.Context, target string, options Options, credentials switc
 	if strings.HasPrefix(target, "telnet://") {
 		return netgear.ConnectCLI(ctx, target, credentials)
 	}
+	if options.OpenWrtSSH == nil || options.AllowHTTP || strings.Contains(target, "://") {
+		return families.openWeb(ctx, target, options, credentials)
+	}
+	loginRequested := false
+	device, err := families.openWeb(ctx, target, options, func(usernameRequired bool) (string, string, error) {
+		loginRequested = true
+		return credentials(usernameRequired)
+	})
+	if !loginRequested && ctx.Err() == nil && (errors.Is(err, switches.ErrNoMatch) ||
+		errors.Is(err, webmgmt.ErrProbeClosed) || errors.Is(err, webmgmt.ErrHTTPSCertificate)) {
+		if sshTarget := openWrtSSHTarget(ctx, target); sshTarget != "" {
+			return openwrt.Connect(ctx, sshTarget, options.OpenWrtSSH)
+		}
+	}
+	return device, err
+}
+
+func (registry familyRegistry) openWeb(ctx context.Context, target string, options Options, credentials switches.Credentials) (*switches.Connection, error) {
 	scheme, _, explicitScheme := strings.Cut(target, "://")
 	allowHTTP := options.AllowHTTP
 	if explicitScheme && strings.EqualFold(scheme, "http") {
 		allowHTTP = true
 	}
-	if _, err := webmgmt.Origin(target, allowHTTP); err != nil {
+	origin, err := webmgmt.Origin(target, allowHTTP)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s", switches.ErrInvalidRequest, err)
 	}
-	device, err := families.open(ctx, target, allowHTTP, credentials)
+	probeCtx := ctx
+	probeCredentials := credentials
+	cachePath := ""
+	_, literalIPErr := netip.ParseAddr(origin.Hostname())
+	warm := false
+	if options.CacheDiscovery && !allowHTTP && !explicitScheme && literalIPErr == nil {
+		cachePath = fallbackCachePath(origin.Host)
+		warm = cachedHTTPFallback(cachePath)
+		if warm {
+			var stop func()
+			probeCtx, stop = webmgmt.WithQuickIPProbe(ctx)
+			defer stop()
+			probeCredentials = func(usernameRequired bool) (string, string, error) {
+				stop()
+				return credentials(usernameRequired)
+			}
+		}
+	}
+	device, err := registry.open(probeCtx, target, allowHTTP, probeCredentials)
 	// Only a public HTTPS probe can request a retry. Honor explicit schemes.
 	if !allowHTTP && !explicitScheme && errors.Is(err, webmgmt.ErrHTTPSUnavailable) {
-		return families.open(ctx, target, true, credentials)
+		loginRequested := false
+		device, err = registry.open(ctx, target, true, func(usernameRequired bool) (string, string, error) {
+			loginRequested = true
+			return credentials(usernameRequired)
+		})
+		if device != nil && err == nil {
+			rememberHTTPFallback(cachePath)
+		} else if warm && !loginRequested && ctx.Err() == nil {
+			// A cached timeout is only a hint. If the previous HTTP
+			// surface is gone, give HTTPS its full budget before failing.
+			secure, secureErr := registry.open(ctx, target, false, credentials)
+			if !errors.Is(secureErr, webmgmt.ErrHTTPSUnavailable) {
+				device, err = secure, secureErr
+				if device != nil && err == nil {
+					forgetHTTPFallback(cachePath)
+				}
+			}
+		}
+	} else if device != nil && err == nil {
+		forgetHTTPFallback(cachePath)
 	}
 	return device, err
 }

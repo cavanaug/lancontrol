@@ -39,7 +39,20 @@ VLAN membership beyond its displayed port layout; the driver rejects
 out-of-range memberships. Management IPv4 is read-only, and backup and PoE
 writes are unavailable on the drafts.
 
+For TEG-3102WS and TPE-3102WS `v1.00.16`, the stock dashboard in
+`main.3a004a2c.chunk.js` gets the arrow location from
+`mgmtInterface.uplinkPort` in the management-interface GET response. It
+matches that number to a port in the chassis drawing. The bundle does not
+establish how the firmware chooses the management uplink. The console
+uses the same field and accepts only a qualified physical port ID.
+
 ## RPC and older-web evidence
+
+The [TEG-3284WS v1 Physical Interface UI](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-28d6a172.a41f2fa6.js)
+uses `phyInfSpeed` from the [physical interface table](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/iss/specific/phyInfEntry.js)
+as an operational rate when the link is up and `phyInfMode` is Auto. The
+driver follows that rule for firmware `1.00.003`. It leaves the negotiated
+rate absent for down links, forced mode, and unknown codes.
 
 | Candidate | Emulator | Observation |
 | --- | --- | --- |

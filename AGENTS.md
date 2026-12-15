@@ -1,6 +1,9 @@
 # Repository guidance
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before adding or modifying a driver.
+- Before adding or modifying a driver, read [CONTRIBUTING.md](CONTRIBUTING.md)
+  and work through the [driver development checklist](docs/driver-development.md).
+  Check the [candidate catalog](docs/candidate-devices.md) and
+  [support matrix](docs/supported-devices.md) to avoid duplicating existing work.
   For operating a switch from an agent or integration, use the
   [Automation API v1 guide](docs/automation.md). Use its typed resources;
   do not automate by scraping console text or passing through native commands.
@@ -15,6 +18,11 @@
   invoking `switches.Credentials`. Return `ErrNoMatch` only for a pre-login
   family miss. An authentication failure or unsupported authenticated
   identity must stop dispatch. Telnet has a separate explicit-origin route.
+- Distinguish demo, stock firmware, fixture, and hardware evidence. Use
+  `Connection.Draft` for hardware-unverified network profiles and respect
+  `--verified-only`. Keep fixture-only replay off the network dispatch path.
+  Never apply changes to a public emulator; use fixtures or separately
+  authorized lab hardware for write testing.
 - Use Scrapligo for native SSH and Telnet sessions. Define prompt and mode
   transitions in a driver profile and reuse the typed connection services.
   Verify SSH host keys and require explicit selection of plaintext Telnet.

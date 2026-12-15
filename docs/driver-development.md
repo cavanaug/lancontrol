@@ -1,0 +1,145 @@
+# Driver development checklist for agents
+
+**switchctl** — https://github.com/cavanaug/switchctl
+
+Use this checklist when adding a driver, extending a model profile, or
+qualifying another operation. [CONTRIBUTING.md](../CONTRIBUTING.md) is the
+contributor guide. The [Automation API v1 contract](automation.md),
+[EOS CLI guide](cli.md), and [qualification ADR](adr/0001-emulator-derived-driver-qualification.md)
+define the behavior to preserve.
+
+## 1. Establish scope and keep an evidence record
+
+1. Check the branch and working tree. Read the
+   [support matrix](supported-devices.md), [candidate catalog](candidate-devices.md),
+   [follow-up work](../TODO.md), registry, and nearest family’s implementation
+   and fixtures. Check the vendor ADR before adding models that may already
+   be covered. Keep the change to the requested profile and operations.
+2. Record the exact model, hardware revision, firmware, bootloader/UI
+   revision when material, and physical and logical port layout. Record the
+   observed management mode, source URLs, and CLI classification for new
+   candidates. Separate the exact stock build from the version shown by
+   the demo. Document which fields and operations the evidence covers.
+3. Compare the public login fingerprint, native authentication and session
+   behavior, read and write formats, and port representation. Add an exact
+   **profile** to an existing **family** when those contracts match. Use a
+   separate family when the protocol differs. A matching chipset, UI,
+   vendor, or model prefix is insufficient. Establish the read path first;
+   qualify each write operation separately.
+
+| Evidence available | What to expose |
+| --- | --- |
+| Public documentation or demo assets only | Catalog the candidate and its gaps. For a tested simulation, use an explicit local replay target; do not use the demo login or canned JSON as a network driver. |
+| Stock native protocol evidence plus fixtures for an exact, hardware-unverified profile | Mark the connection `Draft: true`. Bind only the evidenced and fixture-tested services. `--verified-only` excludes the draft. |
+| Exact revision checked on authorized hardware | Document each operation actually verified. Promote only the scope that passed; an inventory read does not qualify a write or save. |
+
+## 2. Add discovery and typed reads
+
+- Register new web families in [`internal/drivers/registry.go`](../internal/drivers/registry.go).
+  Use the shared [HTTP policy](../internal/webmgmt/http.go): bounded public
+  probes, the selected origin, redirect restrictions, and existing
+  HTTPS-to-HTTP fallback rules. Establish the family before invoking
+  `switches.Credentials`. Return `ErrNoMatch` only for a pre-login family
+  miss. Authentication errors and unsupported authenticated identities are
+  terminal; do not fall through to another driver with those credentials.
+- Honor `--verified-only` in discovery. A draft-only network family can
+  skip probing when excluded; a mixed family should exclude draft candidates
+  as early as the fingerprint or authenticated identity allows. Preserve
+  native identity checks on the default path. Keep replay separate from
+  network dispatch.
+- Qualify exact authenticated identity, media, counts, and port identifiers.
+  Reject overlapping matches and mismatched layouts. Preserve native port
+  and LAG identifiers in the typed result rather than renumbering by row
+  position. Account for combo ports, SFP uplinks, and logical LAG ports where
+  evidenced. Reject malformed, duplicate, or incomplete native rows instead
+  of filling in guessed configuration.
+- Keep authentication and teardown in the driver. Use verified SSH host
+  keys and require an explicit Telnet target for plaintext Telnet. Use
+  Scrapligo — https://github.com/scrapli/scrapligo — and an evidenced
+  prompt/mode profile for native CLI sessions.
+  Parse complete typed results; do not expose native command passthrough
+  as a driver capability.
+- Return a typed [`switches.Connection`](../internal/switches/switch.go).
+  Bind only available services in `Services`. Keep direct reads and
+  `snapshot` consistent. Emit empty arrays where the wire contract promises
+  arrays, leave unknown optional fields absent, and preserve explicit false,
+  zero, and empty values where meaningful. Prefer device identity, VLANs,
+  membership, PVID, and port status before adding diagnostics.
+
+## 3. Qualify mutations without changing the public contract
+
+1. Map one typed intent to the minimum native operation the exact firmware
+   supports. Expose only the evidenced fields. Where the console supports
+   staging, keep `configure session`, `show session-config diffs`, `commit`,
+   and `abort` behavior consistent with the CLI guide. Use the same safety
+   checks through the API, one-shot command, and shell; preserve the original
+   staged baseline across previews and commits.
+2. Decide which services to bind. `VLANEdit` and `PortEdit` are staged shell
+   services; `VLANWrite` and `InterfaceWrite` are typed JSON mutation
+   services. Use `BindStagedEdits` when the typed mutator safely checks
+   staged baselines under its apply lock and supports the staged operation.
+   Leave unsupported services nil. Use `WriteCapabilityError` when a probe
+   failed to determine write support, not for a known read-only profile.
+3. Use the same validation for plan and apply. Plan and no-op apply send
+   no native writes. On apply, lock by device identity using the family’s
+   established scheme. Inside the lock, refresh identity, the staged
+   baseline and relevant protected state. Check management paths, affected
+   active links and LAGs, and VLAN/PVID dependencies as appropriate to the
+   profile. Refuse the operation if a required protection check cannot be
+   resolved. Preserve fields the intent did not change.
+4. Verify each native write using readback of both intended and affected
+   state. Recheck prerequisites before any dependent write. A successful
+   response or simulated Apply is not verification. If a write was attempted
+   and later steps or readback fail, return the typed uncertain outcome
+   (`ErrApplyUncertain` or the family error mapped to it). Do not silently
+   retry or roll back an uncertain write.
+5. Treat management IPv4 as a separate capability. Document whether the
+   profile can read static/DHCP mode, address and prefix, default gateway,
+   and IPv4 DNS. Distinguish configured values from effective DHCP state;
+   do not fill missing lease or DNS data with guesses. Expose previews only
+   when they can validate the native constraints. Changing a management
+   address needs separately authorized recovery testing, same-device
+   verification after reconnect, and DHCP rediscovery where applicable.
+
+Never apply changes to public vendor demos. Use fixtures for write-path
+development and an authorized lab device with a recovery path for live
+writes. Treat startup save and backup as separate protocols and document
+whether either was actually verified.
+
+## 4. Verify the public behavior and report the result
+
+Use stateful loopback fixtures to test exact requests and the state returned by
+subsequent reads. Keep real credentials, tokens, addresses, native backups,
+and vendor firmware out of the repo. Select cases that exercise the profile:
+
+| Area | Minimum fixture coverage where applicable |
+| --- | --- |
+| Discovery | Wrong public surface never requests credentials; rejected login and unknown authenticated revision stop dispatch; `--verified-only` excludes draft connections. |
+| Inventory | Exact layout, malformed/incomplete responses, and consistent direct reads and snapshots. Capabilities match the services offered. |
+| Staging and apply | No writes during plan/no-op; stale or protected state rejected before a write; smallest supported delta; successful native readback. |
+| Uncertain apply | Lost write response, unchanged or divergent readback, and failure between steps are reported as uncertain after an attempted write. |
+
+Use the examples below rather than building a generic abstraction before
+you have a second proven consumer:
+
+- Profile lookup and HTML authentication: [`internal/hrui/profiles.go`](../internal/hrui/profiles.go)
+  and [`internal/hrui/client_test.go`](../internal/hrui/client_test.go).
+- Draft REST identities, wire fixtures, and write protections:
+  [`internal/trendnetrest/profiles_test.go`](../internal/trendnetrest/profiles_test.go)
+  and [`internal/trendnetrest/write_test.go`](../internal/trendnetrest/write_test.go).
+- Shared staged edits and a typed driver adapter:
+  [`internal/switches/stage.go`](../internal/switches/stage.go) and
+  [`internal/drivers/trendnet.go`](../internal/drivers/trendnet.go).
+- Network dispatch and public API checks:
+  [`internal/drivers/registry_test.go`](../internal/drivers/registry_test.go)
+  and [`api_test.go`](../api_test.go).
+- Explicit local replay:
+  [`internal/tplinkjetstream/fixture.go`](../internal/tplinkjetstream/fixture.go)
+  and [`internal/tplinkjetstream/fixture_test.go`](../internal/tplinkjetstream/fixture_test.go).
+
+Run the [repository verification commands](../CONTRIBUTING.md#local-verification),
+including `go test -race -mod=readonly ./...`. In the PR, link the evidence
+and state the exact revisions and capabilities added, tests run, whether
+hardware was used, and what remains untested. Update the candidate catalog,
+the relevant vendor ADR or evidence record, and the support matrix as
+appropriate. Update the automation or CLI docs when public behavior changes.

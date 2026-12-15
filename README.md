@@ -30,7 +30,7 @@ The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 - **Operators:** [Connect and inspect](#quick-start), [stage and commit changes](#stage-and-commit-changes), or [inspect a saved backup](#inspect-a-saved-backup). Coming from IOS? See the [EOS CLI guide](docs/cli.md).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
-- **Driver contributors:** Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the repository guidance in [AGENTS.md](AGENTS.md).
+- **Driver contributors:** See the [device support wishlist](docs/candidate-devices.md) for research leads, then start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md) and the [driver development checklist](docs/driver-development.md).
 
 ## Quick start
 
@@ -139,12 +139,15 @@ For an offline host, provision the matching release asset and set
 
 ### OpenWrt DSA
 
-Use an explicit SSH target for an OpenWrt system with a VLAN-filtering DSA
-bridge. The local `ssh` executable uses your existing public-key credentials
-and requires a known host key.
+For a bare host, the connected shell and `command` detect a public LuCI
+landing page and use SSH for OpenWrt DSA. Use an explicit SSH target if LuCI
+is unavailable, to select a bridge or a non-default SSH port, or with `api`.
+The local `ssh` executable uses your existing public-key credentials and
+requires a verified known host key.
 
 ```sh
 ./switchctl connect ssh://root@192.0.2.30
+./switchctl command --host 192.0.2.30 show front-panel
 ./switchctl api snapshot --host ssh://root@192.0.2.30/br-lan
 ```
 

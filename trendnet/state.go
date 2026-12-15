@@ -26,6 +26,7 @@ type VLAN struct {
 type Interface struct {
 	Port, PVID                 int
 	Description                string
+	Negotiated                 string
 	Enabled, LinkUp, LinkKnown bool
 	// Combo ports have two native media rows, without a single qualified
 	// admin status or description. Link status covers both media.
@@ -124,6 +125,8 @@ func (s *session) read(ctx context.Context) (State, error) {
 		Enabled     number          `json:"phyInfAdminStatus"`
 		Link        number          `json:"phyInfLinkStatus"`
 		Media       json.RawMessage `json:"phyInfMediaType"`
+		Mode        json.RawMessage `json:"phyInfMode"`
+		Speed       json.RawMessage `json:"phyInfSpeed"`
 	}
 	// The interface page is a separate authenticated lookup, not an RPC.
 	if err := s.fields(ctx, "/iss/specific/phyInfEntry.js", &rows); err != nil {
@@ -169,10 +172,14 @@ func (s *session) read(ctx context.Context) (State, error) {
 			return State{}, errors.New("unexpected TRENDnet physical port media")
 		}
 		// Unknown link codes must never qualify a port as safe to edit.
-		ports[index] = Interface{
+		port := Interface{
 			Port: index, PVID: int(id), Description: *row.Description, Enabled: row.Enabled == 1,
 			LinkUp: row.Link != linkDown, LinkKnown: row.Link == 1 || row.Link == linkDown,
 		}
+		if p == &stock && row.Link == 1 {
+			port.Negotiated = autoLinkSpeed(row.Mode, row.Speed)
+		}
+		ports[index] = port
 	}
 	if len(ports) != p.ports {
 		return State{}, errors.New("incomplete TRENDnet physical interface table")
@@ -182,6 +189,20 @@ func (s *session) read(ctx context.Context) (State, error) {
 		return State{}, err
 	}
 	return State{Model: p.model, Firmware: p.firmware, VLANs: vlans, Interfaces: ports, LAGs: lags}, nil
+}
+
+func autoLinkSpeed(mode, speed json.RawMessage) string {
+	// The qualified UI displays phyInfSpeed as the current rate when
+	// the link is up in Auto mode. In forced mode it is a setting.
+	var modeCode, speedCode number
+	if json.Unmarshal(mode, &modeCode) != nil || modeCode != 1 || json.Unmarshal(speed, &speedCode) != nil {
+		return ""
+	}
+	rates := [...]string{"", "10M", "100M", "1G", "10G", "2.5G"}
+	if speedCode < 1 || int(speedCode) >= len(rates) {
+		return ""
+	}
+	return rates[speedCode]
 }
 
 func (s *session) vlans(ctx context.Context) (map[int]VLAN, error) {

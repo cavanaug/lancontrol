@@ -63,6 +63,9 @@ func (c *console) completionCommands() []string {
 	for _, entry := range c.liveCommands() {
 		if entry.run != nil {
 			commands = append(commands, entry.name)
+			if entry.name == "show front-panel" {
+				commands = append(commands, "show front-panel uplink PORT")
+			}
 			if entry.alias != "" {
 				commands = append(commands, entry.alias)
 			}

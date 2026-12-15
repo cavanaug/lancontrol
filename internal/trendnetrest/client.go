@@ -80,6 +80,9 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	var capabilityErr error
 	p := d.profile
+	if (p.model == "TEG-3102WS" || p.model == "TPE-3102WS") && p.firmware == "v1.00.16" {
+		services.ManagementUplink = d
+	}
 	bundle := p.writeBundle
 	if !demo && exactProtocol && referencesBundle(page, bundle.path, p.draft) {
 		d.writeUI, err = d.matchBundle(ctx, bundle)
