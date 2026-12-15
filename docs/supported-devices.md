@@ -32,10 +32,16 @@ marks them in `show version`.
 - **Connect:** Use `ssh://[USER@]HOST[:PORT][/BRIDGE]` with a known host key
   and SSH public-key credentials. The shell and `command` can also detect a
   public LuCI landing page on a bare host and switch to SSH.
-- **Read-only:** VLAN IDs, tagged and untagged membership, effective PVIDs,
-  link state, and negotiated speed on connected DSA ports. Local-only VLANs
-  are included; non-DSA ports such as Wi-Fi interfaces are excluded. VLAN
-  names and backups are unavailable.
+- **Read-only:** VLAN IDs, tagged and untagged membership, and effective PVIDs.
+  The console shows link state, negotiated speed and duplex, Linux interface
+  packet counters, and VLAN-aware learned MAC addresses from the kernel
+  bridge table on wired DSA ports. The counters and MAC table may omit
+  traffic and entries visible only to the switch chip. Local-only VLANs
+  are included; non-DSA ports such as Wi-Fi interfaces are excluded.
+  VLAN names and backups are unavailable.
+- **Management IPv4:** Read the [running management settings](automation.md#management-ipv4)
+  for the IPv4 address used by SSH. DHCP was verified on `br-lan.1`; static
+  status was tested with fixtures. Preview and apply are unavailable.
 
 OpenWrt support is checked on the running device. It requires a VLAN-filtering
 DSA bridge, matching UCI and kernel membership, and the `ucode` `rtnl` module.

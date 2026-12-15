@@ -118,16 +118,44 @@ reads=0
 bridge=br-test
 printf 'root@fixture:~# '
 while IFS= read -r input; do
+  [ "${#input}" -le 511 ] || exit 1
+  if [ -n "$input" ]; then
+    while [ "${input#*switchctl-end:}" = "$input" ]; do
+      IFS= read -r more || exit 1
+      [ "${#more}" -le 511 ] || exit 1
+      input="$input $more"
+    done
+  fi
   case "$input" in
-    *'ubus call system board'*) data='{"model":"DSA fixture","board_name":"fixture,dsa","release":{"distribution":"OpenWrt","version":"25.12.1","revision":"fixture-build"}}';;
+    *'ubus call system board'*)
+      data="192.0.2.50 58001 ${FIXTURE_SSH_ADDRESS:-192.0.2.10} 22
+{\"model\":\"DSA fixture\",\"board_name\":\"fixture,dsa\",\"release\":{\"distribution\":\"OpenWrt\",\"version\":\"25.12.1\",\"revision\":\"fixture-build\"}}";;
+    *'ubus call network.interface dump'*)
+      data="{\"interface\":[
+ {\"interface\":\"wan\",\"l3_device\":\"eth0\",\"up\":true,\"proto\":\"dhcp\",\"ipv4-address\":[{\"address\":\"198.51.100.10\",\"mask\":24}],\"dns-server\":[\"198.51.100.53\"]},
+ {\"interface\":\"lab\",\"l3_device\":\"br-test.42\",\"up\":true,\"proto\":\"${FIXTURE_MANAGEMENT_PROTO:-dhcp}\",
+  \"ipv4-address\":[{\"address\":\"192.0.2.20\",\"mask\":25},{\"address\":\"192.0.2.10\",\"mask\":24}],
+  \"route\":[{\"target\":\"::\",\"mask\":0,\"nexthop\":\"2001:db8::1\"},
+   {\"target\":\"0.0.0.0\",\"mask\":0,\"nexthop\":\"192.0.2.2\",\"source\":\"192.0.2.20/32\"},
+   {\"target\":\"0.0.0.0\",\"mask\":0,\"nexthop\":\"192.0.2.3\",\"table\":100},
+   {\"target\":\"0.0.0.0\",\"mask\":0,\"nexthop\":\"192.0.2.1\",\"source\":\"192.0.2.10/32\"}],
+  \"dns-server\":[\"2001:db8::53\",\"192.0.2.53\"]}
+]}";;
+    *'tx_packets'*) data="port3 1 131 2 670 ${FIXTURE_RX_ERRORS:-4}";;
     *'vlan_filtering'*)
       reads=$((reads + 1))
       if [ "$FIXTURE_BRIDGE_DRIFT" = yes ] && [ "$reads" -gt 1 ]; then bridge=br-other; fi
-      data="port3 $bridge 1 1000";;
+      data="port3 $bridge 1 1000 full";;
     *'uci -q -X show network'*) data="network.lab=bridge-vlan
 network.lab.device='$bridge'
 network.lab.vlan='42'
 network.lab.ports='port3:u*'";;
+    *'RTM_GETNEIGH'*) data='[{"dev":"port3","master":"br-test","lladdr":"02:00:00:00:00:11","vlan":42,"state":2},
+{"dev":"port3","master":"br-test","lladdr":"02:00:00:00:00:12","vlan":42,"state":128},
+{"dev":"phy0-ap0","master":"br-test","lladdr":"02:00:00:00:00:13","vlan":42,"state":2},
+{"dev":"port3","lladdr":"02:00:00:00:00:14","vlan":42,"state":2},
+{"dev":"port3","master":"br-other","lladdr":"02:00:00:00:00:15","vlan":42,"state":2},
+{"dev":"port3","master":"br-test","lladdr":"02:00:00:00:00:16","state":2}]';;
     *'ucode -e'*) data="[[\"$bridge\",[[42,0,null]]],[\"port3\",[[42,6,null]]]]";;
     '') printf '\nroot@fixture:~# '; continue;;
     *) exit 1;;
@@ -144,7 +172,9 @@ done`
 	data := envelope["data"].(map[string]any)
 	capabilities := data["capabilities"].(map[string]any)
 	if capabilities["vlans"] != true || capabilities["interfaces"] != true ||
-		capabilities["vlan_write"] != false || capabilities["interface_write"] != false {
+		capabilities["vlan_write"] != false || capabilities["interface_write"] != false ||
+		capabilities["management_ipv4"] != true || capabilities["management_ipv4_plan"] != false ||
+		capabilities["management_ipv4_write"] != false {
 		t.Fatalf("wrong OpenWrt capabilities: %v", capabilities)
 	}
 	want := []any{map[string]any{"port": "port3", "pvid": float64(42), "link_up": true}}
@@ -156,13 +186,61 @@ done`
 		envelope, _, err := callAPI(t, "snapshot", "", "--host", "ssh://root@192.0.2.10")
 		expectAPIError(t, "unsupported", envelope, err)
 	})
+	t.Run("read management IPv4 for the addressed interface", func(t *testing.T) {
+		for _, mode := range []string{"dhcp", "static"} {
+			t.Setenv("FIXTURE_MANAGEMENT_PROTO", mode)
+			envelope, _, err := callAPI(t, "management_ipv4", "", "--host", "ssh://root@192.0.2.10")
+			want := map[string]any{
+				"interface": "br-test.42", "mode": mode, "dns_enabled": true,
+				"effective":    map[string]any{"address": "192.0.2.10/24", "gateway": "192.0.2.1"},
+				"name_servers": []any{"192.0.2.53"},
+			}
+			if err != nil || !reflect.DeepEqual(envelope["data"], want) {
+				t.Fatalf("%s management IPv4: %v, %v", mode, envelope, err)
+			}
+		}
+	})
+	t.Run("management IPv4 does not guess the interface for an IPv6 session", func(t *testing.T) {
+		t.Setenv("FIXTURE_SSH_ADDRESS", "2001:db8::10")
+		const target = "ssh://root@[2001:db8::10]"
+		snapshot, _, err := callAPI(t, "snapshot", "", "--host", target)
+		if err != nil || snapshot["data"].(map[string]any)["capabilities"].(map[string]any)["management_ipv4"] != false {
+			t.Fatalf("IPv6 snapshot must allow VLAN reads without advertising management IPv4: %v, %v", snapshot, err)
+		}
+		envelope, _, err := callAPI(t, "management_ipv4", "", "--host", target)
+		expectAPIError(t, "unsupported", envelope, err)
+	})
 	t.Run("console link status", func(t *testing.T) {
 		var out bytes.Buffer
 		err := run(t.Context(), []string{"command", "--host", "ssh://192.0.2.10", "show", "interfaces", "status"}, os.Stdin, &out, io.Discard)
 		if err != nil || !strings.Contains(out.String(), "Link") || !strings.Contains(out.String(), `"up"`) ||
-			!strings.Contains(out.String(), `"1000 Mbps"`) ||
+			!strings.Contains(out.String(), `"1000 Mbps full"`) ||
 			!strings.Contains(out.String(), "port3") {
 			t.Fatalf("console port status: %q, %v", out.String(), err)
+		}
+	})
+	t.Run("console packet counters", func(t *testing.T) {
+		var out bytes.Buffer
+		err := run(t.Context(), []string{"command", "--host", "ssh://192.0.2.10", "show", "interfaces", "counters"}, os.Stdin, &out, io.Discard)
+		_, row, _ := strings.Cut(out.String(), "\n")
+		if got := strings.Join(strings.Fields(row), " "); err != nil || got != `port3 "up" 131 2 670 4` {
+			t.Fatalf("console packet counters: %q, %v", out.String(), err)
+		}
+	})
+	t.Run("missing packet counter is not zero", func(t *testing.T) {
+		t.Setenv("FIXTURE_RX_ERRORS", "-")
+		var out bytes.Buffer
+		err := run(t.Context(), []string{"command", "--host", "ssh://192.0.2.10", "show", "interfaces", "counters"}, os.Stdin, &out, io.Discard)
+		if err == nil || out.Len() != 0 {
+			t.Fatalf("missing packet counter: %q, %v", out.String(), err)
+		}
+	})
+	t.Run("MAC table only shows VLAN-aware entries learned on the selected wired bridge", func(t *testing.T) {
+		var out bytes.Buffer
+		err := run(t.Context(), []string{"command", "--host", "ssh://192.0.2.10", "show", "mac", "address-table"}, os.Stdin, &out, io.Discard)
+		_, row, _ := strings.Cut(out.String(), "\n")
+		if got := strings.Join(strings.Fields(row), " "); err != nil || got != `42 02:00:00:00:00:11 "dynamic" "port3"` {
+			t.Fatalf("wired MAC table: %q, %v", out.String(), err)
 		}
 	})
 	t.Run("console prompt uses the SSH login and address", func(t *testing.T) {

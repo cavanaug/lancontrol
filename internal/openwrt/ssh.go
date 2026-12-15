@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os/exec"
 	"regexp"
@@ -37,6 +38,7 @@ var commandTrailer = regexp.MustCompile(`\n` + commandEnd + `[0-9]{1,3}\r?\n`)
 
 type device struct {
 	identity switches.Identity
+	localIP  netip.Addr
 	bridge   string
 	session  *cli.Cli
 	mu       sync.Mutex
@@ -121,11 +123,13 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		d.Close()
 		return nil, errors.New("OpenWrt SSH connection failed; check the known host key and SSH public-key credentials")
 	}
-	board, err := d.read(ctx, "board identity", "ubus call system board")
+	board, err := d.read(ctx, "board identity", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
 	if err != nil {
 		d.Close()
 		return nil, err
 	}
+	endpoints, board, _ := strings.Cut(board, "\n")
+	d.localIP = sshLocalAddress(endpoints)
 	d.identity, err = decodeIdentity(board)
 	if err != nil {
 		d.Close()
@@ -135,10 +139,20 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		d.Close()
 		return nil, err
 	}
-	return &switches.Connection{
-		Session: d, Family: "OpenWrt DSA", LoginUsername: user,
-		Services: switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d},
-	}, nil
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d, MAC: d}
+	if d.localIP.Is4() {
+		services.ManagementIPv4Read = d
+	}
+	return &switches.Connection{Session: d, Family: "OpenWrt DSA", LoginUsername: user, Services: services}, nil
+}
+
+func sshLocalAddress(endpoints string) netip.Addr {
+	fields := strings.Fields(endpoints)
+	if len(fields) == 4 {
+		addr, _ := netip.ParseAddr(fields[2])
+		return addr.Unmap()
+	}
+	return netip.Addr{}
 }
 
 func decodeIdentity(text string) (switches.Identity, error) {

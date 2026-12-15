@@ -18,6 +18,7 @@ var interfaceName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]{0,14}$`)
 type dsaPort struct {
 	bridge, carrier string
 	speedMbps       int
+	duplex          string
 }
 
 func (p dsaPort) linkUp() *bool {
@@ -28,15 +29,27 @@ func (p dsaPort) linkUp() *bool {
 	return &up
 }
 
-// Include detached DSA ports so a stale UCI membership cannot silently be
-// treated as a non-DSA member. DSA ports have a lower link to a DSA conduit.
-const topologyCommand = `for n in /sys/class/net/*; do for lower in "$n"/lower_*; do ` +
-	`[ -r "$lower/dsa/tagging" ] || continue; ` +
-	`master=$(readlink "$n/master"); b=${master##*/}; ` +
-	`[ "$(cat "/sys/class/net/$b/bridge/vlan_filtering" 2>/dev/null)" = 1 ] || b=-; ` +
-	`link=$(cat "$n/carrier" 2>/dev/null) || link=-; ` +
-	`speed=-; if [ "$link" = 1 ]; then speed=$(cat "$n/speed" 2>/dev/null) || speed=-; fi; ` +
-	`printf '%s %s %s %s\n' "${n##*/}" "$b" "$link" "$speed"; break; done; done`
+// DSA ports have a lower link to a DSA conduit. Keep the script on short
+// lines to fit the BusyBox interactive shell's line editor.
+const dsaPortScan = `for n in /sys/class/net/*; do
+  for lower in "$n"/lower_*; do
+    [ -r "$lower/dsa/tagging" ] || continue
+    master=$(readlink "$n/master"); b=${master##*/}
+    [ "$(cat "/sys/class/net/$b/bridge/vlan_filtering" 2>/dev/null)" = 1 ] || b=-
+    link=$(cat "$n/carrier" 2>/dev/null) || link=-
+`
+
+// Include detached ports so stale UCI membership cannot be mistaken for
+// membership of a non-DSA port.
+const topologyCommand = dsaPortScan + `    speed=-; duplex=-
+    if [ "$link" = 1 ]; then
+      speed=$(cat "$n/speed" 2>/dev/null) || speed=-
+      duplex=$(cat "$n/duplex" 2>/dev/null) || duplex=-
+    fi
+    printf '%s %s %s %s %s\n' "${n##*/}" "$b" "$link" "$speed" "$duplex"
+    break
+  done
+done`
 
 func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 	ports := make(map[string]dsaPort)
@@ -46,7 +59,7 @@ func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 4 || !interfaceName.MatchString(fields[0]) ||
+		if len(fields) != 5 || !interfaceName.MatchString(fields[0]) ||
 			(fields[1] != "-" && !interfaceName.MatchString(fields[1])) ||
 			!slices.Contains([]string{"0", "1", "-"}, fields[2]) {
 			return "", nil, errors.New("invalid OpenWrt DSA topology")
@@ -59,7 +72,11 @@ func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 		if err != nil || speed < 1 || link != "1" {
 			speed = 0
 		}
-		ports[port] = dsaPort{bridge: bridge, carrier: link, speedMbps: int(speed)}
+		info := dsaPort{bridge: bridge, carrier: link, speedMbps: int(speed)}
+		if speed > 0 && (fields[4] == "full" || fields[4] == "half") {
+			info.duplex = fields[4]
+		}
+		ports[port] = info
 		if bridge != "-" {
 			bridges[bridge] = true
 		}
@@ -182,6 +199,9 @@ func decodePortStatus(interfaces []switches.Interface, topology map[string]dsaPo
 		row := switches.PortStatus{Port: iface.Port, LinkUp: port.linkUp()}
 		if port.speedMbps > 0 {
 			row.Negotiated = strconv.Itoa(port.speedMbps) + " Mbps"
+			if port.duplex != "" {
+				row.Negotiated += " " + port.duplex
+			}
 		}
 		ports = append(ports, row)
 	}

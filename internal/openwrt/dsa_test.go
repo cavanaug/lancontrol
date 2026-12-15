@@ -82,7 +82,7 @@ func TestUnassignedPVIDAndUnknownLinkAreOmitted(t *testing.T) {
 }
 
 func TestBridgeSelectionDoesNotMergeVLANSpaces(t *testing.T) {
-	const topology = "lan1 br-lan 1 1000\nport2 br-guest 0 -\n"
+	const topology = "lan1 br-lan 1 1000 full\nport2 br-guest 0 - -\n"
 	if _, _, err := selectBridge(topology, ""); !errors.Is(err, switches.ErrInvalidRequest) {
 		t.Fatalf("ambiguous target: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestBridgeSelectionDoesNotMergeVLANSpaces(t *testing.T) {
 }
 
 func TestDSAPortStatusUsesKernelSpeedOnlyWithCarrier(t *testing.T) {
-	topology := "lan1 br-lan 1 1000\nlan2 br-lan 0 1000\nlan3 br-lan 1 100\nlan4 br-lan 1 -1\nlan5 br-lan - -\n"
+	topology := "lan1 br-lan 1 1000 full\nlan2 br-lan 0 1000 full\nlan3 br-lan 1 100 unknown\nlan4 br-lan 1 -1 unknown\nlan5 br-lan - - -\n"
 	_, ports, err := selectBridge(topology, "")
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestDSAPortStatusUsesKernelSpeedOnlyWithCarrier(t *testing.T) {
 		interfaces = append(interfaces, switches.Interface{Port: name})
 	}
 	status := decodePortStatus(interfaces, ports)
-	for i, want := range []string{"1000 Mbps", "", "100 Mbps", "", ""} {
+	for i, want := range []string{"1000 Mbps full", "", "100 Mbps", "", ""} {
 		if status[i].Negotiated != want {
 			t.Errorf("port %s negotiated %q, want %q", status[i].Port, status[i].Negotiated, want)
 		}

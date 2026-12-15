@@ -30,8 +30,12 @@ Record any fields or modes the hardware does not expose.
 - [ ] TP-Link Easy Managed: qualify hardware reads, then add management
   IPv4 previews and apply. Confirm manual/automatic DNS and preservation of
   the management VLAN and DHCP options.
-- [ ] OpenWrt DSA: identify the interface carrying management traffic and
-  qualify reads, dry-runs, and apply on the verified GL-MT6000.
+- [x] GL.iNet GL-MT6000 running OpenWrt: identify the management IPv4
+  interface by the SSH server address. Verified the active DHCP prefix,
+  default gateway, and IPv4 DNS on `br-lan.1`.
+- [ ] GL.iNet GL-MT6000 running OpenWrt: verify static reads on hardware,
+  distinguish saved configuration from active settings, and qualify
+  dry-runs and apply.
 
 Before enabling apply on a profile, test native writes with separate
 authorization and a local recovery path. Verify the same device at its
@@ -76,13 +80,15 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## Device qualification
 
-- [ ] OpenWrt DSA: verify speed/duplex, counters, and VLAN-aware MAC inventory
-  before exposing them. Qualify STP and IGMP on a system where each is enabled.
+- [x] GL.iNet GL-MT6000 running OpenWrt: verify negotiated speed/duplex,
+  Linux interface packet counters, and VLAN-aware learned MAC addresses
+  from the kernel bridge table on wired DSA ports.
+- [ ] OpenWrt DSA: qualify STP and IGMP on a system where each is enabled.
 - [ ] NETGEAR: qualify native backup transfers and GS324T loop protection.
 - [ ] TRENDnet TEG-3284WS: verify the complete learned MAC table and decode
   VLAN membership and PVIDs from the native backup.
 - [ ] TP-Link TL-SG108E: verify the supported profile on live hardware when
   one is available.
 
-See the [EOS CLI guide](docs/cli.md) and [support matrix](docs/supported-devices.md)
+See the [EOS CLI guide](docs/cli.md) and [supported devices guide](docs/supported-devices.md)
 for current behavior.

@@ -191,12 +191,20 @@ Issue the second command after checking the apply result.
 ## Management IPv4
 
 Use `switchctl api management_ipv4 --host HOST` on profiles with the
-`management_ipv4` capability. The GS308T web profile also supports previews
+`management_ipv4` capability. The GS308T web connection also supports previews
 of the `management_ipv4` resource. `configured` and `effective`
 use the shape `{address, gateway?}`, where `address` is an IPv4 CIDR string.
 On DHCP, `configured` is absent and `effective` reports active address
 settings when available. `name_servers` lists the configured IPv4 DNS servers;
 `dns_enabled` reports whether the switch's DNS client is enabled.
+
+On OpenWrt, the read uses the active interface that owns the local IPv4
+address of the SSH session. It reports the `effective` address, an
+applicable default gateway in the main routing table when present, and
+the interface's active IPv4 `name_servers`. On OpenWrt, `dns_enabled`
+indicates whether that interface provides any IPv4 DNS servers. The read
+does not report saved settings or system-wide resolver configuration.
+Use an IPv4 SSH target; preview and apply are unavailable.
 
 For a static preview, use `mode: "static"` and an IPv4 host address with a
 prefix length. The optional `gateway` must be on the management subnet;
