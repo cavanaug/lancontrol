@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 )
@@ -238,10 +239,50 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 		return nil, err
 	}
 	rows := make([]switches.PortStatus, 0, len(ports))
-	for _, port := range ports {
-		rows = append(rows, port.status)
+	for _, p := range ports {
+		rows = append(rows, p.status)
+	}
+	if d.profile.sfpInfo {
+		// Optional reads share a deadline so an unavailable diagnostics page
+		// does not delay the panel by a full HTTP timeout per cage.
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		for i := d.profile.physicalPorts - d.profile.fiberPorts; i < len(rows) && ctx.Err() == nil; i++ {
+			rows[i].SFPModule = d.sfpModule(ctx, rows[i].Port)
+		}
 	}
 	return rows, nil
+}
+
+func (d *device) sfpModule(ctx context.Context, port string) switches.SFPModule {
+	var reply struct {
+		SFPInformation struct {
+			SFP struct {
+				Present       bool
+				ConnectorType string
+			}
+		}
+	}
+	if err := d.get(ctx, "/api/ports/sfpinfomation/"+port, &reply); err != nil || !reply.SFPInformation.SFP.Present {
+		return switches.SFPModuleUnknown
+	}
+	// The native UI reports connector names followed by SFF-8024 codes, e.g.
+	// "LC  [ 0x07 ]". A nonseparable connector alone does not identify media.
+	_, code, found := strings.Cut(reply.SFPInformation.SFP.ConnectorType, "[")
+	code, closed := strings.CutSuffix(strings.TrimSpace(code), "]")
+	if !found || !closed {
+		return switches.SFPModuleUnknown
+	}
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "0x01", "0x06", "0x07", "0x08", "0x09", "0x0a", "0x0b", "0x0c", "0x0d", "0x24", "0x25", "0x26", "0x27", "0x28":
+		return switches.SFPModuleFiber
+	case "0x21":
+		return switches.SFPModuleDAC
+	case "0x22":
+		return switches.SFPModuleRJ45
+	default:
+		return switches.SFPModuleUnknown
+	}
 }
 
 func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {

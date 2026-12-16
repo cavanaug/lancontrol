@@ -105,7 +105,7 @@ func (c *console) startEditor(vi bool, errOut io.Writer) (cleanup func(), err er
 		Stdout:                 out,
 		Stderr:                 errOut,
 		VimMode:                vi,
-		HistoryLimit:           100,
+		HistoryLimit:           shellHistoryLimit,
 		DisableAutoSaveHistory: true,
 		ForceUseInteractive:    true,
 		AutoComplete:           consoleCompleter(c.complete),
@@ -135,20 +135,51 @@ func (c *console) startEditor(vi bool, errOut io.Writer) (cleanup func(), err er
 		input.Close()
 		return nil, fmt.Errorf("initialize console editor: %w", err)
 	}
+	if err := c.restoreHistory(); err != nil {
+		fmt.Fprintf(errOut, "switchctl: could not load command history: %v\n", err)
+	}
 	return func() {
 		input.Close()
 		c.editor.Close()
+		if len(c.historyPending) > 0 {
+			if err := saveShellHistory(c.historyPath, c.historyPending); err != nil {
+				fmt.Fprintf(errOut, "switchctl: could not save command history: %v\n", err)
+			}
+		}
 	}, nil
+}
+
+func (c *console) restoreHistory() error {
+	path, err := shellHistoryPath()
+	if err != nil {
+		return err
+	}
+	lines, err := loadShellHistory(path)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			if err := c.editor.SaveHistory(line); err != nil {
+				return err
+			}
+		}
+	}
+	c.historyPath = path
+	return nil
+}
+
+func (c *console) recordHistory(line string) {
+	c.editor.SaveHistory(line)
+	if c.historyPath != "" {
+		c.historyPending = appendShellHistory(c.historyPending, line)
+	}
 }
 
 func (c *console) readLine(prompt string) (string, error) {
 	if c.editor != nil {
 		c.editor.SetPrompt(prompt)
-		line, err := c.editor.Readline()
-		if err == nil && strings.TrimSpace(line) != "" {
-			err = c.editor.SaveHistory(line)
-		}
-		return line, err
+		return c.editor.Readline()
 	}
 	if prompt != "" {
 		fmt.Fprint(c.out, prompt)

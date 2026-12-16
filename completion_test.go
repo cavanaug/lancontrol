@@ -28,6 +28,21 @@ func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {
 			console: console{device: &switches.Connection{Services: switches.Services{VLAN: readOnly}}},
 		},
 		{
+			name: "visual command", line: "show vi",
+			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+			want:    []string{"sual "},
+		},
+		{
+			name: "no visual uplink override", line: "show visual u",
+			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+		},
+		{
+			name: "VLAN visual when readable", line: "show visual v",
+			console: console{device: &switches.Connection{Session: testPanelTelnet{},
+				Services: switches.Services{VLAN: testPanelTelnet{}, PortVLAN: testPanelTelnet{}}}},
+			want: []string{"lan "},
+		},
+		{
 			name: "commit option", line: "commit --d",
 			console: console{device: &switches.Connection{Services: switches.Services{VLANEdit: plan}}},
 			want:    []string{"ry-run "},

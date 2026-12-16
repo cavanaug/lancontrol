@@ -36,7 +36,7 @@ An explicit URL forces its scheme.
   show capabilities
   show vlan
   show interfaces status
-  show front-panel [uplink PORT]
+  show visual [vlan]
   show ip interface
 
 Legacy one-command writes:

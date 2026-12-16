@@ -132,10 +132,20 @@ type PortLabelEditor interface {
 	StagePortLabel(context.Context, string) (PortPlan, error)
 }
 
+type SFPModule uint8
+
+const (
+	SFPModuleUnknown SFPModule = iota
+	SFPModuleFiber
+	SFPModuleRJ45
+	SFPModuleDAC
+)
+
 type PortStatus struct {
 	Port, Admin, Speed, Negotiated, FlowControl, ActiveFlow string
 	Enabled, LinkUp                                         *bool
 	Description                                             *string
+	SFPModule                                               SFPModule // Populate only from reported module media.
 }
 
 type StatusReader interface {

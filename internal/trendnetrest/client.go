@@ -282,6 +282,7 @@ func (d *device) qualify(ctx context.Context, candidates []profile, demo bool) (
 		return false, fmt.Errorf("%w: unqualified TRENDnet model, revision, protocol, or port count", switches.ErrUnsupported)
 	}
 	d.profile = *matched
+	d.profile.sfpInfo = matched.sfpInfo && !demo
 	d.mac = info.deviceMAC()
 	return matched.matchesProtocol(info), d.checkLayout(ctx)
 }
@@ -326,13 +327,42 @@ func (d *device) Close() {
 	}
 }
 
+func (d *device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.token == "" {
+		return errors.New("TRENDnet session is closed")
+	}
+	if d.mac == "" {
+		return fmt.Errorf("%w: could not verify the original TRENDnet identity without a MAC address", switches.ErrConflict)
+	}
+	conn, err := connect(ctx, d.origin.String(), true, credentials, []profile{d.profile})
+	if err != nil {
+		return err
+	}
+	fresh := conn.Session.(*device)
+	defer fresh.Close()
+	if fresh.mac != d.mac || fresh.profile != d.profile || fresh.writeUI != d.writeUI {
+		return fmt.Errorf("%w: could not verify the original TRENDnet identity and capabilities", switches.ErrConflict)
+	}
+	// Bound services keep the original device. Its HTTP client can use the
+	// new bearer token without replacing the transport or logging it out.
+	d.token, fresh.token = fresh.token, ""
+	return nil
+}
+
 func (d *device) get(ctx context.Context, path string, out any) error {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.token == "" {
 		return errors.New("TRENDnet session is closed")
 	}
-	return d.rest(ctx, http.MethodGet, path, d.token, nil, out)
+	err := d.rest(ctx, http.MethodGet, path, d.token, nil, out)
+	var status responseStatus
+	if errors.As(err, &status) && status == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %w", switches.ErrSessionExpired, err)
+	}
+	return err
 }
 
 func (d *device) rest(ctx context.Context, method, path, token string, body []byte, out any) error {

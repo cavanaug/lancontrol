@@ -10,6 +10,15 @@ Use `?` and `show capabilities` in the connected shell to see what's available.
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
 
+### Shell command history
+
+Press **Up** or **Down** in Emacs editing mode, or **Esc** followed by **k**
+or **j** in vi mode, to browse commands from this and previous sessions.
+When it exits, the shell saves the latest 100 entries in
+`$XDG_STATE_HOME/switchctl/history.json`, or
+`~/.local/state/switchctl/history.json` by default. Credential prompts and
+non-interactive commands do not add entries.
+
 ### Repeat connections to a management IP
 
 After a successful automatic fallback to HTTP, the shell and `command`
@@ -31,7 +40,7 @@ or SSH needs a non-default port or bridge.
 ## Coming from Cisco IOS or IOS XE
 
 Read commands such as `show version`, `show vlan`, and `show interfaces status`
-will look familiar. [`show front-panel`](front-panel.md) adds a terminal view
+will look familiar. [`show visual`](front-panel.md) adds a terminal view
 of the switch's physical ports. The main adjustment is how you start, review,
 and apply configuration changes.
 

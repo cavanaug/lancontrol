@@ -157,7 +157,15 @@ func TestGS308TVLANCreateWithMembershipAndDelete(t *testing.T) {
 						link = 1
 					}
 				}
-				fmt.Fprintf(w, `{"ifindex":%d,"admin":%d,"descp":%q,"link":%d,"autoNego":1,"speed":"Auto","flowCtrl":0,"duplex":2,"trap":1,"maxFrm":1522}`, i, admin, description, link)
+				physicalStatus := ""
+				if i == 8 {
+					link, physicalStatus = 1, "1000 Mbps Full Duplex"
+					if g7Admission == 1 {
+						// Another port renegotiates during the interface update.
+						physicalStatus = "100 Mbps Full Duplex"
+					}
+				}
+				fmt.Fprintf(w, `{"ifindex":%d,"admin":%d,"descp":%q,"link":%d,"autoNego":1,"speed":"Auto","phyStats":%q,"flowCtrl":0,"duplex":2,"trap":1,"maxFrm":1522}`, i, admin, description, link, physicalStatus)
 			}
 			io.WriteString(w, `]}}`)
 			carrierRead = true

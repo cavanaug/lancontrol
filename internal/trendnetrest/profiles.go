@@ -17,6 +17,7 @@ type profile struct {
 	draft             bool
 	extendedPortForm  bool // The physical form includes BPDU and EAP settings.
 	vtp               bool
+	sfpInfo           bool
 	demoBundle        uiBundle
 	writeBundle       uiBundle
 }
@@ -32,7 +33,7 @@ var profiles = []profile{
 	{
 		model: "TEG-3102WS", hardware: "v1.0R", firmware: "v1.00.16", protocol: "v3.01.347",
 		portLayout: portLayout{10, 2, 8}, counterTrunkStart: 53,
-		writeBundle: stock3102Bundle,
+		sfpInfo: true, writeBundle: stock3102Bundle,
 	},
 	// Browser fixtures omit protocolVersion. The 3524 firmware package
 	// identifies the protocol build required for native writes.
@@ -40,22 +41,22 @@ var profiles = []profile{
 	{
 		model: "TEG-3524S", hardware: "v1.0R", firmware: "v1.00.08", protocol: "v3.01.326",
 		portLayout: portLayout{52, 4, 8}, counterTrunkStart: 53, draft: true,
-		demoBundle:  uiBundle{"/static/js/main.924befa3.chunk.js", "79767c60cc12406af34ef37d8d31ef51a45614b0d10ce64aca023913b7cceec6"},
-		writeBundle: stock3524Bundle,
+		demoBundle: uiBundle{"/static/js/main.924befa3.chunk.js", "79767c60cc12406af34ef37d8d31ef51a45614b0d10ce64aca023913b7cceec6"},
+		sfpInfo:    true, writeBundle: stock3524Bundle,
 	},
 	// https://www.trendnet.com/emulators/TPE-3524S_v1.0R/index.html
 	{
 		model: "TPE-3524S", hardware: "v1.0R", firmware: "v1.00.08", protocol: "v3.01.326",
 		portLayout: portLayout{52, 4, 8}, counterTrunkStart: 53, draft: true,
-		demoBundle:  uiBundle{"/static/js/main.476c7310.chunk.js", "ecd137f012af2bde5b33021454737d5ba4ce518558d4f1ac027fd89a38c7a7ea"},
-		writeBundle: stock3524Bundle,
+		demoBundle: uiBundle{"/static/js/main.476c7310.chunk.js", "ecd137f012af2bde5b33021454737d5ba4ce518558d4f1ac027fd89a38c7a7ea"},
+		sfpInfo:    true, writeBundle: stock3524Bundle,
 	},
 	// https://www.trendnet.com/emulators/TPE-3524SF_v1.0R/index.html
 	{
 		model: "TPE-3524SF", hardware: "v1.0R", firmware: "v1.00.08", protocol: "v3.01.326",
 		portLayout: portLayout{52, 4, 8}, counterTrunkStart: 53, draft: true,
-		demoBundle:  uiBundle{"/static/js/main.4d20eb65.chunk.js", "d3876ff4770874233848533d771e8020ad00ed92dbd1ec65428d761b8710ea4b"},
-		writeBundle: stock3524Bundle,
+		demoBundle: uiBundle{"/static/js/main.4d20eb65.chunk.js", "d3876ff4770874233848533d771e8020ad00ed92dbd1ec65428d761b8710ea4b"},
+		sfpInfo:    true, writeBundle: stock3524Bundle,
 	},
 	// https://www.trendnet.com/emulators/TPE-3102WS_v1.0R/index.html
 	{
@@ -67,7 +68,7 @@ var profiles = []profile{
 	{
 		model: "TPE-3102WS", hardware: "v1.0R", firmware: "v1.00.16", protocol: "v3.01.347",
 		portLayout: portLayout{10, 2, 8}, counterTrunkStart: 53, draft: true,
-		writeBundle: stock3102Bundle,
+		sfpInfo: true, writeBundle: stock3102Bundle,
 	},
 	// https://www.trendnet.com/emulators/teg-7124ws_v2.0R/index.html
 	{
@@ -82,7 +83,7 @@ var profiles = []profile{
 	{
 		model: "TEG-7124WS", hardware: "v2.0R", firmware: "v2.00.12", protocol: "v3.01.372",
 		portLayout: portLayout{12, 4, 8}, counterTrunkStart: 53, draft: true,
-		extendedPortForm: true, vtp: true,
+		extendedPortForm: true, vtp: true, sfpInfo: true,
 		writeBundle: uiBundle{"/static/js/main.70882c07.chunk.js", "39f56fa12e2dbf3d988c2e12238e48c8f2c34735af20ff46d7538b71e583e51a"},
 	},
 	// https://www.trendnet.com/emulators/TPE-7124SBF_V1/index.html

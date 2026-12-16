@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 
@@ -19,6 +20,7 @@ const (
 	logicalPorts  = 8
 	pvidPath      = "/portPvidConfiguration.html"
 	statusPath    = "/portsConfiguration.html"
+	sfpInfoPath   = "/portsTransceiverInformation.html"
 	vlanPath      = "/vlanStatus.html"
 	firstColumn   = "1"
 )
@@ -172,7 +174,53 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 	for i, row := range rows {
 		status[i] = row.PortStatus
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for port, module := range d.sfpModules(ctx) {
+		status[port-1].SFPModule = module
+	}
 	return status, nil
+}
+
+func (d *device) sfpModules(ctx context.Context) map[int]switches.SFPModule {
+	page, err := d.page(ctx, sfpInfoPath, loginPath, nil)
+	if err != nil {
+		return nil
+	}
+	rows, err := labeledTableRows(page, "1_1_1", "Port")
+	if err != nil {
+		return nil
+	}
+	modules := make(map[int]switches.SFPModule, 2)
+	for _, row := range rows {
+		fields, err := tableFields(row, "1_1_", "1", "9")
+		if err != nil {
+			continue
+		}
+		port := interfaceNumber(fields[0])
+		if port != 25 && port != 26 {
+			continue
+		}
+		if _, duplicate := modules[port]; duplicate {
+			return nil
+		}
+		modules[port] = netgearSFPCompliance(fields[1])
+	}
+	return modules
+}
+
+func netgearSFPCompliance(value string) switches.SFPModule {
+	switch strings.ToUpper(value) {
+	case "100BASE-FX", "1000BASE-SX", "1000BASE-LX", "1000BASE-LX10", "1000BASE-BX10",
+		"1000BASE-BX10-D", "1000BASE-BX10-U", "1000BASE-EX", "1000BASE-ZX":
+		return switches.SFPModuleFiber
+	case "1000BASE-T", "10GBASE-T":
+		return switches.SFPModuleRJ45
+	case "10GBASE-CR", "10GSFP+CU":
+		return switches.SFPModuleDAC
+	default:
+		return switches.SFPModuleUnknown
+	}
 }
 
 func (d *device) portStatusRows(ctx context.Context) ([]portStatusRow, error) {

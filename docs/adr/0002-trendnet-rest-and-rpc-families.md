@@ -46,6 +46,15 @@ matches that number to a port in the chassis drawing. The bundle does not
 establish how the firmware chooses the management uplink. The console
 uses the same field and accepts only a qualified physical port ID.
 
+The stock `v1.00.16` TEG/TPE-3102WS, `v1.00.08` 3524-series, and
+`v2.00.12` TEG-7124WS bundles read
+`GET /api/ports/sfpinfomation/{portId}` for their SFP information pages.
+The lab TEG-3102WS returned `SFPInformation.SFP.Present=false` for both
+cages; the UI's sample shows a populated report with a connector code.
+The driver uses [SFF-8024 connector codes](https://members.snia.org/document/dl/26423)
+for present modules and leaves media unknown when the response is absent
+or ambiguous. The `portMediaType` layout field identifies the cage only.
+
 ## RPC and older-web evidence
 
 The [TEG-3284WS v1 Physical Interface UI](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-28d6a172.a41f2fa6.js)

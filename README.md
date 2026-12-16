@@ -102,18 +102,19 @@ SODOLA profile, additional diagnostics include
 counts), `show mac address-table`, `show spanning-tree`, `show etherchannel summary`,
 `show ip igmp snooping`, and `show loop-protection`.
 
-On GS308T web and SODOLA, the shell renews a recognized expired session once
-using the connection's credentials, then retries live `show` commands or
-staged-change validation. The draft keeps its original baseline. A commit
+On GS308T web, SODOLA, and TRENDnet REST, the shell renews a recognized expired
+session once using the connection's credentials, then retries live `show`
+commands or staged-change validation. The draft keeps its original baseline. A commit
 can recover during validation before any write is sent; if the outcome of a
 write is uncertain, read running state before attempting another change.
 
 ### NETGEAR GS308T
 
 The web interface has a password-only login. It provides port status and
-`show lldp neighbors` in addition to VLAN and switchport inventory. The web
-profile does not report a hardware revision or negotiated speed in its port
-status table. Its [JSON API write path](docs/automation.md#netgear-vlan-and-interface-writes)
+`show lldp neighbors` in addition to VLAN and switchport inventory. The port
+status table reports negotiated speed and duplex for active links under
+**Physical Status**. The web profile does not report a hardware revision.
+Its [JSON API write path](docs/automation.md#netgear-vlan-and-interface-writes)
 supports VLANs and physical port settings. VLAN and PVID output can include
 the native `g1`–`g8` and `l1`–`l8` interfaces.
 
@@ -147,7 +148,7 @@ requires a verified known host key.
 
 ```sh
 ./switchctl connect ssh://root@192.0.2.30
-./switchctl command --host 192.0.2.30 show front-panel
+./switchctl command --host 192.0.2.30 show visual
 ./switchctl api snapshot --host ssh://root@192.0.2.30/br-lan
 ```
 

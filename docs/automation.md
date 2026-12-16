@@ -41,11 +41,26 @@ switchctl api --host HOST [--username USER] [--allow-http] [--verified-only] < m
   key. The user defaults to `root`; `--username` can also set it. Bridge
   selection is required when more than one VLAN-filtering DSA bridge qualifies.
   Use `snapshot`, `device`, `vlans`, or `interfaces` for [OpenWrt DSA inventory](supported-devices.md#gl-mt6000).
-- For offline JetStream testing, use `jetstream-fixture:///absolute/directory`.
-  The [local fixture](supported-devices.md#tp-link-models-available-for-offline-replay)
-  does not use credentials. A replay apply changes only the current connection's
-  in-memory state; reopening the fixture restores the original data.
+- For [offline TP-Link replay](#offline-tp-link-replay), use
+  `jetstream-fixture:///absolute/directory`.
 - Use `--verified-only` to exclude draft profiles and local replay.
+  The established TL-SG108E profile is still included while it awaits a
+  live retest.
+
+## Offline TP-Link replay
+
+Models marked **Offline replay** in the [TP-Link table](supported-devices.md#tp-link)
+use saved data, without credentials or a network connection. Try the bundled
+SG2008 fixture from a source checkout:
+
+```sh
+fixture="jetstream-fixture://$PWD/internal/tplinkjetstream/testdata/sg2008"
+switchctl api snapshot --host "$fixture"
+switchctl command --host "$fixture" --dry-run interface 1/0/7 switchport pvid 30
+```
+
+Use a single shell session to inspect simulated changes after `commit`.
+Reopening the fixture restores the original data.
 
 ## Parse the response
 
@@ -84,7 +99,7 @@ and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
 capability; check the profile restrictions and use `--dry-run` to validate a request.
 
-Available [draft builds](supported-devices.md#supported-devices) report
+Connections using draft profiles report
 `draft: true` in `device` and `snapshot.device`. This marks profiles that still
 need hardware qualification. A false write capability means the operation
 is unavailable for the connection.

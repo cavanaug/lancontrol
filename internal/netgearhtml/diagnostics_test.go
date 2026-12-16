@@ -11,6 +11,78 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
+func TestLegacyPortStatusReadsSFPModuleMedia(t *testing.T) {
+	row := func(port, compliance string) string {
+		return fmt.Sprintf(`<tr><td id="1_1_1"><input type="hidden" value="%s"></td>
+<td id="1_1_9"><input type="hidden" value="%s"></td></tr>`, port, compliance)
+	}
+	for _, test := range []struct {
+		name, rows  string
+		unavailable bool
+		first, last switches.SFPModule
+	}{
+		{name: "reported fiber and RJ45", rows: row("g26", "1000BASE-T") + row("g25", "1000BASE-SX"),
+			first: switches.SFPModuleFiber, last: switches.SFPModuleRJ45},
+		{name: "reported DAC and ambiguous copper", rows: row("g25", "10GBASE-CR") + row("g26", "1000BASE-CX"),
+			first: switches.SFPModuleDAC},
+		{name: "ignore ordinary copper and unknown module", rows: row("g2", "1000BASE-SX") + row("g25", "Unknown")},
+		{name: "ambiguous port identity", rows: row("g25", "1000BASE-SX") + row("g25", "1000BASE-T")},
+		{name: "empty page"},
+		{name: "unavailable page", unavailable: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected method: %s", r.Method)
+				}
+				switch r.URL.Path {
+				case statusPath:
+					io.WriteString(w, `<table id="tbl1"><tr><th id="1_2_1">Port</th></tr>`)
+					for i := 1; i <= physicalPorts; i++ {
+						fmt.Fprintf(w, `<tr>
+<td id="1_2_1"><input type="hidden" value="g%d"></td>
+<td id="1_2_2"><input type="hidden" value=""></td>
+<td id="1_2_4"><input type="hidden" value="Physical"></td>
+<td id="1_2_6"><input type="hidden" value="Enable"></td>
+<td id="1_2_17"><input type="hidden" value="Auto"></td>
+<td id="1_2_18"><input type="hidden" value="Auto"></td>
+<td id="1_2_9"><input type="hidden" value="1000"></td>
+<td id="1_2_10"><input type="hidden" value="Link Up"></td>
+<td id="1_2_20"><input type="hidden" value="Off"></td>
+</tr>`, i)
+					}
+					io.WriteString(w, "</table>")
+				case "/portsTransceiverInformation.html":
+					if test.unavailable {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprintf(w, `<table id="tbl1"><tr><th id="1_1_1">Port</th><th id="1_1_9">Compliance</th></tr>%s</table>`, test.rows)
+				default:
+					t.Errorf("unexpected path: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			origin, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &device{origin: origin, client: server.Client()}
+			rows, err := d.PortStatus(t.Context())
+			if err != nil || len(rows) != physicalPorts {
+				t.Fatalf("port status: %v, %v", rows, err)
+			}
+			if rows[24].SFPModule != test.first || rows[25].SFPModule != test.last {
+				t.Errorf("g25 module = %v, g26 module = %v; want %v, %v", rows[24].SFPModule, rows[25].SFPModule, test.first, test.last)
+			}
+			if rows[1].SFPModule != switches.SFPModuleUnknown || !*rows[24].LinkUp || rows[24].Negotiated != "1000" {
+				t.Errorf("unexpected copper or link state: %+v, %+v", rows[1], rows[24])
+			}
+		})
+	}
+}
+
 func TestLegacyMACReaderReloadsCompleteView(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rows, start, end := 1, "", ""

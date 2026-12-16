@@ -36,9 +36,10 @@ func (s interfaceWriteState) equal(other interfaceWriteState) bool {
 }
 
 func samePortConfiguration(a, b physicalPortRow) bool {
-	// Carrier can change independently of configuration, including when
-	// administrative state changes. It is checked separately before writing.
+	// Carrier and negotiated speed can change independently of configuration.
+	// Carrier is checked separately before writing.
 	a.Link, b.Link = nil, nil
+	a.Physical, b.Physical = "", ""
 	return reflect.DeepEqual(a, b)
 }
 

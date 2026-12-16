@@ -75,6 +75,8 @@ func newFixture(t *testing.T, overrides map[string]string, routes ...func(http.R
 		case "/api/ports":
 			f.portReads.Add(1)
 			auth, reply = "Bearer fixture-token", portReply(t, nil)
+		case "/api/ports/sfpinfomation/9", "/api/ports/sfpinfomation/10":
+			auth, reply = "Bearer fixture-token", `{"restful_res":{"errCode":0,"SFPInformation":{"SFP":{"Present":false,"ConnectorType":"N/A"}}}}`
 		case "/api/system/settings/mgmtinterface":
 			auth, reply = "Bearer fixture-token", managementReply
 		case "/api/system/logout":
@@ -211,6 +213,46 @@ func TestWriteBundleProbeFailureKeepsDirectReads(t *testing.T) {
 	}
 	if vlans, err := conn.VLAN.VLANs(t.Context()); err != nil || len(vlans) == 0 {
 		t.Fatalf("direct inventory was blocked by the asset probe: %v", err)
+	}
+}
+
+func TestPortStatusReadsSFPModuleMedia(t *testing.T) {
+	const fiber = `{"restful_res":{"errCode":0,"SFPInformation":{"SFP":{"Present":true,"ConnectorType":"LC  [ 0x07 ]"}}}}`
+	for _, test := range []struct {
+		name, reply string
+		module      switches.SFPModule
+	}{
+		{"rj45", `{"SFP":{"Present":true,"ConnectorType":"RJ45  [ 0x22 ]"}}`, switches.SFPModuleRJ45},
+		{"dac", `{"SFP":{"Present":true,"ConnectorType":"Copper Pigtail  [ 0x21 ]"}}`, switches.SFPModuleDAC},
+		{"empty cage", `{"SFP":{"Present":false,"ConnectorType":"LC  [ 0x07 ]"}}`, switches.SFPModuleUnknown},
+		{"no presence reading", `{"SFP":{"ConnectorType":"LC  [ 0x07 ]"}}`, switches.SFPModuleUnknown},
+		{"no separable connector", `{"SFP":{"Present":true,"ConnectorType":"No separable connector  [ 0x23 ]"}}`, switches.SFPModuleUnknown},
+		{"malformed response", `{"SFP":"unexpected"}`, switches.SFPModuleUnknown},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target, _ := newFixture(t, map[string]string{
+				"/api/ports/sfpinfomation/9":  fiber,
+				"/api/ports/sfpinfomation/10": `{"restful_res":{"errCode":0,"SFPInformation":` + test.reply + `}}`,
+			})
+			conn, err := Connect(t.Context(), target, true, credentials(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			rows, err := conn.Status.PortStatus(t.Context())
+			if err != nil || len(rows) != 10 {
+				t.Fatalf("port status: %v, %v", rows, err)
+			}
+			if rows[8].Port != "9" || rows[8].SFPModule != switches.SFPModuleFiber ||
+				rows[9].Port != "10" || rows[9].SFPModule != test.module {
+				t.Errorf("SFP ports: %+v, %+v", rows[8], rows[9])
+			}
+			for _, row := range rows[:8] {
+				if row.SFPModule != switches.SFPModuleUnknown {
+					t.Errorf("unexpected module at copper port %s: %v", row.Port, row.SFPModule)
+				}
+			}
+		})
 	}
 }
 

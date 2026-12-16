@@ -156,7 +156,20 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 					if i != 1 {
 						io.WriteString(w, ",")
 					}
-					fmt.Fprintf(w, `{"ifindex":%d,"admin":1,"link":1,"speed":"Auto","flowCtrl":0,"duplex":2}`, i)
+					link := 1
+					if i == 1 {
+						link = 0
+					}
+					fmt.Fprintf(w, `{"ifindex":%d,"admin":1,"link":%d,"speed":"Auto","flowCtrl":0,"duplex":2`, i, link)
+					switch i {
+					case 3:
+						io.WriteString(w, `,"phyStats":"1000 Mbps Full Duplex"`)
+					case 4:
+						io.WriteString(w, `,"phyStats":"100 Mbps Full Duplex","descp":"Lab Downlink"`)
+					case 8:
+						io.WriteString(w, `,"phyStats":"1000 Mbps Full Duplex","descp":"Management UPLINK"`)
+					}
+					io.WriteString(w, "}")
 				}
 				io.WriteString(w, `]}}`)
 			case "lldp_neighbor":
@@ -209,6 +222,16 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	ports, err := connection.Status.PortStatus(ctx)
 	if err != nil || len(ports) != 8 || ports[7].Port != "g8" {
 		t.Fatalf("unexpected interface status: %+v, %v", ports, err)
+	}
+	for i, want := range []string{"Link Down", "Link Up (speed not reported)", "1000 Mbps Full Duplex", "100 Mbps Full Duplex"} {
+		if port := ports[i]; port.Speed != "Auto" || port.Negotiated != want {
+			t.Errorf("%s: configured speed %q, negotiated %q; want Auto and %q", port.Port, port.Speed, port.Negotiated, want)
+		}
+	}
+	for i, want := range map[int]string{3: "Lab Downlink", 7: "Management UPLINK"} {
+		if port := ports[i]; port.Description == nil || *port.Description != want {
+			t.Errorf("%s: missing port description %q", port.Port, want)
+		}
 	}
 	neighbors, err := connection.LLDP.LLDPNeighbors(ctx)
 	if err != nil || len(neighbors) != 1 || neighbors[0].LocalPort != "g8" || neighbors[0].RemotePort != "g7" {

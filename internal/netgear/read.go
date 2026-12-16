@@ -48,6 +48,7 @@ type physicalPortRow struct {
 	Admin       *int    `json:"admin"`
 	Link        *int    `json:"link"`
 	Speed       string  `json:"speed"`
+	Physical    string  `json:"phyStats"`
 	Flow        *int    `json:"flowCtrl"`
 	Duplex      *int    `json:"duplex"`
 	Auto        *int    `json:"autoNego"`
@@ -92,9 +93,16 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 			speed += " / " + []string{"Half", "Full", "Auto"}[*row.Duplex]
 		}
 		enabled, linkUp := *row.Admin == 1, *row.Link == 1
+		negotiated := "Link Down"
+		if linkUp {
+			negotiated = strings.TrimSpace(row.Physical)
+			if negotiated == "" {
+				negotiated = "Link Up (speed not reported)"
+			}
+		}
 		port := switches.PortStatus{
 			Port: d.portLabels[i], Admin: []string{"Disabled", "Enabled", "D-Disabled"}[*row.Admin], Speed: speed,
-			Negotiated:  []string{"Link Down", "Link Up (speed not reported)"}[*row.Link],
+			Negotiated:  negotiated,
 			FlowControl: []string{"Disabled", "Symmetric", "Asymmetric"}[*row.Flow], ActiveFlow: "not reported",
 			Enabled: &enabled, LinkUp: &linkUp, Description: row.Description,
 		}

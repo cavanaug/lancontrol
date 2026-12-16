@@ -18,7 +18,7 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.3.2"
+const baseVersion = "v0.3.3"
 
 // Release builds set version to the release tag with -ldflags.
 var version = baseVersion + "+dev"
@@ -121,21 +121,23 @@ See command --help or api --help for details.`)
 }
 
 type console struct {
-	out           io.Writer
-	in            *bufio.Scanner
-	stdin         *os.File
-	editor        *readline.Instance
-	allowHTTP     bool
-	verifiedOnly  bool
-	device        *switches.Connection
-	credentials   switches.Credentials
-	promptHost    string
-	promptUser    string
-	configuring   bool
-	plan          switches.Plan
-	configMode    string
-	configSession string
-	stagedTarget  string
+	out            io.Writer
+	in             *bufio.Scanner
+	stdin          *os.File
+	editor         *readline.Instance
+	historyPath    string
+	historyPending []string
+	allowHTTP      bool
+	verifiedOnly   bool
+	device         *switches.Connection
+	credentials    switches.Credentials
+	promptHost     string
+	promptUser     string
+	configuring    bool
+	plan           switches.Plan
+	configMode     string
+	configSession  string
+	stagedTarget   string
 }
 
 func (c *console) loop(ctx context.Context) error {
@@ -165,7 +167,11 @@ func (c *console) loop(ctx context.Context) error {
 		if len(words) == 0 {
 			continue
 		}
-		if len(words) == 1 && (strings.EqualFold(words[0], "exit") || strings.EqualFold(words[0], "quit")) {
+		exit := len(words) == 1 && (strings.EqualFold(words[0], "exit") || strings.EqualFold(words[0], "quit"))
+		if c.editor != nil && (!exit || c.configuring) {
+			c.recordHistory(line)
+		}
+		if exit {
 			if c.configuring {
 				c.exitConfiguration()
 				continue
@@ -197,7 +203,7 @@ func (c *console) connect(ctx context.Context, args []string) error {
 	if err := c.openDevice(ctx, args); err != nil {
 		return err
 	}
-	panel := c.frontPanelCommand("")
+	panel := c.frontPanelCommand()
 	if panel.run == nil {
 		fmt.Fprintf(c.out, "Connected to %s.\n", c.device.Identity().Model)
 	} else if err := panel.run(ctx); err != nil {
@@ -344,13 +350,6 @@ func (c *console) execute(ctx context.Context, words []string) error {
 	}
 	if command == "show capabilities" {
 		return c.showCapabilities(true)
-	}
-	if len(words) == 4 && strings.HasPrefix(command, "show front-panel uplink ") {
-		panel := c.frontPanelCommand(words[3])
-		if panel.run == nil {
-			return c.unsupported("show front-panel")
-		}
-		return panel.run(ctx)
 	}
 	if command == "export config" || strings.HasPrefix(command, "export config ") {
 		return c.exportBackup(ctx, words[2:])

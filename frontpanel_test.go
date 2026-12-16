@@ -21,11 +21,11 @@ func TestFrontPanelOneShotReplay(t *testing.T) {
 	}
 	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
 	var out, stderr bytes.Buffer
-	err = run(t.Context(), []string{"command", "--host", target, "show", "front-panel"}, os.Stdin, &out, &stderr)
+	err = run(t.Context(), []string{"command", "--host", target, "show", "visual"}, os.Stdin, &out, &stderr)
 	if err != nil {
-		t.Fatalf("show front-panel: %v (%s)", err, stderr.String())
+		t.Fatalf("show visual: %v (%s)", err, stderr.String())
 	}
-	for _, text := range []string{"TP-Link", "SG2008", "draft", "1/0/7"} {
+	for _, text := range []string{"TP-Link", "SG2008", "draft", "1/0/07"} {
 		if !strings.Contains(out.String(), text) {
 			t.Errorf("front panel missing %q:\n%s", text, out.String())
 		}
@@ -44,6 +44,124 @@ func TestFrontPanelOneShotReplay(t *testing.T) {
 	}
 	if !strings.Contains(footer, "Hardware: 4.30  Firmware:") {
 		t.Errorf("hardware and firmware should share a line:\n%s", footer)
+	}
+}
+
+func TestFrontPanelVLANOneShotReplay(t *testing.T) {
+	dir, err := filepath.Abs("internal/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	var out, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"command", "--host", target, "show", "visual", "vlan"}, os.Stdin, &out, &stderr); err != nil {
+		t.Fatalf("show visual vlan: %v (%s)", err, stderr.String())
+	}
+	// 1/0/07 has two untagged memberships and PVID 20; 1/0/08
+	// is untagged in 1 and tagged in 20.
+	top := strings.Repeat("██▀▀██ ", 7) + "██▀▀██"
+	labels := strings.Repeat("▌  1 ▐ ", 6) + "▌++++▐ ▌  1 ▐"
+	rim := strings.Repeat("▙▄▄▄▄▟ ", 7) + "▙▄▄▄▄▟"
+	// Ignore anything to the right of the chassis when checking the jacks.
+	frame := regexp.MustCompile(`(?m)^(║[^║]+║).*`).ReplaceAllString(out.String(), "$1")
+	if !strings.Contains(frame, "║ "+top+" ║\n║ "+labels+" ║\n║ "+rim+" ║") {
+		t.Errorf("expected padded egress VLAN IDs in three-line jacks:\n%s", out.String())
+	}
+	for _, entry := range []string{" 1: System-VLAN", "20: lab", "30: test"} {
+		beside := strings.Contains(out.String(), "║  "+entry+"\n") || strings.Contains(out.String(), "╗  "+entry+"\n")
+		if !beside || strings.Count(out.String(), entry) != 1 {
+			t.Errorf("expected %q once, to the right of the chassis:\n%s", entry, out.String())
+		}
+	}
+	frameTop, frameBottom, legendTop, legendBottom := -1, -1, -1, -1
+	for i, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "╔") {
+			frameTop = i
+		}
+		if strings.HasPrefix(line, "╚") {
+			frameBottom = i
+		}
+		if strings.HasSuffix(line, "1: System-VLAN") {
+			legendTop = i
+		}
+		if strings.HasSuffix(line, "30: test") {
+			legendBottom = i
+		}
+	}
+	alignment := (legendTop - frameTop) - (frameBottom - legendBottom)
+	if frameTop < 0 || frameBottom < 0 || legendTop < 0 || legendBottom < 0 || alignment < -1 || alignment > 1 {
+		t.Errorf("expected the VLAN legend to be vertically centered:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "VLANs:") {
+		t.Errorf("unexpected VLAN legend heading:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "Hardware:") ||
+		strings.Contains(out.String(), "Firmware:") || strings.Contains(out.String(), "Bootloader:") {
+		t.Errorf("unexpected hardware or version information in the VLAN view:\n%s", out.String())
+	}
+}
+
+func TestFrontPanelVLANLegendBelowNarrowChassis(t *testing.T) {
+	ports := []switches.PortStatus{{Port: "1/0/1"}, {Port: "1/0/2"}, {Port: "1/0/3"}}
+	view := panelView{
+		untagged:  map[string]string{"1/0/1": "20"},
+		vlanNames: map[int]string{4094: "trunk", 20: "lab", 1: "default for lab devices"},
+	}
+	var out bytes.Buffer
+	if err := renderFrontPanel(&out, switches.Identity{Model: "Fixture"}, "", false, ports, 24, true, view); err != nil {
+		t.Fatal(err)
+	}
+	text := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
+	_, footer, ok := strings.Cut(text, "╝\n")
+	if !ok || footer != "   1: default for lab\n   devices\n  20: lab\n4094: trunk\n" {
+		t.Errorf("expected only the VLAN ID-to-name legend below the narrow chassis:\n%s", text)
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if utf8.RuneCountInString(line) > 24 {
+			t.Errorf("line exceeded terminal width: %q", line)
+		}
+	}
+}
+
+func TestFrontPanelVLANUsesMembershipAndPhysicalLayout(t *testing.T) {
+	device := testPanelTelnet{}
+	var out bytes.Buffer
+	c := console{out: &out, device: &switches.Connection{
+		Session: device, Services: switches.Services{VLAN: device, PortVLAN: device},
+	}}
+	if err := c.execute(t.Context(), []string{"show", "visual", "vlan"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "▌4094▐ ▌ —  ▐ ▌ ?? ▐") || strings.Contains(out.String(), "l1") {
+		t.Errorf("expected VLAN 4094, no untagged VLAN, and an unreported socket without an LAG jack:\n%s", out.String())
+	}
+}
+
+func TestFrontPanelVLANJackUsesLinkColor(t *testing.T) {
+	up, down := true, false
+	jack := panelJack{id: "1", untagged: "20", latchDown: true}
+	const connected = "48;2;90;140;99m"
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	for _, test := range []struct {
+		name   string
+		status switches.PortStatus
+		green  bool
+	}{
+		{"1G link", switches.PortStatus{LinkUp: &up, Negotiated: "1G"}, true},
+		{"10G link", switches.PortStatus{LinkUp: &up, Negotiated: "10G"}, true},
+		{"down", switches.PortStatus{LinkUp: &down}, false},
+		{"unknown", switches.PortStatus{}, false},
+		{"disabled", switches.PortStatus{Enabled: &down, LinkUp: &up}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lines := drawPanelJack(jack, test.status, 6, true)
+			if got := strings.Contains(lines[2], connected+" 20 "); got != test.green {
+				t.Errorf("green VLAN label row = %v, want %v (%q)", got, test.green, lines[2])
+			}
+			if label, rim := ansi.ReplaceAllString(lines[2], ""), ansi.ReplaceAllString(lines[3], ""); label != "▌ 20 ▐" || rim != "██▄▄██" {
+				t.Errorf("want a two-digit VLAN label above the lower latch, got %q and %q", label, rim)
+			}
+		})
 	}
 }
 
@@ -68,64 +186,75 @@ func TestFrontPanelShownOnShellConnect(t *testing.T) {
 	if err := run(t.Context(), []string{"shell", "connect", target}, in, &out, &stderr); err != nil {
 		t.Fatalf("connect: %v (%s)", err, stderr.String())
 	}
-	if !strings.Contains(out.String(), "╔") || !strings.Contains(out.String(), "1/0/7") {
+	if !strings.Contains(out.String(), "╔") || !strings.Contains(out.String(), "1/0/07") {
 		t.Errorf("connect did not show the front panel:\n%s", out.String())
 	}
 }
 
-func TestFrontPanelMarksSelectedUplinkInsideJack(t *testing.T) {
+func TestFrontPanelRejectsUplinkOverride(t *testing.T) {
 	dir, err := filepath.Abs("internal/tplinkjetstream/testdata/sg2008")
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
 	var out, stderr bytes.Buffer
-	err = run(t.Context(), []string{"command", "--host", target, "show", "front-panel", "uplink", "1/0/2"}, os.Stdin, &out, &stderr)
-	if err != nil {
-		t.Fatalf("show front-panel uplink: %v (%s)", err, stderr.String())
-	}
-	if !strings.Contains(out.String(), "▛▲ ▜") || !strings.Contains(out.String(), "▙up▟") {
-		t.Errorf("uplink marker should be inside the same socket as up:\n%s", out.String())
+	err = run(t.Context(), []string{"command", "--host", target, "show", "visual", "uplink", "1/0/2"}, os.Stdin, &out, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("expected the removed uplink override to fail, got %v (%s)", err, stderr.String())
 	}
 }
 
-func TestFrontPanelPhysicalOrderAndSpeed(t *testing.T) {
+func TestFrontPanelGS324TPhysicalRowsAndSpeed(t *testing.T) {
 	id := switches.Identity{Brand: "NETGEAR", Model: "GS324T", Firmware: "1.0.0.43", Boot: "B1.0.0.5"}
 	up, down := true, false
+	uplink, downlink := "Core UPLINK", "Lab downlink"
 	ports := []switches.PortStatus{
 		{Port: "g25", LinkUp: &up, Speed: "10G", Negotiated: "1000M Full"},
-		{Port: "g4", LinkUp: &up, Speed: "1G"},
+		{Port: "g4", LinkUp: &up, Speed: "1G", Description: &downlink},
 		{Port: "g2", LinkUp: &down, Speed: "1G"},
-		{Port: "g1", LinkUp: &up, Negotiated: "2.5Gbps Full"},
+		{Port: "g1", LinkUp: &up, Negotiated: "2.5Gbps Full", Description: &uplink},
 	}
 	var out bytes.Buffer
-	if err := renderFrontPanel(&out, id, "", false, ports, 80, false, ""); err != nil {
+	if err := renderFrontPanel(&out, id, "", false, ports, 200, false, panelView{managementUplink: "g25"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"1    3    5", "2    4    6", "25F  26F", "▛▘▝▜", "▙▖▗▟", "2.5G", "1G", "up"}
+	want := []string{
+		"01     03     05     07     09     11      13     15     17     19     21     23",
+		"02     04     06     08     10     12      14     16     18     20     22     24     25F    26F",
+		"2.5G", "1G", "▌ ▲▲ ▐", "▌▼▼up▐", "▌▲▲○○▐",
+	}
 	for _, text := range want {
 		if !strings.Contains(out.String(), text) {
 			t.Errorf("missing %q:\n%s", text, out.String())
 		}
 	}
-	topLabels := strings.Index(out.String(), "1    3    5")
-	upperJacks := strings.Index(out.String(), "▛▘▝▜")
-	lowerJacks := strings.Index(out.String(), "▙▖▗▟")
-	bottomLabels := strings.Index(out.String(), "2    4    6")
-	if topLabels < 0 || upperJacks <= topLabels || lowerJacks <= upperJacks || bottomLabels <= lowerJacks {
-		t.Errorf("port numbers should sit outside the stacked jacks:\n%s", out.String())
+	if strings.Count(out.String(), "╔") != 1 {
+		t.Errorf("expected one chassis:\n%s", out.String())
 	}
-	if !regexp.MustCompile(`▛▀▀▜ ▛up▜[^\n]*\n║ ▙▖▗▟ ▙▖▗▟`).MatchString(out.String()) {
-		t.Errorf("copper jacks should stay two lines tall next to SFP cages:\n%s", out.String())
+	upperLatch := strings.Index(out.String(), "██▀▀██ ██▀▀██")
+	lowerLatch := strings.Index(out.String(), "██▄▄██ ██▄▄██")
+	upperLabels := strings.Index(out.String(), want[0])
+	lowerLabels := strings.Index(out.String(), want[1])
+	if !(0 <= upperLabels && upperLabels < upperLatch && upperLatch < lowerLatch && lowerLatch < lowerLabels) {
+		t.Errorf("expected upper labels above their jacks and lower labels below, including SFP:\n%s", out.String())
 	}
-	for _, text := range []string{"Generic", "10G", "g25"} {
+	for _, text := range []string{"Generic", "10G", "g25", "Left bank", "Right bank"} {
 		if strings.Contains(out.String(), text) {
 			t.Errorf("unexpected %q:\n%s", text, out.String())
 		}
 	}
 	out.Reset()
-	if err := renderFrontPanel(&out, id, "", false, ports, 80, true, ""); err != nil {
+	if err := renderFrontPanel(&out, id, "", false, ports, 80, true, panelView{}); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "╔") != 1 || strings.Contains(out.String(), "Left bank") {
+		t.Errorf("a narrow 24-port chassis should wrap without bank labels:\n%s", out.String())
+	}
+	const lowerLatchOnDownPort = "\x1b[38;2;80;94;112;48;2;80;94;112m██\x1b[0m" +
+		"\x1b[38;2;80;94;112;48;2;0;0;0m▄▄\x1b[0m" +
+		"\x1b[38;2;80;94;112;48;2;80;94;112m██\x1b[0m"
+	if !strings.Contains(out.String(), lowerLatchOnDownPort) {
+		t.Errorf("expected grey shoulders and the link-state fill on the lower latch")
 	}
 	for _, fill := range []string{"48;2;62;128;124", "48;2;90;140;99", "48;2;0;0;0"} {
 		found := false
@@ -143,12 +272,12 @@ func TestFrontPanelPhysicalOrderAndSpeed(t *testing.T) {
 
 func TestFrontPanelUnknownLayoutAndNarrowPanel(t *testing.T) {
 	id := switches.Identity{Brand: "NETGEAR", Model: "GS324T", Firmware: "unrecognized"}
-	ports := []switches.PortStatus{{Port: "g10"}, {Port: "g2"}, {Port: "g1"}, {Port: "g3"}, {Port: "g4"}}
+	ports := []switches.PortStatus{{Port: "g10"}, {Port: "g2"}, {Port: "g1"}, {Port: "g03"}, {Port: "g4"}}
 	var out bytes.Buffer
-	if err := renderFrontPanel(&out, id, "", false, ports, 25, false, ""); err != nil {
+	if err := renderFrontPanel(&out, id, "", false, ports, 25, false, panelView{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Generic port map", "g1   g2   g3   g4", "g10", "continued"} {
+	for _, want := range []string{"Generic port map", "g01    g02    g03", "g04    g10"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q:\n%s", want, out.String())
 		}
@@ -157,6 +286,9 @@ func TestFrontPanelUnknownLayoutAndNarrowPanel(t *testing.T) {
 		if utf8.RuneCountInString(line) > 25 {
 			t.Errorf("output exceeded terminal width: %q", line)
 		}
+	}
+	if strings.Count(out.String(), "╔") != 1 {
+		t.Errorf("a narrow map should wrap inside the frame:\n%s", out.String())
 	}
 }
 
@@ -175,53 +307,95 @@ func TestFrontPanelReadsCompactNegotiatedSpeed(t *testing.T) {
 func TestFrontPanelShowsUnknownSpeedInsideJack(t *testing.T) {
 	up := true
 	status := switches.PortStatus{LinkUp: &up}
-	for _, test := range []struct {
-		jack        panelJack
-		top, bottom string
-	}{
-		{panelJack{id: "1", tabUp: true}, "▛▘▝▜", "▙up▟"},
-		{panelJack{id: "2"}, "▛up▜", "▙▖▗▟"},
-		{panelJack{id: "25", fiber: true}, " up ", "╶──╴"},
-		{panelJack{id: "25", fiber: true, uplink: true}, " up ", "╶▲─╴"},
-	} {
-		lines := drawPanelJack(test.jack, status, 4, false)
-		if lines[1] != test.top || lines[2] != test.bottom || strings.TrimSpace(lines[3]) != "" {
-			t.Errorf("port %s: up should be inside the jack with its latch preserved, got %q", test.jack.id, lines)
-		}
+	lines := drawPanelJack(panelJack{id: "1"}, status, 6, false)
+	if lines[1] != "██▀▀██" || lines[2] != "▌ up ▐" || lines[3] != "▙▄▄▄▄▟" {
+		t.Errorf("up should be inside the three-line copper jack: %q", lines)
+	}
+	const greyShoulder = "\x1b[38;2;80;94;112;48;2;80;94;112m██\x1b[0m"
+	top := drawPanelJack(panelJack{id: "1"}, status, 6, true)[1]
+	if !strings.HasPrefix(top, greyShoulder) || !strings.HasSuffix(top, greyShoulder) {
+		t.Errorf("the grey rim should fill both sides of the copper latch: %q", top)
 	}
 }
 
 func TestFrontPanelShowsNAInsideDisabledJack(t *testing.T) {
 	disabled := false
 	for _, color := range []bool{false, true} {
-		lines := drawPanelJack(panelJack{id: "2"}, switches.PortStatus{Enabled: &disabled}, 4, color)
-		if got := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(lines[1], ""); got != "▛na▜" {
-			t.Errorf("disabled port should show na inside its jack, got %q", got)
+		for _, sfp := range []bool{false, true} {
+			lines := drawPanelJack(panelJack{id: "2", sfp: sfp}, switches.PortStatus{Enabled: &disabled, LinkUp: &disabled}, 6, color)
+			if got := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(lines[2], ""); got != "▌ na ▐" {
+				t.Errorf("disabled port should show na inside its jack, got %q", got)
+			}
 		}
-		fiber := drawPanelJack(panelJack{id: "25", fiber: true}, switches.PortStatus{Enabled: &disabled}, 4, color)
-		if got := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(fiber[1], ""); got != " na " {
-			t.Errorf("disabled fiber port should center na inside its cage, got %q", got)
+	}
+}
+
+func TestFrontPanelShowsDashInsideUnpluggedJack(t *testing.T) {
+	enabled, linkDown := true, false
+	status := switches.PortStatus{Enabled: &enabled, LinkUp: &linkDown}
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	for _, color := range []bool{false, true} {
+		lines := drawPanelJack(panelJack{id: "2"}, status, 6, color)
+		if got := ansi.ReplaceAllString(lines[2], ""); got != "▌ —  ▐" || strings.TrimSpace(lines[4]) != "" {
+			t.Errorf("unplugged port should show a dash inside its jack: %q", lines)
 		}
 	}
 }
 
 func TestFrontPanelShowsUnknownStatusInsideJack(t *testing.T) {
-	lines := drawPanelJack(panelJack{id: "1", tabUp: true}, switches.PortStatus{}, 4, false)
-	if lines[2] != "▙??▟" || strings.TrimSpace(lines[3]) != "" {
+	lines := drawPanelJack(panelJack{id: "1"}, switches.PortStatus{}, 6, false)
+	if lines[2] != "▌ ?? ▐" {
 		t.Errorf("unknown status should appear inside the socket: %q", lines)
 	}
 }
 
-func TestFrontPanelShowsModuleInConnectedSFP(t *testing.T) {
+func TestFrontPanelUsesFiberGlyphForUnknownSFPModule(t *testing.T) {
 	up, down := true, false
-	jack := panelJack{id: "25", fiber: true}
+	jack := panelJack{id: "25", sfp: true, uplink: true}
 	port := switches.PortStatus{LinkUp: &up, Negotiated: "10G Full"}
-	if got := drawPanelJack(jack, port, 4, false)[1]; got != "▕▪▪▏" {
-		t.Errorf("connected SFP center = %q, want the twin-opening glyph", got)
+	if lines := drawPanelJack(jack, port, 6, false); lines[2] != "▌▲▲○○▐" || strings.TrimSpace(lines[4]) != "10G" {
+		t.Errorf("connected SFP should show uplink, the default glyph, and speed: %q", lines)
+	}
+	if lines := drawPanelJack(jack, port, 6, true); !strings.Contains(lines[2], "132;100;136m▲▲○○") {
+		t.Errorf("unknown media should keep the negotiated-speed color: %q", lines[2])
+	}
+	jack.uplink = false
+	port.Negotiated = ""
+	if lines := drawPanelJack(jack, port, 6, false); lines[2] != "▌ ○○ ▐" || strings.TrimSpace(lines[4]) != "" {
+		t.Errorf("active SFP with unknown media and speed should show only the default glyph: %q", lines)
+	}
+	port.LinkUp = nil
+	if got := drawPanelJack(jack, port, 6, false)[2]; got != "▌ ?? ▐" {
+		t.Errorf("unreported SFP link state = %q, want ??", got)
 	}
 	port.LinkUp = &down
-	if got := drawPanelJack(jack, port, 4, false)[1]; got != "    " {
-		t.Errorf("disconnected SFP center = %q, want an empty slot", got)
+	if got := drawPanelJack(jack, port, 6, false)[2]; got != "▌ —  ▐" {
+		t.Errorf("disconnected SFP center = %q, want a dash", got)
+	}
+}
+
+func TestFrontPanelShowsReportedSFPModule(t *testing.T) {
+	up := true
+	for _, test := range []struct {
+		module      switches.SFPModule
+		top, middle string
+	}{
+		{switches.SFPModuleFiber, "▛▀▀▀▀▜", "▌ ○○ ▐"},
+		{switches.SFPModuleRJ45, "██▀▀██", "▌    ▐"},
+		{switches.SFPModuleDAC, "▛▀▀▀▀▜", "▌ ▪▪ ▐"},
+	} {
+		status := switches.PortStatus{LinkUp: &up, Negotiated: "10G Full", SFPModule: test.module}
+		lines := drawPanelJack(panelJack{id: "25", sfp: true}, status, 6, false)
+		if lines[1] != test.top || lines[2] != test.middle || lines[3] != "▙▄▄▄▄▟" || lines[4] != " 10G  " {
+			t.Errorf("module %v rendered %q", test.module, lines)
+		}
+	}
+
+	description := "Downlink to lab"
+	status := switches.PortStatus{LinkUp: &up, SFPModule: switches.SFPModuleFiber, Description: &description}
+	lines := drawPanelJack(panelJack{id: "25", sfp: true, uplink: true}, status, 6, false)
+	if lines[2] != "▌▼▼○○▐" || strings.TrimSpace(lines[4]) != "up" {
+		t.Errorf("the description should set the direction even on the management uplink: %q", lines)
 	}
 }
 
@@ -233,7 +407,7 @@ func TestFrontPanelPlacesSpeedLegendBesideChassis(t *testing.T) {
 		side  bool
 	}{{80, true}, {46, false}} {
 		var out bytes.Buffer
-		if err := renderFrontPanel(&out, id, "", false, nil, test.width, true, ""); err != nil {
+		if err := renderFrontPanel(&out, id, "", false, nil, test.width, true, panelView{}); err != nil {
 			t.Fatal(err)
 		}
 		text := ansi.ReplaceAllString(out.String(), "")
@@ -284,7 +458,7 @@ func TestFrontPanelGenericLegendOnlyShowsNegotiatedRates(t *testing.T) {
 		{Port: "2", LinkUp: &up, Speed: "10G"},
 	}
 	var out bytes.Buffer
-	if err := renderFrontPanel(&out, switches.Identity{Model: "Fixture"}, "", false, ports, 80, true, ""); err != nil {
+	if err := renderFrontPanel(&out, switches.Identity{Model: "Fixture"}, "", false, ports, 80, true, panelView{}); err != nil {
 		t.Fatal(err)
 	}
 	text := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
@@ -295,9 +469,9 @@ func TestFrontPanelGenericLegendOnlyShowsNegotiatedRates(t *testing.T) {
 
 func TestFrontPanel48PortLegendBelowChassis(t *testing.T) {
 	id := switches.Identity{Brand: "TRENDnet", Model: "TEG-3524S", Hardware: "v1.0R"}
-	for _, width := range []int{80, 160} {
+	for _, width := range []int{80, 160, 200} {
 		var out bytes.Buffer
-		if err := renderFrontPanel(&out, id, "", true, nil, width, true, ""); err != nil {
+		if err := renderFrontPanel(&out, id, "", true, nil, width, true, panelView{}); err != nil {
 			t.Fatal(err)
 		}
 		text := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
@@ -305,6 +479,24 @@ func TestFrontPanel48PortLegendBelowChassis(t *testing.T) {
 		legend := strings.Index(text, "[  ] 10M")
 		if frameEnd < 0 || legend <= frameEnd {
 			t.Errorf("width %d: speed legend should start below the last frame:\n%s", width, text)
+		}
+		if width == 200 {
+			if strings.Count(text, "╔") != 1 || strings.Contains(text, "Left bank") {
+				t.Errorf("full-width chassis should fit in one frame:\n%s", text)
+			}
+		} else {
+			left, right, split := strings.Cut(text, "Right bank")
+			if !split || strings.Count(text, "╔") != 2 || !strings.Contains(left, "Left bank") ||
+				!strings.Contains(left, "23") || !strings.Contains(left, "24") ||
+				!strings.Contains(right, "25") || !strings.Contains(right, "26") ||
+				!strings.Contains(right, "49     51") || !strings.Contains(right, "50     52") {
+				t.Errorf("width %d: two physical halves did not preserve the stacked port pairs:\n%s", width, text)
+			}
+		}
+		for line := range strings.SplitSeq(text, "\n") {
+			if utf8.RuneCountInString(line) > width {
+				t.Errorf("width %d: line exceeded available space: %q", width, line)
+			}
 		}
 	}
 }
@@ -315,7 +507,7 @@ func TestFrontPanelDoesNotDrawNETGEARTelnetLAGs(t *testing.T) {
 	c := console{out: &out, promptHost: "rack-switch:2323", device: &switches.Connection{
 		Session: device, Family: "NETGEAR GS308T Remote Diagnostics CLI", Services: switches.Services{PortVLAN: device},
 	}}
-	if err := c.execute(t.Context(), []string{"show", "front-panel"}); err != nil {
+	if err := c.execute(t.Context(), []string{"show", "visual"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "NETGEAR GS308T (rack-switch)") {
@@ -331,10 +523,10 @@ func TestFrontPanelDoesNotDrawNETGEARTelnetLAGs(t *testing.T) {
 func TestFrontPanelFlintRearLabels(t *testing.T) {
 	id := switches.Identity{Brand: "OpenWrt", Model: "GL.iNet GL-MT6000", Hardware: "glinet,gl-mt6000"}
 	var out bytes.Buffer
-	if err := renderFrontPanel(&out, id, "", false, []switches.PortStatus{{Port: "lan1"}}, 80, false, ""); err != nil {
+	if err := renderFrontPanel(&out, id, "", false, []switches.PortStatus{{Port: "lan1"}}, 80, false, panelView{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"GL.iNet GL-MT6000", "WAN/LAN1", "LAN2", "LAN5"} {
+	for _, want := range []string{"GL.iNet GL-MT6000", "WAN/LAN01", "LAN02", "LAN05"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q:\n%s", want, out.String())
 		}
@@ -353,5 +545,13 @@ func (testPanelTelnet) Identity() switches.Identity {
 func (testPanelTelnet) Close() {}
 
 func (testPanelTelnet) PortVLANs(_ context.Context) ([]switches.PortVLAN, error) {
-	return []switches.PortVLAN{{Port: "g1"}, {Port: "l1"}}, nil
+	return []switches.PortVLAN{{Port: "g1", PVID: 1}, {Port: "g2", PVID: 20}, {Port: "l1", PVID: 10}}, nil
+}
+
+func (testPanelTelnet) VLANs(context.Context) ([]switches.VLAN, error) {
+	return []switches.VLAN{
+		{ID: 10, Untagged: []string{"l1"}},
+		{ID: 20, Tagged: []string{"g2"}},
+		{ID: 4094, Untagged: []string{"g1"}},
+	}, nil
 }
