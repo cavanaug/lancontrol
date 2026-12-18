@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
 	"github.com/cavanaug/switchctl/internal/switchclient"
 )
 
@@ -202,16 +203,20 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 			}
 			io.WriteString(w, "</table></form>")
 		case "GET /lagConfiguration.html":
-			io.WriteString(w, `<table id="tbl1" aid="1_1"><tbody><tr><td id="1_1_3">LAG ID</td><td id="1_1_9">LAG Type</td><td id="1_1_10">Active Ports</td></tr><tr id="g_1_1"></tr>`)
+			io.WriteString(w, `<table id="tbl1" aid="1_1"><tbody><tr><td id="1_1_1">LAG Name</td><td id="1_1_2">Description</td><td id="1_1_3">LAG<br>ID</td><td id="1_1_4">Admin Mode</td><td id="1_1_9">LAG Type</td><td id="1_1_10">Active<br>Ports</td><td id="1_1_11">LAG State</td></tr><tr id="g_1_1"></tr>`)
 			for i := 1; i <= 8; i++ {
 				mode, active := "Static", ""
+				name, description, admin, link := fmt.Sprint("ch", i), "", "Disabled", "Detach"
+				if i == 1 {
+					name, description, admin, link = "labgroup", "Lab &amp; Backup", "Enabled", "Link Down"
+				}
 				if i == 2 && state != nil && state.lagTarget {
 					mode = "LACP"
 					if state.lagUp {
 						active = "g24"
 					}
 				}
-				io.WriteString(w, gs324tNativeRow("1_1", i-1, 8, "3", fmt.Sprint("l", i), "9", mode, "10", active))
+				io.WriteString(w, gs324tNativeRow("1_1", i-1, 8, "1", name, "2", description, "3", fmt.Sprint("l", i), "4", admin, "9", mode, "10", active, "11", link))
 			}
 			io.WriteString(w, "</tbody></table>")
 		case "GET /switching/lag/trunk_cfg.html":
@@ -280,6 +285,34 @@ func TestGS324TSystemInventory(t *testing.T) {
 	info, err := client.SystemInfo(t.Context())
 	if err != nil || info.Device.Model != "GS324T" || info.SerialNumber != "FixtureSerial" {
 		t.Fatalf("system information = %+v, %v", info, err)
+	}
+}
+
+func TestGS324TLAGNameAndInterfaceDescription(t *testing.T) {
+	config, _, _ := gs324tFixture(t, gs324tLogin, "1.0.0.43", "g1")
+	conn, err := netgearhtml.Connect(t.Context(), config.Host, true, func(bool) (string, string, error) {
+		return "", config.Password, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	groups, err := conn.LAG.LinkAggregation(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].ID != "l1" || groups[0].Name != "labgroup" {
+		t.Fatalf("expected LAG l1 with its native name: %+v, %v", groups, err)
+	}
+	if conn.InterfaceDescRead == nil {
+		t.Fatal("missing interface description reader")
+	}
+	ports, err := conn.InterfaceDescRead.InterfaceDescriptions(t.Context())
+	if err != nil || len(ports) != 34 {
+		t.Fatalf("expected physical ports and logical slots: %d ports, %v", len(ports), err)
+	}
+	port := ports[26]
+	if port.Port != "l1" || port.Description == nil || *port.Description != "Lab & Backup" ||
+		port.Admin != "Enabled" || port.LinkUp == nil || *port.LinkUp {
+		t.Fatalf("expected the description and status of l1: %+v", port)
 	}
 }
 

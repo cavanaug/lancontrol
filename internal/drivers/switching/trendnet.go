@@ -3,18 +3,21 @@ package switching
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	trendnet "github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 type trendnetDevice struct {
-	client   *trendnet.Client
-	identity switches.Identity
-	ports    int
+	client                *trendnet.Client
+	identity              switches.Identity
+	ports                 int
+	memberLAGDescriptions bool
 }
 
 func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -28,11 +31,15 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		return nil, trendnetError(err)
 	}
 	device := &trendnetDevice{
-		client:   client,
-		identity: switches.Identity{Brand: "TRENDnet", Model: info.Model, Hardware: info.Hardware, Firmware: info.Firmware, Boot: info.Boot},
-		ports:    info.PortCount,
+		client:                client,
+		identity:              switches.Identity{Brand: "TRENDnet", Model: info.Model, Hardware: info.Hardware, Firmware: info.Firmware, Boot: info.Boot},
+		ports:                 info.PortCount,
+		memberLAGDescriptions: info.MemberLAGDescriptions,
 	}
 	services := switches.Services{VLAN: device, PortVLAN: device, LAG: device, Inventory: device, Status: device}
+	if info.MemberLAGDescriptions {
+		services.InterfaceDescRead = device
+	}
 	if info.Diagnostics {
 		services.Counters, services.STP, services.LLDP = client, client, client
 		services.IGMP, services.Loop = client, client
@@ -91,6 +98,9 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	case info.WriteUIError == nil:
 		services.VLANWrite = device
 		services.InterfaceWrite = device
+		if info.MemberLAGDescriptionWrite {
+			services.LogicalDescEdit = device
+		}
 	case !errors.Is(info.WriteUIError, trendnet.ErrUnsupportedProfile):
 		capabilityErr = info.WriteUIError
 	}
@@ -177,6 +187,10 @@ func (d *trendnetDevice) PortStatus(ctx context.Context) ([]switches.PortStatus,
 	if err != nil {
 		return nil, trendnetError(err)
 	}
+	return trendnetPortStatus(state), nil
+}
+
+func trendnetPortStatus(state trendnet.State) []switches.PortStatus {
 	ports := make([]switches.PortStatus, 0, len(state.Interfaces))
 	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
 		port := state.Interfaces[id]
@@ -186,7 +200,49 @@ func (d *trendnetDevice) PortStatus(ctx context.Context) ([]switches.PortStatus,
 			Negotiated: port.Negotiated,
 		})
 	}
+	return ports
+}
+
+func (d *trendnetDevice) InterfaceDescriptions(ctx context.Context) ([]switches.PortStatus, error) {
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	ports := trendnetPortStatus(state)
+	for _, lag := range state.LAGs {
+		description, err := state.LAGDescription(lag.ID)
+		if err != nil {
+			return nil, trendnetError(err)
+		}
+		var value *string
+		if description.Description != "" {
+			value = &description.Description
+		}
+		ports = append(ports, switches.PortStatus{Port: description.Port, Description: value})
+	}
 	return ports, nil
+}
+
+func (d *trendnetDevice) LogicalPortDescription(ctx context.Context, port string) (switches.LogicalDescription, error) {
+	id, ok := trendnetLogicalPort(port)
+	if !ok {
+		return switches.LogicalDescription{}, switches.ErrNotFound
+	}
+	state, err := d.client.Read(ctx)
+	if err != nil {
+		return switches.LogicalDescription{}, trendnetError(err)
+	}
+	description, err := state.LAGDescription(id)
+	if err == nil && len(description.Members) == 0 {
+		return description, fmt.Errorf("%w: %s has no configured members", switches.ErrConflict, port)
+	}
+	return description, trendnetError(err)
+}
+
+func trendnetLogicalPort(port string) (int, bool) {
+	number, found := strings.CutPrefix(port, "po")
+	id, err := strconv.Atoi(number)
+	return id, found && err == nil && id > 0 && strconv.Itoa(id) == number
 }
 
 func (d *trendnetDevice) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
@@ -196,7 +252,11 @@ func (d *trendnetDevice) LinkAggregation(ctx context.Context) ([]switches.LAG, e
 	}
 	lags := make([]switches.LAG, 0, len(state.LAGs))
 	for _, lag := range state.LAGs {
-		lags = append(lags, trendnetLAG(lag))
+		group := trendnetLAG(lag)
+		if d.memberLAGDescriptions {
+			group.LogicalPort = "po" + group.ID
+		}
+		lags = append(lags, group)
 	}
 	return lags, nil
 }
@@ -252,6 +312,15 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 		return normalizeChange(change, trendnetVLAN), nil
 	}
 	in := request.Interface
+	if in != nil && d.memberLAGDescriptions {
+		if id, ok := trendnetLogicalPort(in.Port); ok {
+			if !in.DescriptionOnly() || in.Force {
+				return switches.Result{}, switches.ErrInvalidRequest
+			}
+			result, err := d.client.ChangeLAGDescription(ctx, id, *in.Description, in.ExpectedLAGMembers, apply)
+			return result, trendnetError(err)
+		}
+	}
 	if in == nil || in.Isolated != nil {
 		return switches.Result{}, switches.ErrUnsupported
 	}

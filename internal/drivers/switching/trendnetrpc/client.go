@@ -110,14 +110,17 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 		return nil, Info{}, err
 	}
 	c.profile = s.profile
+	var draftState State
 	if info.Draft {
-		if _, err := s.read(ctx); err != nil {
+		draftState, err = s.read(ctx)
+		if err != nil {
 			return nil, Info{}, err
 		}
 	}
 	// Core RPC inventory is independent of the web UI revision. Management
 	// IPv4 reads share a revision check with writes and are independent of
 	// the startup-image guard.
+	var memberDescriptionUI bool
 	info.WriteUIError = s.checkWriteProfile()
 	if s.profile.managementIPv4 || info.WriteUIError == nil {
 		page, uiErr := s.webUIPage(ctx)
@@ -125,6 +128,8 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 		info.RSTPConfigWrite = s.stock3284 && !c.verifiedOnly && uiErr == nil && hasRSTPProtocolUI(page)
 		info.BPDUPassthroughRead = s.stock3284 && uiErr == nil && hasPhysicalInterfaceUI(page)
 		info.BPDUPassthroughWrite = info.BPDUPassthroughRead && !c.verifiedOnly && hasRSTPProtocolUI(page)
+		memberDescriptionUI = !c.verifiedOnly && uiErr == nil && hasPhysicalInterfaceUI(page)
+		info.MemberLAGDescriptionWrite = s.stock3284 && memberDescriptionUI
 		if uiErr == nil && s.hasMultiGigLayer2() {
 			info.RSTPConfig = info.RSTPConfig || hasRSTPProtocolUI(page)
 			info.MACTable = hasDynamicFDBUI(page)
@@ -146,6 +151,10 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 	}
 	if info.Draft && info.WriteUIError == nil {
 		_, info.WriteUIError = s.startupBackup(ctx)
+		if s.profile.guardMemberLAGDescriptions && memberDescriptionUI &&
+			info.WriteUIError == nil && draftState.checkLAGDescriptionShape() == nil {
+			info.MemberLAGDescriptions, info.MemberLAGDescriptionWrite = true, true
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, Info{}, err

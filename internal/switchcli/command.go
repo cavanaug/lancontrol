@@ -25,6 +25,7 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
+	force := flags.Bool("force", false, "allow a description-only edit on a supported management uplink")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Usage: switchctl command [OPTIONS] COMMAND
@@ -42,7 +43,9 @@ An explicit URL forces its scheme.
   show inventory
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
-  show visual [vlan]
+  show visual
+  show visual vlan [all]
+  show visual lagg
   show ip interface
   show ipv6 interface
 
@@ -99,9 +102,15 @@ Legacy one-command writes:
 	var request switches.Mutation
 	if sessionCommands != nil {
 		if *dryRun {
-			sessionCommands[len(sessionCommands)-1] = []string{"commit", "--dry-run"}
+			sessionCommands[len(sessionCommands)-1] = append(sessionCommands[len(sessionCommands)-1], "--dry-run")
+		}
+		if *force {
+			sessionCommands[len(sessionCommands)-1] = append(sessionCommands[len(sessionCommands)-1], "--force")
 		}
 	} else if read {
+		if *force {
+			return errors.New("--force requires a description-only edit")
+		}
 		if *dryRun {
 			return errors.New("--dry-run is only available for write commands")
 		}
@@ -114,6 +123,12 @@ Legacy one-command writes:
 		request, err = parseCommandMutation(words)
 		if err != nil {
 			return err
+		}
+		if *force {
+			if request.Interface == nil || !request.Interface.DescriptionOnly() {
+				return errors.New("--force requires a description-only edit")
+			}
+			request.Interface.Force = true
 		}
 		if err := switchclient.ValidateMutation(request); err != nil {
 			return errors.New("invalid write command fields; see command --help")
@@ -143,13 +158,16 @@ Legacy one-command writes:
 		if err := c.retryExpiredRead(ctx, func() error { return c.stageMSTConfig(ctx, request) }); err != nil {
 			return err
 		}
-		return c.commit(ctx, *dryRun)
+		return c.commit(ctx, *dryRun, false)
 	}
 	live := c.device.LiveMutationPorts(ctx, request)
 	if !*dryRun {
 		printLivePortWarning(errOut, live)
 	}
 	result, err := c.device.Mutate(ctx, request, !*dryRun)
+	if *force && (result.Changed || errors.Is(err, switches.ErrApplyUncertain)) {
+		printPortAdvisory(errOut, forcePortAdvisory(request.Interface.Port))
+	}
 	if err != nil {
 		return err
 	}
@@ -228,7 +246,7 @@ func splitCommandArgs(args []string) (options, words []string, err error) {
 				return nil, nil, fmt.Errorf("%s requires a value", key)
 			}
 			options, args = append(options, args[0]), args[1:]
-		case "dry-run", "allow-http":
+		case "dry-run", "allow-http", "force":
 			if inline {
 				return nil, nil, fmt.Errorf("%s does not take a value", key)
 			}

@@ -38,6 +38,7 @@ type device struct {
 	layer2DraftWrites   bool
 	systemSettingsWrite bool
 	mac                 string
+	serial              string
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -93,9 +94,15 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 			capabilityErr = err
 		}
 		if d.writeUI {
+			if p.logicalDescriptions {
+				services.InterfaceDescRead = d
+			}
 			// The stock Layer 2 setters are fixture-qualified unless a
 			// separate profile explicitly establishes hardware support.
 			d.layer2DraftWrites = d.mac != "" && !webmgmt.VerifiedOnly(ctx)
+			if d.canEditLogicalDescriptions() {
+				services.LogicalDescEdit = d
+			}
 			if d.hasStockSystemReads() {
 				services.SystemInfoRead, services.ManagementIPv6Read = d, d
 				d.systemSettingsWrite = d.mac != "" && !webmgmt.VerifiedOnly(ctx)
@@ -133,6 +140,7 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 			}
 			if p.is3102Stock() {
 				if d.layer2DraftWrites {
+					services.PortDescriptionForce = true
 					services.PortIsolationWrite = true
 					services.StormControlWrite, services.PortQoSWrite = d, d
 					services.RSTPConfigWrite, services.RSTPPortWrite = d, d
@@ -289,6 +297,7 @@ type nativeSystemInfo struct {
 	Ports    int             `json:"totalPorts"`
 	Fiber    int             `json:"fiberPortCount"`
 	MAC      string          `json:"macAddr"`
+	Serial   string          `json:"serialNo"`
 }
 
 func (d *device) systemInfo(ctx context.Context) (nativeSystemInfo, error) {
@@ -350,6 +359,7 @@ func (d *device) qualify(ctx context.Context, candidates []profile, demo bool) (
 	d.profile = *matched
 	d.profile.sfpInfo = matched.sfpInfo && !demo
 	d.mac = info.deviceMAC()
+	d.serial = info.Serial
 	return matched.matchesProtocol(info), d.checkLayout(ctx)
 }
 

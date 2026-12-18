@@ -7,13 +7,35 @@ run `show visual`. For a one-shot read:
 switchctl command --host SWITCH show visual
 ```
 
-`show visual vlan` is a read-only prototype that shows the egress untagged
+`show visual vlan` shows the egress untagged
 VLAN ID on the middle line inside each jack. Single digits are padded
-to align with two-digit IDs. Connected jacks are green at every speed. The
-VLAN legend lists IDs and names vertically centered to the right of the
-chassis, or below it on narrow terminals. `—` means no untagged VLAN,
-`++++` means multiple reported untagged VLANs, and `??` means the port was
-not reported. Use `show vlan` to inspect the full membership lists.
+to align with two-digit IDs. Connected jacks use negotiated-speed colors,
+as in `show visual`. The speed key appears below the panel when speeds are
+reported. The VLAN legend lists IDs and names vertically centered to the
+right of the chassis. On narrow terminals, entries fill centered rows
+below the chassis in VLAN ID order. `none` means no untagged VLAN
+(the port may still carry tagged VLANs), `++++` means multiple reported
+untagged VLANs, and `??` means the port was not reported. Use `show vlan`
+to inspect the full membership lists.
+
+`show visual vlan all` keeps the untagged VLAN in the jack face and adds
+one line per tagged VLAN in a tail opposite the latch, sorted by VLAN ID
+from top to bottom in both rows. SFP tails follow the direction of their row:
+downward on the upper row, upward on the lower row. Tagged rows use a dark
+slate background in color mode. Jacks without tags don’t grow.
+The legend labels the two sections `port-body: untagged` and
+`port-tail: tagged`. It appears at the right when it fits, or centered
+below the panel on narrower terminals. Below the panel, the section labels
+share a row with the speed key when space allows. The right-side layout
+separates the legend groups with blank lines.
+
+`show visual lagg` shows the LAG group ID inside every configured member
+jack, including members that aren't forwarding. Jacks without a group ID
+stay blank and use the same link-speed colors as `show visual`. The legend
+pairs each group ID with its logical interface description when the profile
+reports one. Groups without a reported description appear by ID alone.
+The legend sits to the right of the chassis when it fits, or below it on
+narrower terminals.
 
 The chassis header shows the reported brand and model, followed by the
 management hostname or IP address in parentheses and draft qualification
@@ -27,21 +49,22 @@ generic maps.
 Copper jacks and SFP cages are six columns wide and three lines tall.
 Copper jacks have a recessed latch in a continuous grey rim. On stacked
 layouts, the upper RJ45 jacks face latch-up and the lower jacks face
-latch-down. `○○` marks reported fiber, `▪▪` marks a reported DAC, and an
-RJ45 module uses the copper jack shape. Reported fiber and DAC modules
+latch-down, with a blank line separating the two rows. `○○` marks reported
+fiber, `▪▪` marks a reported DAC, and an RJ45 module uses the copper jack
+shape. Reported fiber and DAC modules
 keep their glyph on a black background when the link is down. In
 plain text, `down` is shown underneath instead. Active SFP links with
 unknown media also use `○○` as a visual default.
 
-The chassis heading shows the device at the left and **At-A-Glance** or
-**VLAN untagged View** at the right, with a blank line before the panel
-details.
+The chassis heading shows the device identity at the left and `At-A-Glance`,
+`VLAN untagged`, `VLAN all`, or `LAGG` at the right, with a blank line before
+the panel details.
 
-In `show visual`, jack color shows **negotiated** link speed. An SFP cage
-reported empty has a blank black interior. `—` marks other disconnected
-sockets without a known module; `na` means the port is administratively
-disabled, and `??` marks an unreported link state. Active links show `up`
-when the negotiated speed is unavailable.
+In `show visual`, jack color shows **negotiated** link speed. Empty SFP
+cages and disconnected sockets without a fiber or DAC glyph have a blank
+black interior. `na` means the port is administratively disabled, and `??`
+marks an unreported link state. Active links show `up` when the negotiated
+speed is unavailable.
 On the TEG-3284WS, the vendor reports negotiated speed for active links
 in Auto mode. Forced-mode links have no separate operational-speed reading.
 On OpenWrt, the driver reads the kernel's link speed for connected DSA
@@ -56,16 +79,35 @@ on firmware `1.0.0.43`. On the TEG-3102WS `v1.00.16`, the live check
 distinguished an LC module with no link from an empty cage. The GS324T
 hardware check had no transceivers to identify.
 
-`show visual` automatically marks the active RSTP uplink with `▲ 09 ▲`
-around its jack label when the switch reports an unambiguous root port.
-The panel refreshes the role each time it is drawn. An RSTP root bridge
-has no such uplink, and a logical root port does not mark a physical jack.
+When a known SFP cage has no reported module type, a port description can
+hint at its drawing: `sfp-rj45`, `sfp-lc`, or `sfp-dac`. Use a
+space-separated word, for example `uplink sfp-dac Core`. Matching ignores
+case. Conflicting media hints are ignored. A reported module type or
+confirmed-empty cage takes precedence, and link state still comes from the
+switch. Use `show interfaces description` to see the configured description text
+alongside the current administrative and link states.
 
-Other ports still honor descriptions containing `uplink` or `downlink`
-(`▼ 09 ▼`). Matching ignores case; a description containing both shows
-neither. If active RSTP data is unavailable, the switch-reported management
-uplink supplies a fallback arrow when its description gives no direction.
-Color mode paints only the arrows amber.
+The front-panel views automatically mark the active RSTP uplink with `▲ 09 ▲`
+around its jack label when the switch reports an unambiguous root port.
+An RSTP root bridge has no such uplink, and a logical root port does not
+mark a physical jack.
+
+With a known physical root port or on the root bridge itself, a port that
+reports an LLDP neighbor and is designated and forwarding is marked as a
+downlink (`▼ 09 ▼`). These arrows describe the local switch's view of the
+tree; LLDP does not report the neighbor's spanning-tree state.
+
+The panel refreshes direction each time it is drawn. Outside the RSTP
+root port, an explicit `uplink` or `downlink` in the port description
+takes precedence over automatic arrows. Matching ignores case; a
+description containing both shows neither. If active RSTP data is
+unavailable, the switch-reported management uplink supplies a fallback
+arrow when its description gives no direction.
+In color mode, the heading, port numbers, and main jack contents are bold.
+Tagged VLAN IDs in the tails use regular weight. The direction arrows are amber.
+
+On a port description with a trailing `lag.desc-` field, only the text
+before that field is used for direction and SFP hints.
 
 The panel follows the physical jack layout for known models, including
 top and bottom rows on switches with stacked jacks. Narrow terminals wrap

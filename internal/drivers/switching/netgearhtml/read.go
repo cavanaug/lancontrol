@@ -192,6 +192,25 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 	return status, nil
 }
 
+func (d *device) InterfaceDescriptions(ctx context.Context) ([]switches.PortStatus, error) {
+	physical, err := d.portStatusRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	logical, err := d.lagSlots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ports := make([]switches.PortStatus, 0, len(physical)+len(logical))
+	for _, row := range physical {
+		ports = append(ports, row.PortStatus)
+	}
+	for _, slot := range logical {
+		ports = append(ports, slot.status)
+	}
+	return ports, nil
+}
+
 func (d *device) sfpModules(ctx context.Context) map[int]switches.SFPModule {
 	page, err := d.page(ctx, sfpInfoPath, loginPath, nil)
 	if err != nil {
@@ -386,14 +405,22 @@ func rowFields(row *goquery.Selection, columns ...string) ([]string, error) {
 func tableFields(row *goquery.Selection, prefix string, columns ...string) ([]string, error) {
 	values := make([]string, 0, len(columns))
 	for _, column := range columns {
-		input := row.ChildrenFiltered(`[id="` + prefix + column + `"]`).Find(`input[type=hidden]`)
-		value, ok := input.Attr("value")
-		if !ok || input.Length() != 1 {
+		value, ok := tableField(row, prefix+column)
+		if !ok {
 			return nil, fmt.Errorf("NETGEAR table row is missing a unique value for column %s", column)
 		}
-		values = append(values, strings.TrimSpace(value))
+		values = append(values, value)
 	}
 	return values, nil
+}
+
+func tableField(row *goquery.Selection, id string) (string, bool) {
+	input := row.ChildrenFiltered(`[id="` + id + `"]`).Find(`input[type=hidden]`)
+	if input.Length() != 1 {
+		return "", false
+	}
+	value, ok := input.Attr("value")
+	return strings.TrimSpace(value), ok
 }
 
 func interfaceNumber(label string) int {

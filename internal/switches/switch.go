@@ -66,7 +66,10 @@ type Services struct {
 	PortVLAN             PortVLANReader
 	VLANEdit             VLANEditor
 	PortEdit             PortEditor
+	PortDescriptionForce bool
 	Status               StatusReader
+	InterfaceDescRead    InterfaceDescriptionReader
+	LogicalDescEdit      LogicalPortDescriptionEditor
 	Counters             CounterReader
 	MAC                  MACReader
 	STP                  STPReader
@@ -223,6 +226,17 @@ type StatusReader interface {
 	PortStatus(context.Context) ([]PortStatus, error)
 }
 
+type InterfaceDescriptionReader interface {
+	// InterfaceDescriptions reports descriptions and status for physical and logical interfaces.
+	InterfaceDescriptions(context.Context) ([]PortStatus, error)
+}
+
+// LogicalPortDescriptionEditor supplies the baseline for a description-only
+// draft on a supported logical interface. Other interface labels return ErrNotFound.
+type LogicalPortDescriptionEditor interface {
+	LogicalPortDescription(context.Context, string) (LogicalDescription, error)
+}
+
 type ManagementUplinkReader interface {
 	// ManagementUplink reports a physical port ID, or an empty string if unavailable.
 	ManagementUplink(context.Context) (string, error)
@@ -281,8 +295,9 @@ type STPReader interface {
 }
 
 type LAG struct {
-	ID, Mode               string
+	ID, Name, Mode         string
 	Members, ActiveMembers []string
+	LogicalPort            string // Interface identifier when different from ID.
 }
 
 type LAGReader interface {

@@ -9,6 +9,7 @@ type profile struct {
 	combo, draft, draftWrites            bool
 	diagnostics, backup                  bool
 	managementIPv4                       bool
+	guardMemberLAGDescriptions           bool
 }
 
 var stock = profile{
@@ -26,7 +27,7 @@ var drafts = []profile{
 		objectID: "1.3.6.1.4.1.28866.2.56",
 		ports:    18, copper: 16, lags: 8, vlanBitmapBytes: 8,
 		protectedPorts: []int{1, 17, 18}, draft: true, draftWrites: true,
-		diagnostics: true, backup: true, managementIPv4: true,
+		diagnostics: true, backup: true, managementIPv4: true, guardMemberLAGDescriptions: true,
 	},
 	{
 		// TRENDnet's v2.5R emulator and firmware archives agree on this

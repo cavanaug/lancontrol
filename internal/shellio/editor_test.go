@@ -1,6 +1,7 @@
 package shellio
 
 import (
+	"bytes"
 	"io"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,52 @@ import (
 
 	"github.com/chzyer/readline"
 )
+
+func TestEditorSeparatesTheNextPromptAfterACommand(t *testing.T) {
+	var out bytes.Buffer
+	in := readline.NewCancelableStdin(strings.NewReader(" show status\r  \rnext\r"))
+	line, err := readline.NewEx(&readline.Config{
+		Stdin:                  in,
+		Stdout:                 &out,
+		Stderr:                 io.Discard,
+		ForceUseInteractive:    true,
+		DisableAutoSaveHistory: true,
+		FuncGetWidth:           func() int { return 80 },
+		FuncMakeRaw:            func() error { return nil },
+		FuncExitRaw:            func() error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := &Editor{line: line, cancelInput: func() { in.Close() }, out: &out}
+	t.Cleanup(editor.Close)
+
+	for _, want := range []struct {
+		command string
+		prefix  string
+	}{
+		{" show status", ""},
+		{"  ", "command output\n\n"},
+		{"next", ""},
+	} {
+		got, err := editor.ReadLine(t.Context(), "test# ")
+		if err != nil || got != want.command {
+			t.Fatalf("ReadLine() = %q, %v; want %q", got, err, want.command)
+		}
+		promptStart := strings.Index(out.String(), "test# ")
+		if promptStart < 0 {
+			t.Fatalf("missing prompt before %q in %q", want.command, &out)
+		}
+		before, _, _ := strings.Cut(out.String()[:promptStart], "\x1b")
+		if before != want.prefix {
+			t.Errorf("output before prompt for %q = %q; want %q", want.command, before, want.prefix)
+		}
+		out.Reset()
+		if want.command == " show status" {
+			out.WriteString("command output\n")
+		}
+	}
+}
 
 func TestHistoryRecordsSubmittedLinesUnlessPrefixedBySpace(t *testing.T) {
 	// Recall the older command, replace it with a spaced command, then
@@ -29,7 +76,7 @@ func TestHistoryRecordsSubmittedLinesUnlessPrefixedBySpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "history.json")
-	editor := &Editor{line: line, cancelInput: func() { in.Close() }, historyPath: path}
+	editor := &Editor{line: line, cancelInput: func() { in.Close() }, out: io.Discard, historyPath: path}
 	t.Cleanup(func() {
 		editor.Close()
 		got, err := loadShellHistory(path)
@@ -86,7 +133,7 @@ func TestViHistoryNavigation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			editor := &Editor{line: line, cancelInput: func() { in.Close() }}
+			editor := &Editor{line: line, cancelInput: func() { in.Close() }, out: io.Discard}
 			t.Cleanup(editor.Close)
 			for _, want := range []string{"older界", "newer界", tc.want} {
 				got, err := editor.ReadLine(t.Context(), "test# ")

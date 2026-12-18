@@ -294,7 +294,6 @@ func (c *console) stageFastLeave(ctx context.Context, request switches.Mutation,
 
 func showFastLeave(out io.Writer, rows []switches.MulticastFastLeave) error {
 	table := shellio.NewTable(out, "Port", "Fast leave")
-	table.Column(0, shellio.Interface)
 	for _, row := range rows {
 		table.Row(row.Port, stateLabel(row.Enabled))
 	}
@@ -393,7 +392,6 @@ func showMulticastConfig(out io.Writer, protocol string, config switches.Multica
 func showMulticastGroups(out io.Writer, groups []switches.MulticastGroup) error {
 	table := shellio.NewTable(out, "VLAN", "Multicast group", "Port")
 	table.Column(0, shellio.Number)
-	table.Column(2, shellio.Interface)
 	for _, group := range groups {
 		table.Row(strconv.Itoa(group.VLAN), group.Address, group.Port)
 	}
@@ -414,7 +412,6 @@ func showDHCPConfig(out io.Writer, config switches.DHCPSnoopingConfig) error {
 		return err
 	}
 	ports := shellio.NewTable(out, "Port", "DHCP trust")
-	ports.Column(0, shellio.Interface)
 	for _, port := range config.Ports {
 		trust := "untrusted"
 		if port.Trusted {
@@ -428,7 +425,6 @@ func showDHCPConfig(out io.Writer, config switches.DHCPSnoopingConfig) error {
 func showDHCPBindings(out io.Writer, bindings []switches.DHCPSnoopingBinding) error {
 	table := shellio.NewTable(out, "VLAN", "Port", "MAC address", "IPv4 address")
 	table.Column(0, shellio.Number)
-	table.Column(1, shellio.Interface)
 	table.Column(2, shellio.MACAddress)
 	table.Column(3, shellio.IPAddress)
 	for _, binding := range bindings {

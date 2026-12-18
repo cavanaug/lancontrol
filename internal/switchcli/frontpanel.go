@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
@@ -22,28 +24,36 @@ const visualCommand = "show visual"
 
 type panelView struct {
 	rstpUplink       string
+	rstpDownlinks    map[string]bool
 	managementUplink string
 	untagged         map[string]string // Non-nil in the VLAN view.
+	tagged           map[string][]int  // Non-nil in the VLAN all view.
 	vlanNames        map[int]string
+	lagMembers       map[string]string // Non-nil in the LAG view.
+	lagDescriptions  map[string]string
 }
 
-func (c *console) frontPanelCommand() liveCommand {
+type panelRead struct {
+	ports []switches.PortStatus
+	view  panelView
+}
+
+func (c *console) frontPanelPortReader() func(context.Context) ([]switches.PortStatus, error) {
 	s := c.device.Services
-	var readPorts func(context.Context) ([]switches.PortStatus, error)
 	switch {
 	case s.Status != nil:
-		readPorts = s.Status.PortStatus
+		return s.Status.PortStatus
 	case s.Inventory != nil:
-		readPorts = func(ctx context.Context) ([]switches.PortStatus, error) {
+		return func(ctx context.Context) ([]switches.PortStatus, error) {
 			inventory, err := s.Inventory.Inventory(ctx)
 			return panelInventoryPorts(inventory.Interfaces), err
 		}
 	case c.device.Session != nil && len(panelTemplate(c.device.Identity()).Banks) > 0:
 		// A qualified template already supplies the sockets. PortVLAN can
 		// include logical ports (e.g., NETGEAR Telnet LAGs).
-		readPorts = func(context.Context) ([]switches.PortStatus, error) { return nil, nil }
+		return func(context.Context) ([]switches.PortStatus, error) { return nil, nil }
 	case s.PortVLAN != nil:
-		readPorts = func(ctx context.Context) ([]switches.PortStatus, error) {
+		return func(ctx context.Context) ([]switches.PortStatus, error) {
 			inventory, err := s.PortVLAN.PortVLANs(ctx)
 			ports := make([]switches.PortStatus, 0, len(inventory))
 			for _, p := range inventory {
@@ -52,11 +62,14 @@ func (c *console) frontPanelCommand() liveCommand {
 			return ports, err
 		}
 	default:
-		return liveCommand{name: visualCommand}
+		return nil
 	}
-	type panelRead struct {
-		ports []switches.PortStatus
-		view  panelView
+}
+
+func (c *console) frontPanelCommand() liveCommand {
+	readPorts := c.frontPanelPortReader()
+	if readPorts == nil {
+		return liveCommand{name: visualCommand}
 	}
 	return bindRead(c, visualCommand, readPorts,
 		func(read func(context.Context) ([]switches.PortStatus, error), ctx context.Context) (panelRead, error) {
@@ -75,14 +88,29 @@ func (c *console) frontPanelDirections(ctx context.Context, ports []switches.Por
 	s := c.device.Services
 	if s.STP != nil {
 		tree, err := s.STP.SpanningTree(ctx)
-		if err == nil && tree.Enabled && strings.EqualFold(strings.TrimSpace(tree.Version), "rstp") {
+		protocol := strings.ToLower(strings.TrimSpace(tree.Version))
+		if err == nil && tree.Enabled && (protocol == "rstp" || protocol == "ieee 802.1w") {
 			root := panelRSTPRoot(tree)
-			for _, port := range ports {
-				if port.Port == root && (port.LinkUp != nil && !*port.LinkUp || port.Enabled != nil && !*port.Enabled) {
-					return panelView{}
+			knownRoot := false
+			if root != "" {
+				for _, port := range ports {
+					if port.Port == root {
+						if !panelPortCanForward(port) {
+							return panelView{}
+						}
+						knownRoot = true
+					}
 				}
+			} else if panelIsRSTPRoot(tree) && tree.RootPort == "" {
+				knownRoot = !slices.ContainsFunc(tree.Ports, func(port switches.STPPort) bool {
+					return strings.EqualFold(strings.TrimSpace(port.Role), "root")
+				})
 			}
-			return panelView{rstpUplink: root}
+			view := panelView{rstpUplink: root}
+			if knownRoot && s.LLDP != nil {
+				view.rstpDownlinks = panelLLDPDownlinks(ctx, s.LLDP, tree.Ports, ports)
+			}
+			return view
 		}
 	}
 	// Direction is optional metadata; a failed read must not hide the panel.
@@ -95,8 +123,13 @@ func (c *console) frontPanelDirections(ctx context.Context, ports []switches.Por
 	return panelView{}
 }
 
+func panelIsRSTPRoot(tree switches.STPStatus) bool {
+	bridge := strings.TrimSpace(tree.BridgeID)
+	return bridge != "" && strings.EqualFold(bridge, strings.TrimSpace(tree.RootBridgeID))
+}
+
 func panelRSTPRoot(tree switches.STPStatus) string {
-	if tree.BridgeID != "" && strings.EqualFold(tree.BridgeID, tree.RootBridgeID) {
+	if panelIsRSTPRoot(tree) {
 		return ""
 	}
 	root := tree.RootPort
@@ -115,6 +148,40 @@ func panelRSTPRoot(tree switches.STPStatus) string {
 		root, foundRole = row.Port, true
 	}
 	return root
+}
+
+func panelPortCanForward(port switches.PortStatus) bool {
+	return (port.LinkUp == nil || *port.LinkUp) && (port.Enabled == nil || *port.Enabled)
+}
+
+func panelLLDPDownlinks(ctx context.Context, lldp switches.LLDPReader, roles []switches.STPPort, ports []switches.PortStatus) map[string]bool {
+	designated := make(map[string]bool, len(roles))
+	for _, port := range roles {
+		forwarding := strings.EqualFold(strings.TrimSpace(port.Role), "designated") &&
+			strings.EqualFold(strings.TrimSpace(port.State), "forwarding")
+		previous, seen := designated[port.Port]
+		designated[port.Port] = forwarding && (!seen || previous)
+	}
+	candidates := make(map[string]bool)
+	for _, port := range ports {
+		if port.Port != "" && designated[port.Port] && panelPortCanForward(port) {
+			candidates[port.Port] = true
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	neighbors, err := lldp.LLDPNeighbors(ctx)
+	if err != nil {
+		return nil // Optional topology data must not hide the panel.
+	}
+	downlinks := make(map[string]bool)
+	for _, neighbor := range neighbors {
+		if candidates[neighbor.LocalPort] {
+			downlinks[neighbor.LocalPort] = true
+		}
+	}
+	return downlinks
 }
 
 func panelInventoryPorts(interfaces []switches.Interface) []switches.PortStatus {
@@ -152,6 +219,7 @@ const (
 	panelRim       = "80;94;112"
 	panelChassis   = "37;49;65"
 	panelVLANFill  = "16;22;30"
+	panelMutedFill = "30;36;44"
 	panelLinkGreen = "90;140;99"
 	panelLinkDown  = "0;0;0"
 	panelArrow     = "245;194;107"
@@ -173,11 +241,11 @@ var panelRatePrefix = regexp.MustCompile(`^([0-9]+(?:[.][0-9]+)?)\s*(gbps|mbps|g
 func jackState(p switches.PortStatus) panelState {
 	switch {
 	case p.Enabled != nil && !*p.Enabled:
-		return panelState{"na", "30;36;44"}
+		return panelState{"na", panelMutedFill}
 	case p.LinkUp == nil:
-		return panelState{"??", "30;36;44"}
+		return panelState{"??", panelMutedFill}
 	case !*p.LinkUp:
-		return panelState{"—", panelLinkDown}
+		return panelState{"down", panelLinkDown}
 	}
 	// Never substitute configured port speed for negotiated link speed.
 	match := panelRatePrefix.FindStringSubmatch(strings.ToLower(strings.TrimSpace(p.Negotiated)))
@@ -192,7 +260,7 @@ func jackState(p switches.PortStatus) panelState {
 			}
 		}
 	}
-	return panelState{"up", "30;36;44"}
+	return panelState{"up", panelMutedFill}
 }
 
 func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bool, status []switches.PortStatus, width int, color bool, view panelView) error {
@@ -203,7 +271,14 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 			ports[port.Port] = port
 		}
 	}
+	for port := range view.lagMembers {
+		if _, ok := ports[port]; !ok {
+			ports[port] = switches.PortStatus{Port: port}
+		}
+	}
 	vlanView := view.untagged != nil
+	lagView := view.lagMembers != nil
+	overlayView := vlanView || lagView
 	columns, layout := panelColumns(id, ports, vlanView)
 	for i := range columns {
 		for j := range columns[i].jacks {
@@ -214,14 +289,24 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 			jack.label = panelText(jack.label)
 			if vlanView {
 				jack.untagged = view.untagged[jack.id]
+				jack.tagged = view.tagged[jack.id]
 				if jack.untagged == "" {
 					jack.untagged = "??"
 				}
-				continue
 			}
-			arrow := panelLinkArrow(ports[jack.id], jack.id == view.managementUplink)
-			if jack.id == view.rstpUplink {
-				arrow = panelUplink
+			if lagView {
+				jack.lagID = new(view.lagMembers[jack.id])
+			}
+			arrow := panelUplink
+			if jack.id != view.rstpUplink {
+				fallback := ""
+				switch {
+				case view.rstpDownlinks[jack.id]:
+					fallback = panelDownlink
+				case jack.id == view.managementUplink:
+					fallback = panelUplink
+				}
+				arrow = panelLinkArrow(ports[jack.id], fallback)
 			}
 			if arrow != "" {
 				jack.label = arrow + " " + jack.label + " " + arrow
@@ -230,19 +315,44 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 	}
 	exact := len(layout.Banks) != 0
 	var legend []panelState
-	if color && !vlanView {
-		legend = panelLegend(layout.RatesMbps, ports)
+	if color {
+		rates := layout.RatesMbps
+		if overlayView {
+			rates = nil // Show only the speeds the view actually uses.
+		}
+		legend = panelLegend(rates, ports)
 	}
-	var vlanLegend []string
-	var vlanLegendWidth int
+	var jackLegend, overlayLegend, speedLegend []string
+	if view.tagged != nil {
+		jackLegend = []string{"port-body: untagged", "port-tail: tagged"}
+	}
 	if vlanView && len(view.vlanNames) > 0 {
 		ids := slices.Sorted(maps.Keys(view.vlanNames))
 		idWidth := len(strconv.Itoa(ids[len(ids)-1]))
 		for _, vid := range ids {
 			entry := fmt.Sprintf("%*d: %s", idWidth, vid, view.vlanNames[vid])
-			vlanLegend = append(vlanLegend, entry)
-			vlanLegendWidth = max(vlanLegendWidth, len(entry))
+			overlayLegend = append(overlayLegend, entry)
 		}
+	}
+	if lagView {
+		overlayLegend = panelLAGLegend(view.lagDescriptions)
+	}
+	for _, speed := range legend {
+		speedLegend = append(speedLegend, panelSpeedSwatch(speed))
+	}
+	sideLegend := overlayLegend
+	if view.tagged != nil {
+		sideLegend = slices.Clone(jackLegend)
+		for _, group := range [][]string{overlayLegend, speedLegend} {
+			if len(group) != 0 {
+				sideLegend = append(sideLegend, "")
+				sideLegend = append(sideLegend, group...)
+			}
+		}
+	}
+	var sideLegendWidth int
+	for _, line := range sideLegend {
+		sideLegendWidth = max(sideLegendWidth, lipgloss.Width(line))
 	}
 	var body strings.Builder
 	title := strings.TrimSpace(panelText(id.Brand) + " " + panelText(id.Model))
@@ -260,28 +370,34 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 	}
 	header := []string{title}
 	subtitle := "At-A-Glance"
-	if vlanView {
-		subtitle = "VLAN untagged View"
+	switch {
+	case view.tagged != nil:
+		subtitle = "VLAN all"
+	case vlanView:
+		subtitle = "VLAN untagged"
+	case lagView:
+		subtitle = "LAGG"
 	}
 	if !exact {
 		header = append(header, "Generic port map · physical layout unverified")
 	}
+	legendAreaWidth := width
 	footer := func(legend []panelState) {
-		if vlanView {
-			for _, line := range vlanLegend {
-				if len(line) > width {
-					indent := strings.Repeat(" ", len(line)-len(strings.TrimLeft(line, " ")))
-					line = indent + strings.Join(wrapPanelText(line, width-len(indent)), "\n"+indent)
-				}
-				fmt.Fprintln(&body, line)
-			}
+		if overlayView {
+			writePanelLegendRows(&body, legendAreaWidth, overlayLegend)
+			writePanelLegendRows(&body, legendAreaWidth, jackLegend, speedLegend)
 			return
 		}
 		writePanelFooter(&body, id, width, legend)
 	}
 	if slices.ContainsFunc(columns, func(column panelColumn) bool { return column.width()+4 > width }) {
 		// A socket or its label cannot fit in a drawing at this width.
-		fmt.Fprintln(&body, strings.Join(panelHeading(title, subtitle, width), "\n"))
+		if view.tagged != nil {
+			jackLegend = append(jackLegend, "U: port-body", "T: port-tail")
+		}
+		for _, part := range panelHeading(title, subtitle, width) {
+			fmt.Fprintln(&body, panelBold(part, panelChassis, color))
+		}
 		for _, text := range header[1:] {
 			fmt.Fprintln(&body, strings.Join(wrapPanelText(text, width), "\n"))
 		}
@@ -292,12 +408,22 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 				}
 				port := ports[jack.id]
 				text := jack.label
-				if vlanView {
+				switch {
+				case view.tagged != nil:
+					text += " U " + jack.untagged
+				case vlanView:
 					text += " " + jack.untagged
-				} else {
+				case lagView:
+					if *jack.lagID != "" {
+						text += " " + *jack.lagID
+					}
+				default:
 					text += " " + jackState(port).label
 				}
 				fmt.Fprintln(&body, strings.Join(wrapPanelText(text, width), "\n"))
+				for _, vid := range jack.tagged {
+					fmt.Fprintf(&body, " T %d\n", vid)
+				}
 			}
 		}
 		footer(nil)
@@ -312,23 +438,24 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 		split = 24
 	}
 	if !fits && split > 0 {
-		left, _ := drawPanelFrame(columns[:split], ports, append(header, "Left bank"), subtitle, limit, color)
-		right, _ := drawPanelFrame(columns[split:], ports, []string{"Right bank"}, "", limit, color)
+		left, leftWidth := drawPanelFrame(columns[:split], ports, append(header, "Left bank"), subtitle, limit, color)
+		right, rightWidth := drawPanelFrame(columns[split:], ports, []string{"Right bank"}, "", limit, color)
+		legendAreaWidth = max(leftWidth, rightWidth)
 		fmt.Fprintln(&body, strings.Join(left, "\n"))
 		fmt.Fprintln(&body)
 		fmt.Fprintln(&body, strings.Join(right, "\n"))
 	} else {
 		frame, frameWidth := drawPanelFrame(columns, ports, header, subtitle, limit, color)
+		legendAreaWidth = frameWidth
 		switch {
-		case fits && len(vlanLegend) != 0 && frameWidth+2+vlanLegendWidth <= width:
-			writePanelSideLegend(&body, frame, frameWidth, vlanLegend)
-			vlanLegend = nil
-		case fits && len(legend) != 0 && split == 0 && len(columns) < 48 && frameWidth+2+len("[  ] 100M") <= width:
-			swatches := make([]string, 0, len(legend))
-			for _, speed := range legend {
-				swatches = append(swatches, panelSpeedSwatch(speed))
+		case fits && len(sideLegend) != 0 && frameWidth+2+sideLegendWidth <= width:
+			writePanelSideLegend(&body, frame, frameWidth, sideLegend)
+			overlayLegend = nil
+			if view.tagged != nil {
+				jackLegend, speedLegend = nil, nil
 			}
-			writePanelSideLegend(&body, frame, frameWidth, swatches)
+		case fits && !overlayView && len(legend) != 0 && split == 0 && len(columns) < 48 && frameWidth+2+len("[  ] 100M") <= width:
+			writePanelSideLegend(&body, frame, frameWidth, speedLegend)
 			legend = nil
 		default:
 			fmt.Fprintln(&body, strings.Join(frame, "\n"))
@@ -345,6 +472,9 @@ func panelHeading(title, subtitle string, width int) []string {
 		return []string{title + strings.Repeat(" ", width-titleWidth-subtitleWidth) + subtitle, ""}
 	}
 	lines := wrapPanelText(title, width)
+	if subtitleWidth <= width {
+		return append(lines, strings.Repeat(" ", width-subtitleWidth)+subtitle, "")
+	}
 	for _, part := range wrapPanelText(subtitle, width) {
 		lines = append(lines, strings.Repeat(" ", width-utf8.RuneCountInString(part))+part)
 	}
@@ -366,7 +496,7 @@ func drawPanelFrame(columns []panelColumn, ports map[string]switches.PortStatus,
 	}
 	if subtitle != "" {
 		for _, part := range panelHeading(header[0], subtitle, used) {
-			line(panelPaint(part, "", panelChassis, color), utf8.RuneCountInString(part))
+			line(panelBold(part, panelChassis, color), utf8.RuneCountInString(part))
 		}
 		header = header[1:]
 	}
@@ -391,10 +521,16 @@ func drawPanelFrame(columns []panelColumn, ports map[string]switches.PortStatus,
 			}
 			columnsUsed += size
 		}
-		for row := range 2 {
-			for _, text := range drawPanelRow(columns[start:end], row, ports, color) {
-				line(text, columnsUsed)
-			}
+		upper := drawPanelRow(columns[start:end], 0, ports, color)
+		lower := drawPanelRow(columns[start:end], 1, ports, color)
+		for _, text := range upper {
+			line(text, columnsUsed)
+		}
+		if len(upper) > 0 && len(lower) > 0 {
+			line("", 0)
+		}
+		for _, text := range lower {
+			line(text, columnsUsed)
 		}
 		start = end
 	}
@@ -431,7 +567,9 @@ func drawPanelRow(columns []panelColumn, row int, ports map[string]switches.Port
 	if row == 0 {
 		result = append(result, lines[0].String())
 	}
+	result = append(result, drawPanelTaggedRow(columns, row, true, color)...)
 	result = append(result, lines[1].String(), lines[2].String(), lines[3].String())
+	result = append(result, drawPanelTaggedRow(columns, row, false, color)...)
 	if row == 1 {
 		result = append(result, lines[0].String())
 	}
@@ -461,7 +599,8 @@ func (column panelColumn) gutter(i int) int {
 }
 
 func (column panelColumn) width() int {
-	return max(panelJackWidth, utf8.RuneCountInString(column.jacks[0].label), utf8.RuneCountInString(column.jacks[1].label))
+	return max(column.jacks[0].faceWidth(), column.jacks[1].faceWidth(),
+		utf8.RuneCountInString(column.jacks[0].label), utf8.RuneCountInString(column.jacks[1].label))
 }
 
 func panelSpeedSwatch(state panelState) string {
@@ -493,11 +632,58 @@ func writePanelSideLegend(out *strings.Builder, frame []string, width int, legen
 		} else {
 			fmt.Fprint(out, strings.Repeat(" ", width))
 		}
-		if i := row - legendTop; i >= 0 && i < len(legend) {
+		if i := row - legendTop; i >= 0 && i < len(legend) && legend[i] != "" {
 			fmt.Fprint(out, "  ", legend[i])
 		}
 		fmt.Fprintln(out)
 	}
+}
+
+func writeWrappedPanelLegendEntry(out *strings.Builder, entry string, width int) {
+	lines := strings.Split(lipgloss.Wrap(entry, width, ""), "\n")
+	var used int
+	for _, line := range lines {
+		used = max(used, lipgloss.Width(line))
+	}
+	indent := strings.Repeat(" ", max(0, (width-used)/2))
+	for _, line := range lines {
+		fmt.Fprintln(out, indent+line)
+	}
+}
+
+func writePanelLegendRows(out *strings.Builder, width int, groups ...[]string) {
+	var row string
+	used := 0
+	flush := func() {
+		if used != 0 {
+			fmt.Fprintln(out, strings.Repeat(" ", (width-used)/2)+row)
+			row, used = "", 0
+		}
+	}
+	for _, group := range groups {
+		for i, entry := range group {
+			entry = strings.TrimLeft(entry, " ")
+			size := lipgloss.Width(entry)
+			gap := "  "
+			if i == 0 {
+				gap = "    "
+			}
+			if used+len(gap)+size > width {
+				flush()
+			}
+			if size > width {
+				writeWrappedPanelLegendEntry(out, entry, width)
+				continue
+			}
+			if used != 0 {
+				row += gap
+				used += len(gap)
+			}
+			row += entry
+			used += size
+		}
+	}
+	flush()
 }
 
 func writePanelFooter(out *strings.Builder, id switches.Identity, width int, legend []panelState) {
@@ -566,65 +752,89 @@ func wrapPanelText(text string, width int) []string {
 
 func drawPanelJack(jack panelJack, status switches.PortStatus, width int, color bool) [5]string {
 	label := paintPanelPortLabel(panelCenter(jack.label, width), color)
-	copper := !jack.sfp || status.SFPModule == switches.SFPModuleRJ45
-	marker, fill := jack.untagged, panelVLANFill
+	module := switches.SFPModuleUnknown
+	if jack.sfp {
+		module = panelSFPModule(status)
+	}
+	copper := !jack.sfp || module == switches.SFPModuleRJ45
+	state := jackState(status)
+	marker, fill := jack.untagged, state.color
 	var annotation string
-	if marker != "" {
-		if status.LinkUp != nil && *status.LinkUp && (status.Enabled == nil || *status.Enabled) {
-			fill = panelLinkGreen
+	switch {
+	case jack.lagID != nil:
+		marker = *jack.lagID
+	case marker != "":
+		fill = panelVLANFill
+		if status.LinkUp != nil && *status.LinkUp && state.label != "na" {
+			fill = state.color
 		}
-		if len(marker) == 1 && marker[0] >= '1' && marker[0] <= '9' {
-			marker = " " + marker
-		}
-	} else {
-		state := jackState(status)
-		fill = state.color
+	default:
 		if !color {
 			annotation = state.label
 		}
 		switch state.label {
-		case "up", "na", "??", "—":
+		case "up", "na", "??", "down":
 			marker = state.label
 			annotation = ""
 		}
-		empty := status.SFPModule == switches.SFPModuleEmpty
-		moduleReported := !empty && status.SFPModule != switches.SFPModuleUnknown
+		empty := module == switches.SFPModuleEmpty
+		moduleKnown := !empty && module != switches.SFPModuleUnknown
 		active := status.LinkUp != nil && *status.LinkUp && state.label != "na"
 		switch {
 		case jack.sfp && empty && !active:
 			marker, fill, annotation = "", panelLinkDown, ""
-		case !copper && (moduleReported || active):
-			if moduleReported && marker != "" {
-				if marker != "—" {
+		case !copper && (moduleKnown || active):
+			if moduleKnown && marker != "" {
+				if marker != "down" {
 					annotation = marker
 				} else if !color {
 					annotation = "down"
 				}
 			}
 			marker = "○○" // Also used as the visual default for unreported media.
-			if status.SFPModule == switches.SFPModuleDAC {
+			if module == switches.SFPModuleDAC {
 				marker = "▪▪"
 			}
 		}
+		if marker == "down" {
+			marker = ""
+		}
+	}
+	if len(marker) == 1 && marker[0] >= '1' && marker[0] <= '9' {
+		marker = " " + marker
 	}
 
+	faceWidth := jack.faceWidth()
 	edge := func(text string) string { return panelPaint(text, panelRim, fill, color) }
-	top := edge("▛▀▀▀▀▜")
-	bottom := edge("▙▄▄▄▄▟")
+	top := edge("▛" + strings.Repeat("▀", faceWidth-2) + "▜")
+	bottom := edge("▙" + strings.Repeat("▄", faceWidth-2) + "▟")
 	if copper {
 		shoulder := panelPaint("██", panelRim, panelRim, color)
 		if jack.latchDown {
-			bottom = shoulder + edge("▄▄") + shoulder
+			bottom = shoulder + edge(strings.Repeat("▄", faceWidth-4)) + shoulder
 		} else {
-			top = shoulder + edge("▀▀") + shoulder
+			top = shoulder + edge(strings.Repeat("▀", faceWidth-4)) + shoulder
 		}
 	}
-	middle := edge("▌") + panelPaint(panelCenter(marker, panelJackWidth-2), "", fill, color) + edge("▐")
+	if len(jack.tagged) != 0 {
+		divider := panelPaint("├────┤", panelRim, panelMutedFill, color)
+		if jack.latchDown {
+			top = divider
+		} else {
+			bottom = divider
+		}
+	}
+	middle := edge("▌") + panelBold(panelCenter(marker, faceWidth-2), fill, color) + edge("▐")
 
-	extra := width - panelJackWidth
+	left, right := panelJackMargins(width, faceWidth, color)
+	return [5]string{label, left + top + right, left + middle + right, left + bottom + right, panelCenter(annotation, width)}
+}
+
+func panelJackMargins(width, faceWidth int, color bool) (string, string) {
+	extra := width - faceWidth
 	left := panelPaint(strings.Repeat(" ", extra/2), "", panelChassis, color)
 	right := panelPaint(strings.Repeat(" ", extra-extra/2), "", panelChassis, color)
-	return [5]string{label, left + top + right, left + middle + right, left + bottom + right, panelCenter(annotation, width)}
+	return left, right
 }
 
 func paintPanelPortLabel(label string, color bool) string {
@@ -638,12 +848,20 @@ func paintPanelPortLabel(label string, color bool) string {
 			break
 		}
 		_, size := utf8.DecodeRuneInString(label[i:])
-		painted.WriteString(panelPaint(label[:i], "", panelChassis, true))
+		painted.WriteString(panelBold(label[:i], panelChassis, true))
 		painted.WriteString(panelPaint(label[i:i+size], panelArrow, panelChassis, true))
 		label = label[i+size:]
 	}
-	painted.WriteString(panelPaint(label, "", panelChassis, true))
+	painted.WriteString(panelBold(label, panelChassis, true))
 	return painted.String()
+}
+
+func panelBold(text, bg string, color bool) string {
+	painted := panelPaint(text, "", bg, color)
+	if color && strings.TrimSpace(text) != "" {
+		return "\x1b[1m" + painted
+	}
+	return painted
 }
 
 func panelCenter(s string, width int) string {
@@ -671,4 +889,13 @@ func panelText(s string) string {
 		}
 		return r
 	}, s)
+}
+
+func panelLegendText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s))
 }

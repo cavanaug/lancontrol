@@ -17,7 +17,12 @@ const (
 	lagMembersPath       = "/switching/lag/trunk_cfg.html"
 )
 
-func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+type lagSlot struct {
+	group  switches.LAG
+	status switches.PortStatus
+}
+
+func (d *device) lagSlots(ctx context.Context) ([]lagSlot, error) {
 	page, err := d.page(ctx, lagConfigurationPath, loginPath, nil)
 	if err != nil {
 		return nil, err
@@ -26,10 +31,12 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 	// under aid 3_1. Only the 1_1 table supplies the selectable LAG IDs.
 	table := page.Find(`table#tbl1[aid="1_1"]`)
 	rows := table.ChildrenFiltered("tbody, thead").ChildrenFiltered("tr")
-	if table.Length() != 1 || strings.TrimSpace(rows.First().ChildrenFiltered(`[id="1_1_3"]`).Text()) != "LAG ID" {
+	heading := rows.First().ChildrenFiltered(`[id="1_1_3"]`)
+	// The rendered heading can use <br> between "LAG" and "ID".
+	if table.Length() != 1 || heading.Length() != 1 || strings.Join(strings.Fields(heading.Text()), "") != "LAGID" {
 		return nil, errors.New("NETGEAR LAG configuration table is missing")
 	}
-	slots := make([]switches.LAG, logicalPorts)
+	slots := make([]lagSlot, logicalPorts)
 	for i, row := range rows.Slice(1, rows.Length()).EachIter() {
 		if i == 0 && row.Is(`tr[id="g_1_1"]`) {
 			continue
@@ -39,7 +46,7 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 			return nil, err
 		}
 		id := interfaceNumber(fields[0])
-		if id <= physicalPorts || slots[id-physicalPorts-1].ID != "" {
+		if id <= physicalPorts || slots[id-physicalPorts-1].group.ID != "" {
 			return nil, errors.New("NETGEAR returned an invalid or duplicate LAG ID")
 		}
 		var mode string
@@ -55,15 +62,41 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		if err != nil {
 			return nil, err
 		}
-		slots[id-physicalPorts-1] = switches.LAG{ID: fields[0], Mode: mode, ActiveMembers: active}
+		name, _ := tableField(row, "1_1_1")
+		admin, _ := tableField(row, "1_1_4")
+		status := switches.PortStatus{Port: fields[0], Admin: admin}
+		if description, ok := tableField(row, "1_1_2"); ok {
+			status.Description = &description
+		}
+		link, _ := tableField(row, "1_1_11")
+		switch link {
+		case "Link Up":
+			status.LinkUp = new(true)
+		case "Link Down", "Detach":
+			status.LinkUp = new(false)
+		}
+		slots[id-physicalPorts-1] = lagSlot{
+			group:  switches.LAG{ID: fields[0], Name: name, Mode: mode, ActiveMembers: active},
+			status: status,
+		}
 	}
-
-	groups := make([]switches.LAG, 0, logicalPorts)
-	assigned := make(map[string]bool)
-	for i, group := range slots {
-		if group.ID == "" {
+	for _, slot := range slots {
+		if slot.group.ID == "" {
 			return nil, errors.New("NETGEAR LAG configuration table is incomplete")
 		}
+	}
+	return slots, nil
+}
+
+func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+	slots, err := d.lagSlots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]switches.LAG, 0, len(slots))
+	assigned := make(map[string]bool)
+	for i, slot := range slots {
+		group := slot.group
 		members, err := d.lagMembers(ctx, i+1, group.ID)
 		if err != nil {
 			return nil, err

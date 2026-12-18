@@ -48,7 +48,8 @@ var profiles = []profile{{
 	services: func(d *device) switches.Services {
 		return switches.Services{
 			Status: d, LLDP: d, LLDPLocal: d, VLAN: d, PortVLAN: d, LAG: d,
-			MAC: d, Counters: d, STP: d, RSTPConfigRead: d, MSTPRead: d, IGMP: d,
+			InterfaceDescRead: d,
+			MAC:               d, Counters: d, STP: d, RSTPConfigRead: d, MSTPRead: d, IGMP: d,
 			IGMPGroupsRead: d, IGMPFastLeaveRead: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			VLANWrite: d, InterfaceWrite: d, TelnetCLIWrite: d, SSHCLIWrite: d,
 			ManagementIPv4Read: d, ManagementIPv4Plan: d,

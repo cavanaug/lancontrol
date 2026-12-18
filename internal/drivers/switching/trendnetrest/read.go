@@ -150,7 +150,7 @@ type nativePort struct {
 	Isolation   *bool   `json:"isolation"`
 	Priority    *int    `json:"802_1p"`
 	MTU         *int    `json:"mtu"`
-	SecurityMax *int    `json:"portSecMaxCount"`
+	SecurityMax *int    `json:"portSecMaxCount,omitempty"`
 	BPDU        *bool   `json:"bpduForward,omitempty"`
 	EAP         *bool   `json:"eapPassthrough,omitempty"`
 	Tagged      *string `json:"tagged_vlans"`
@@ -231,6 +231,70 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 		rows = append(rows, port.vlan)
 	}
 	return rows, nil
+}
+
+func (d *device) InterfaceDescriptions(ctx context.Context) ([]switches.PortStatus, error) {
+	p := d.profile
+	if !d.writeUI || !p.logicalDescriptions {
+		return nil, switches.ErrUnsupported
+	}
+	native, err := d.nativePorts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	physical, err := p.decodePorts(native)
+	if err != nil {
+		return nil, err
+	}
+	if len(native) != p.physicalPorts+p.trunkPorts {
+		return nil, errors.New("TRENDnet description table is missing logical ports")
+	}
+	rows := make([]switches.PortStatus, len(native))
+	for i, port := range physical {
+		rows[i] = port.status
+	}
+	for _, row := range native {
+		number := p.portNumber(row.ID)
+		if number <= p.physicalPorts {
+			continue
+		}
+		if row.Description == nil {
+			return nil, fmt.Errorf("TRENDnet logical port %s is missing its description", row.ID)
+		}
+		status := switches.PortStatus{Port: row.ID, Description: row.Description, Enabled: row.Enabled}
+		if row.Enabled != nil {
+			status.Admin = "Disabled"
+			if *row.Enabled {
+				status.Admin = "Enabled"
+			}
+		}
+		switch row.LinkSpeed {
+		case "Disabled", "Disconnected":
+			status.LinkUp = new(false)
+		default:
+			if speedModes[row.LinkSpeed] != "" && row.LinkSpeed != "Auto" && row.LinkSpeed != "ExtSpeed" {
+				status.LinkUp = new(true)
+			}
+		}
+		rows[number-1] = status
+	}
+	return rows, nil
+}
+
+func (d *device) LogicalPortDescription(ctx context.Context, id string) (switches.LogicalDescription, error) {
+	p := d.profile
+	number := p.portNumber(id)
+	if number <= p.physicalPorts {
+		return switches.LogicalDescription{}, switches.ErrNotFound
+	}
+	if !d.canEditLogicalDescriptions() {
+		return switches.LogicalDescription{}, switches.ErrUnsupported
+	}
+	rows, err := d.InterfaceDescriptions(ctx)
+	if err != nil {
+		return switches.LogicalDescription{}, err
+	}
+	return switches.LogicalDescription{Port: id, Description: *rows[number-1].Description}, nil
 }
 
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {

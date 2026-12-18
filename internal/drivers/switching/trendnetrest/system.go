@@ -54,7 +54,6 @@ func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 		Status struct {
 			nativeSystemInfo
 			Name   *string `json:"deviceName"`
-			Serial string  `json:"serialNo"`
 			Uptime *uint64 `json:"upTime"`
 		} `json:"systemInfo"`
 	}

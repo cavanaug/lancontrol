@@ -512,7 +512,6 @@ func showRSTPPorts(out io.Writer, rows []switches.RSTPPortConfig) error {
 
 func showBPDUPassthrough(out io.Writer, ports []switches.BPDUPassthroughPort) error {
 	table := shellio.NewTable(out, "Port", "BPDU passthrough")
-	table.Column(0, shellio.Interface)
 	for _, port := range ports {
 		table.Row(port.Port, stateLabel(port.Enabled))
 	}
@@ -533,11 +532,22 @@ func showLoopDetection(out io.Writer, config switches.LoopDetectionConfig) error
 
 func showLoopPorts(out io.Writer, ports []switches.LoopDetectionPortStatus) error {
 	table := shellio.NewTable(out, "Port", "Loop detection status")
-	table.Column(0, shellio.Interface)
 	for _, row := range ports {
 		table.Row(row.Port, row.Status)
+		markLoopStatus(table, row.Status)
 	}
 	return table.Flush()
+}
+
+func markLoopStatus(table *shellio.Table, status string) {
+	switch strings.ToLower(status) {
+	case "blocked", "blocking", "loop blocked":
+		table.MarkCell(0, shellio.Warning)
+		table.MarkCell(1, shellio.Warning)
+	case "loop", "looping", "loop detected":
+		table.MarkCell(0, shellio.Fault)
+		table.MarkCell(1, shellio.Fault)
+	}
 }
 
 func showLAGConfig(out io.Writer, config switches.LinkAggregationConfig) error {

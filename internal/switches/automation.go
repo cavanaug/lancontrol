@@ -118,13 +118,20 @@ type VLANMode struct {
 }
 
 type InterfaceIntent struct {
-	Port        string    `json:"port"`
-	PVID        *int      `json:"pvid"`
-	Description *string   `json:"description"`
-	Enabled     *bool     `json:"enabled"`
-	Admission   *string   `json:"admission"`
-	Isolated    *bool     `json:"isolated,omitempty"`
-	Expected    *PortVLAN `json:"-"`
+	Port                string                 `json:"port"`
+	PVID                *int                   `json:"pvid"`
+	Description         *string                `json:"description"`
+	Enabled             *bool                  `json:"enabled"`
+	Admission           *string                `json:"admission"`
+	Isolated            *bool                  `json:"isolated,omitempty"`
+	Force               bool                   `json:"force,omitempty"`
+	Expected            *PortVLAN              `json:"-"`
+	ExpectedDescription *string                `json:"-"`
+	ExpectedLAGMembers  []LAGMemberDescription `json:"-"`
+}
+
+func (p InterfaceIntent) DescriptionOnly() bool {
+	return p.Description != nil && p.PVID == nil && p.Enabled == nil && p.Admission == nil && p.Isolated == nil
 }
 
 func (p InterfaceIntent) CheckBaseline(current PortVLAN) error {
@@ -204,6 +211,14 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "vlan_mode":
 		mutator = c.VLANModeWrite
 	case "interface":
+		if request.Interface != nil && request.Interface.Force {
+			if !request.Interface.DescriptionOnly() {
+				return Result{}, fmt.Errorf("%w: force requires a description-only edit", ErrInvalidRequest)
+			}
+			if !c.PortDescriptionForce {
+				return Result{}, ErrUnsupported
+			}
+		}
 		if request.Interface != nil && request.Interface.Isolated != nil && !c.PortIsolationWrite {
 			return Result{}, ErrUnsupported
 		}

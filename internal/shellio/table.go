@@ -2,7 +2,10 @@ package shellio
 
 import (
 	"fmt"
+	"image/color"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -65,6 +68,8 @@ const (
 	IPAddress
 	MACAddress
 	Interface
+	LinkState
+	Muted
 	Warning
 	Fault
 )
@@ -148,17 +153,30 @@ func (t *Table) Flush() error {
 }
 
 func (t *Table) flushPretty(width int) error {
+	rows := t.rows
+	if t.pretty.color {
+		rows = make([][]string, len(t.rows))
+		for row, cells := range t.rows {
+			rows[row] = make([]string, len(cells))
+			for col, value := range cells {
+				if t.cellRole(row, col) == IPAddress {
+					value = colorIPAddresses(value)
+				}
+				rows[row][col] = value
+			}
+		}
+	}
 	rendered := table.New().
 		Border(lipgloss.RoundedBorder()).
 		Headers(t.header...).
-		Rows(t.rows...).
+		Rows(rows...).
 		StyleFunc(t.cellStyle).
 		Render()
 	if rendered == "" {
 		return nil
 	}
 	if width > 0 && lipgloss.Width(rendered) > width {
-		rendered = t.stackedRows(width)
+		rendered = t.stackedRows(rows, width)
 	}
 	_, err := fmt.Fprintln(t.pretty, rendered)
 	return err
@@ -166,12 +184,12 @@ func (t *Table) flushPretty(width int) error {
 
 // A narrow terminal gets one labeled field per line so values never wrap
 // underneath an unrelated column or lose their headings.
-func (t *Table) stackedRows(width int) string {
-	if len(t.rows) == 0 {
+func (t *Table) stackedRows(rows [][]string, width int) string {
+	if len(rows) == 0 {
 		return lipgloss.Wrap(strings.Join(t.header, " | "), width, "")
 	}
 	var result strings.Builder
-	for row, cells := range t.rows {
+	for row, cells := range rows {
 		if row > 0 {
 			result.WriteByte('\n')
 		}
@@ -193,15 +211,19 @@ func (t *Table) stackedRows(width int) string {
 	return strings.TrimSuffix(result.String(), "\n")
 }
 
+func (t *Table) cellRole(row, col int) CellRole {
+	if mark, ok := t.marks[tableCell{row, col}]; ok {
+		return mark
+	}
+	return t.roles[col]
+}
+
 func (t *Table) cellStyle(row, col int) lipgloss.Style {
 	style := lipgloss.NewStyle().Padding(0, 1)
 	if col < len(t.widths) {
 		style = style.Width(t.widths[col] + style.GetHorizontalFrameSize())
 	}
-	role := t.roles[col]
-	if mark, ok := t.marks[tableCell{row, col}]; ok {
-		role = mark
-	}
+	role := t.cellRole(row, col)
 	if role == Number {
 		style = style.Align(lipgloss.Right)
 	}
@@ -211,19 +233,64 @@ func (t *Table) cellStyle(row, col int) lipgloss.Style {
 	if row == table.HeaderRow {
 		return style.Bold(true)
 	}
+	var value string
+	if row >= 0 && row < len(t.rows) && col < len(t.rows[row]) {
+		value = t.rows[row][col]
+	}
 	switch role {
-	case IPAddress:
-		return style.Foreground(lipgloss.Cyan)
 	case MACAddress:
-		return style.Foreground(lipgloss.Magenta)
+		if _, err := net.ParseMAC(value); err == nil {
+			return style.Foreground(lipgloss.Yellow)
+		}
 	case Interface:
-		return style.Foreground(lipgloss.Blue)
+		return style.Foreground(lipgloss.Cyan)
+	case LinkState:
+		switch strings.ToLower(value) {
+		case "up":
+			return style.Foreground(lipgloss.Green)
+		case "down":
+			return style.Foreground(lipgloss.BrightBlack)
+		}
+	case Muted:
+		return style.Foreground(lipgloss.BrightBlack)
 	case Warning:
 		return style.Foreground(lipgloss.Yellow)
 	case Fault:
 		return style.Foreground(lipgloss.Red)
 	}
 	return style
+}
+
+func colorIPAddresses(value string) string {
+	items := strings.Split(value, ",")
+	for i, item := range items {
+		text := strings.TrimSpace(item)
+		addrText, _, hasPrefix := strings.Cut(text, "/")
+		address, err := netip.ParseAddr(addrText)
+		if hasPrefix {
+			prefix, prefixErr := netip.ParsePrefix(text)
+			address, err = prefix.Addr(), prefixErr
+		}
+		if err != nil {
+			continue
+		}
+		var foreground color.Color = lipgloss.Magenta
+		if address.Is6() {
+			foreground = lipgloss.BrightBlue
+		}
+		painted := lipgloss.NewStyle().Foreground(foreground).Render(addrText)
+		items[i] = strings.Replace(item, addrText, painted, 1)
+	}
+	return strings.Join(items, ",")
+}
+
+// IPValue formats an address printed outside a table using the same palette.
+func IPValue(out io.Writer, value string) string {
+	value = display.Value(value)
+	if styled, ok := out.(*tableOutput); ok && styled.color {
+		return colorIPAddresses(value)
+	}
+	return value
 }
 
 func displayCells(cells []string) []string {

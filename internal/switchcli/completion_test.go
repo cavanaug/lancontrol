@@ -49,6 +49,15 @@ func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {
 			want: []string{"lan "},
 		},
 		{
+			name: "LAG visual when readable", line: "show visual la",
+			console: console{device: &switches.Connection{Services: switches.Services{LAG: testLAGDescriptions{}}}},
+			want:    []string{"gg "},
+		},
+		{
+			name: "LAG visual hidden without membership", line: "show visual la",
+			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+		},
+		{
 			name: "commit option", line: "commit --d",
 			console: console{device: &switches.Connection{Services: switches.Services{VLANEdit: plan}}},
 			want:    []string{"ry-run "},

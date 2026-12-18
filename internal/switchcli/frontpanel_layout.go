@@ -13,13 +13,23 @@ import (
 type panelJack struct {
 	id, label string
 	sfp       bool
-	latchDown bool
+	latchDown bool // Lower-row orientation for the latch and VLAN tail.
 	untagged  string
+	tagged    []int
+	lagID     *string // Non-nil even for blank jacks in the LAG view.
 }
 
-func panelLinkArrow(status switches.PortStatus, managementUplink bool) string {
+func (jack panelJack) faceWidth() int {
+	if jack.lagID != nil {
+		return max(panelJackWidth, len(*jack.lagID)+2)
+	}
+	return panelJackWidth
+}
+
+func panelLinkArrow(status switches.PortStatus, fallback string) string {
 	if status.Description != nil {
-		description := strings.ToLower(*status.Description)
+		label, _ := switches.SplitLAGMemberDescription(*status.Description)
+		description := strings.ToLower(label)
 		uplink := strings.Contains(description, "uplink")
 		downlink := strings.Contains(description, "downlink")
 		switch {
@@ -31,10 +41,33 @@ func panelLinkArrow(status switches.PortStatus, managementUplink bool) string {
 			return panelDownlink
 		}
 	}
-	if managementUplink {
-		return panelUplink
+	return fallback
+}
+
+func panelSFPModule(status switches.PortStatus) switches.SFPModule {
+	if status.SFPModule != switches.SFPModuleUnknown || status.Description == nil {
+		return status.SFPModule
 	}
-	return ""
+	module := switches.SFPModuleUnknown
+	label, _ := switches.SplitLAGMemberDescription(*status.Description)
+	for _, word := range strings.Fields(strings.ToLower(label)) {
+		var hint switches.SFPModule
+		switch word {
+		case "sfp-rj45":
+			hint = switches.SFPModuleRJ45
+		case "sfp-lc":
+			hint = switches.SFPModuleFiber
+		case "sfp-dac":
+			hint = switches.SFPModuleDAC
+		default:
+			continue
+		}
+		if module != switches.SFPModuleUnknown && module != hint {
+			return switches.SFPModuleUnknown
+		}
+		module = hint
+	}
+	return module
 }
 
 type panelColumn struct {
@@ -72,7 +105,7 @@ func panelColumns(id switches.Identity, ports map[string]switches.PortStatus, ma
 					id:        layout.IDPrefix + n,
 					label:     bank.LabelPrefix + panelPortLabel(n) + bank.LabelSuffix,
 					sfp:       bank.SFP,
-					latchDown: bank.Rows == "stacked" && row == 1 && !bank.SFP,
+					latchDown: row == 1,
 				}
 				column.jacks[row] = jack
 				if _, ok := ports[jack.id]; ok {
@@ -92,17 +125,19 @@ func panelColumns(id switches.Identity, ports map[string]switches.PortStatus, ma
 	for id := range ports {
 		keys = append(keys, id)
 	}
-	slices.SortFunc(keys, func(a, b string) int {
-		ap, an := panelPortNumber(a)
-		bp, bn := panelPortNumber(b)
-		return cmp.Or(cmp.Compare(ap, bp), cmp.Compare(an, bn), cmp.Compare(a, b))
-	})
+	slices.SortFunc(keys, comparePanelIDs)
 	columns = nil
 	for _, id := range keys {
 		jack := panelJack{id: id, label: panelPortLabel(id), sfp: ports[id].SFPModule != switches.SFPModuleUnknown}
 		columns = append(columns, panelColumn{jacks: [2]panelJack{jack}})
 	}
 	return columns, firmware.FrontPanelLayout{}
+}
+
+func comparePanelIDs(a, b string) int {
+	ap, an := panelPortNumber(a)
+	bp, bn := panelPortNumber(b)
+	return cmp.Or(cmp.Compare(ap, bp), cmp.Compare(an, bn), cmp.Compare(a, b))
 }
 
 func panelPortLabel(id string) string {

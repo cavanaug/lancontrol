@@ -39,7 +39,10 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		affected := s.membershipDelta(old, writeVLAN{})
 		s.vlans = maps.Clone(s.vlans)
 		delete(s.vlans, intent.ID)
-		return []writeStep{{http.MethodPost, "/api/delete_vlans", []vlanBinding{{ID: intent.ID}}, affected, s}}, nil
+		return []writeStep{{
+			method: http.MethodPost, path: "/api/delete_vlans", body: []vlanBinding{{ID: intent.ID}},
+			affected: affected, after: s,
+		}}, nil
 	}
 	if action != "create" && action != "update" {
 		return nil, switches.ErrInvalidRequest
@@ -95,14 +98,20 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		created := desired
 		created.Tagged, created.Untagged = []string{}, []string{}
 		s.vlans[created.ID] = created
-		steps = append(steps, writeStep{http.MethodPost, vlanWritePath, []nativeVLAN{created.native()}, affected, s})
+		steps = append(steps, writeStep{
+			method: http.MethodPost, path: vlanWritePath, body: []nativeVLAN{created.native()},
+			affected: affected, after: s,
+		})
 		if reflect.DeepEqual(created, desired) {
 			return steps, nil
 		}
 		s.vlans = maps.Clone(s.vlans)
 	}
 	s.vlans[desired.ID] = desired
-	return append(steps, writeStep{http.MethodPatch, vlanWritePath, []nativeVLAN{desired.native()}, affected, s}), nil
+	return append(steps, writeStep{
+		method: http.MethodPatch, path: vlanWritePath, body: []nativeVLAN{desired.native()},
+		affected: affected, after: s,
+	}), nil
 }
 
 func (v writeVLAN) native() nativeVLAN {
@@ -141,18 +150,24 @@ func (p portLayout) membershipDelta(before, after writeVLAN) []string {
 }
 
 func (s writeState) checkPorts(affected []string) error {
-	return s.checkPhysicalPorts(affected, true)
+	if err := s.checkPhysicalPorts(affected, false); err != nil {
+		return err
+	}
+	for _, id := range affected {
+		if linkUp(s.ports[id]) {
+			return fmt.Errorf("%w: TRENDnet port %s link is up", switches.ErrConflict, id)
+		}
+	}
+	return nil
 }
 
-func (s writeState) checkPhysicalPorts(affected []string, requireDown bool) error {
+func (s writeState) checkPhysicalPorts(affected []string, forceUplink bool) error {
 	for _, id := range affected {
 		number := s.portNumber(id)
-		port, ok := s.ports[id]
-		if number == 0 || number > s.physicalPorts || !ok || s.blocked[id] {
+		_, ok := s.ports[id]
+		override := forceUplink && id == s.managementUplink && !s.uplinkInLAG
+		if number == 0 || number > s.physicalPorts || !ok || s.blocked[id] && !override {
 			return fmt.Errorf("%w: TRENDnet port %s is not standalone or is protected", switches.ErrConflict, id)
-		}
-		if requireDown && linkUp(port) {
-			return fmt.Errorf("%w: TRENDnet port %s link is up", switches.ErrConflict, id)
 		}
 	}
 	return nil
@@ -160,8 +175,11 @@ func (s writeState) checkPhysicalPorts(affected []string, requireDown bool) erro
 
 func (s writeState) planPort(intent switches.InterfaceIntent) ([]writeStep, error) {
 	number := s.portNumber(intent.Port)
-	if number == 0 || number > s.physicalPorts {
+	if number == 0 {
 		return nil, switches.ErrInvalidRequest
+	}
+	if number > s.physicalPorts {
+		return s.planLogicalDescription(intent)
 	}
 	before := s.ports[intent.Port]
 	after := before
@@ -215,7 +233,9 @@ func (s writeState) planPort(intent switches.InterfaceIntent) ([]writeStep, erro
 		intermediate.PVID, intermediate.Admission = after.PVID, after.Admission
 		pvidState.ports[after.ID] = intermediate
 		payload := []map[string]any{{"portID": after.ID, "pvid": after.PVID, "ingressFilter": *after.Ingress, "acceptFrameType": after.Admission}}
-		steps = append(steps, writeStep{http.MethodPatch, "/api/ports", payload, affected, pvidState})
+		steps = append(steps, writeStep{
+			method: http.MethodPatch, path: "/api/ports", body: payload, affected: affected, after: pvidState,
+		})
 	}
 	if *before.Enabled != *after.Enabled || *before.Description != *after.Description {
 		if s.extendedPortForm && (before.BPDU == nil || before.EAP == nil) {
@@ -229,12 +249,57 @@ func (s writeState) planPort(intent switches.InterfaceIntent) ([]writeStep, erro
 		if !s.extendedPortForm {
 			native.BPDU, native.EAP = nil, nil
 		}
-		steps = append(steps, writeStep{http.MethodPatch, "/api/ports", []nativePort{native}, affected, s})
+		steps = append(steps, writeStep{
+			method: http.MethodPatch, path: "/api/ports", body: []nativePort{native}, affected: affected, after: s,
+		})
 	} else if *before.Isolation != *after.Isolation {
 		s.ports = maps.Clone(s.ports)
 		s.ports[after.ID] = after
 		payload := []map[string]any{{"portID": after.ID, "isolation": *after.Isolation}}
-		steps = append(steps, writeStep{http.MethodPatch, "/api/ports", payload, affected, s})
+		steps = append(steps, writeStep{
+			method: http.MethodPatch, path: "/api/ports", body: payload, affected: affected, after: s,
+		})
 	}
 	return steps, nil
+}
+
+func (s writeState) checkUnusedLogicalPort(id string) error {
+	slot := s.lagSlots[s.portNumber(id)-s.physicalPorts]
+	if row, found := s.ports[id]; !found || s.blocked[id] || !slot.unused() || linkUp(row) {
+		return fmt.Errorf("%w: TRENDnet logical port %s is missing, in use, or protected", switches.ErrConflict, id)
+	}
+	return nil
+}
+
+func (s writeState) planLogicalDescription(intent switches.InterfaceIntent) ([]writeStep, error) {
+	if !portDescription.MatchString(*intent.Description) {
+		return nil, switches.ErrInvalidRequest
+	}
+	if err := s.checkUnusedLogicalPort(intent.Port); err != nil {
+		return nil, err
+	}
+	row := s.ports[intent.Port]
+	if _, ok := s.vlans[row.PVID]; !ok || admissionModes[row.Admission] == "" || speedModes[row.ConfigSpeed] == "" ||
+		row.Description == nil || row.Enabled == nil || row.FlowControl == nil || row.Ingress == nil ||
+		row.Isolation == nil || row.Priority == nil || *row.Priority < 0 || *row.Priority > 7 || row.MTU == nil {
+		return nil, fmt.Errorf("%w: TRENDnet logical port %s lacks verified configuration fields", switches.ErrConflict, row.ID)
+	}
+	if err := s.checkMembershipViews(row.ID); err != nil {
+		return nil, err
+	}
+	if *row.Description == *intent.Description {
+		return nil, nil
+	}
+	row.Description = intent.Description
+	s.ports = maps.Clone(s.ports)
+	s.ports[row.ID] = row
+
+	// The stock form sends configured speed and omits security, BPDU, and EAP fields for the logical edit.
+	native := row
+	native.LinkSpeed = row.ConfigSpeed
+	native.SecurityMax, native.BPDU, native.EAP = nil, nil, nil
+	return []writeStep{{
+		method: http.MethodPatch, path: "/api/ports", body: []nativePort{native},
+		affected: []string{row.ID}, after: s, logicalPort: row.ID,
+	}}, nil
 }

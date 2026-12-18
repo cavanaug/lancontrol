@@ -13,13 +13,14 @@ type uiBundle struct {
 type profile struct {
 	model, hardware, firmware, protocol string
 	portLayout
-	counterTrunkStart int
-	draft             bool
-	extendedPortForm  bool // The physical form includes BPDU and EAP settings.
-	vtp               bool
-	sfpInfo           bool
-	demoBundle        uiBundle
-	writeBundle       uiBundle
+	counterTrunkStart   int
+	draft               bool
+	extendedPortForm    bool // The physical form includes BPDU and EAP settings.
+	vtp                 bool
+	sfpInfo             bool
+	logicalDescriptions bool
+	demoBundle          uiBundle
+	writeBundle         uiBundle
 }
 
 const writeBundle = "/static/js/main.3a004a2c.chunk.js"
@@ -33,7 +34,7 @@ var profiles = []profile{
 	{
 		model: "TEG-3102WS", hardware: "v1.0R", firmware: "v1.00.16", protocol: "v3.01.347",
 		portLayout: portLayout{10, 2, 8}, counterTrunkStart: 53,
-		sfpInfo: true, writeBundle: stock3102Bundle,
+		sfpInfo: true, logicalDescriptions: true, writeBundle: stock3102Bundle,
 	},
 	// Browser fixtures omit protocolVersion. The 3524 firmware package
 	// identifies the protocol build required for native writes.

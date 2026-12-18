@@ -45,10 +45,10 @@ type apiFailure struct {
 func (e *apiFailure) Error() string { return e.Message }
 
 type apiEnvelope struct {
-	Version  int               `json:"api_version"`
-	Data     any               `json:"data,omitempty"`
-	Error    *apiFailure       `json:"error,omitempty"`
-	Warnings []livePortWarning `json:"warnings,omitempty"`
+	Version  int            `json:"api_version"`
+	Data     any            `json:"data,omitempty"`
+	Error    *apiFailure    `json:"error,omitempty"`
+	Warnings []portAdvisory `json:"warnings,omitempty"`
 }
 
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
@@ -58,14 +58,14 @@ func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) err
 		_, err := io.WriteString(out, help)
 		return err
 	}
-	var warnings []livePortWarning
-	data, err := executeAPI(ctx, args, in, func(ports []string) {
-		warnings = append(warnings, portWarning(ports))
+	var warnings []portAdvisory
+	data, err := executeAPI(ctx, args, in, func(warning portAdvisory) {
+		warnings = append(warnings, warning)
 	})
 	return writeAPIResponse(out, data, err, warnings...)
 }
 
-func writeAPIResponse(out io.Writer, data any, err error, warnings ...livePortWarning) error {
+func writeAPIResponse(out io.Writer, data any, err error, warnings ...portAdvisory) error {
 	response := apiEnvelope{Version: apiVersion, Data: data, Warnings: warnings}
 	if err != nil {
 		response.Data = nil
@@ -80,7 +80,7 @@ func writeAPIResponse(out io.Writer, data any, err error, warnings ...livePortWa
 	return nil
 }
 
-func executeAPI(ctx context.Context, args []string, in io.Reader, warn func([]string)) (any, error) {
+func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(portAdvisory)) (any, error) {
 	var operation string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		operation, args = args[0], args[1:]
@@ -119,8 +119,13 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func([]st
 		run = client.Plan
 	}
 	result, err := run(ctx, request)
-	if len(ports) != 0 && (result.Changed || !dryRun && errors.Is(err, switchclient.ErrApplyUncertain)) {
-		warn(ports)
+	if result.Changed || !dryRun && errors.Is(err, switchclient.ErrApplyUncertain) {
+		if len(ports) != 0 {
+			warn(portWarning(ports))
+		}
+		if request.Interface != nil && request.Interface.Force {
+			warn(forcePortAdvisory(request.Interface.Port))
+		}
 	}
 	return result, err
 }

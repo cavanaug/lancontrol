@@ -185,7 +185,6 @@ func formatUptime(total uint64) string {
 
 func showManagementIPv6(out io.Writer, config switches.ManagementIPv6) error {
 	table := shellio.NewTable(out, "Interface", "IPv6 address", "Origin")
-	table.Column(0, shellio.Interface)
 	table.Column(1, shellio.IPAddress)
 	for _, address := range config.Addresses {
 		table.Row(address.Interface, address.Address, address.Origin)
@@ -201,7 +200,7 @@ func showManagementIPv6(out io.Writer, config switches.ManagementIPv6) error {
 		{"Configured IPv6 gateway", config.ConfiguredGateway}, {"Effective IPv6 gateway", config.EffectiveGateway},
 	} {
 		if gateway.address != "" {
-			if _, err := fmt.Fprintf(out, "%s: %s\n", gateway.label, gateway.address); err != nil {
+			if _, err := fmt.Fprintf(out, "%s: %s\n", gateway.label, shellio.IPValue(out, gateway.address)); err != nil {
 				return err
 			}
 		}

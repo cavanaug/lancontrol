@@ -82,7 +82,18 @@
         "enabled": {"type": "boolean"},
         "link_up": {"type": "boolean"},
         "admission": {"enum": ["all", "tagged-only", "untagged-only"]},
-        "isolated": {"type": "boolean"}
+        "isolated": {"type": "boolean"},
+        "member_descriptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["port", "description"],
+            "properties": {
+              "port": {"type": "string"},
+              "description": {"type": "string"}
+            }
+          }
+        }
       }
     },
     "lag": {

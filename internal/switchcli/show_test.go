@@ -10,6 +10,110 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
+type testPortDescriptions []switches.PortStatus
+
+func (ports testPortDescriptions) PortStatus(context.Context) ([]switches.PortStatus, error) {
+	return ports, nil
+}
+
+func TestConsoleShowsInterfaceDescriptions(t *testing.T) {
+	var out bytes.Buffer
+	c := console{out: &out, device: &switches.Connection{
+		Session: testReadOnlySwitch{}, Services: switches.Services{Status: testPortDescriptions{
+			{Port: "9", Admin: "Enabled", LinkUp: new(true), Description: new(`uplink sfp-dac "Core"`)},
+			{Port: "10"},
+		}},
+	}}
+	if err := c.execute(t.Context(), []string{"show", "interfaces", "description"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = `Port Admin Link Description 9 Enabled up uplink sfp-dac "Core" 10`
+	if got := strings.Join(strings.Fields(out.String()), " "); got != want {
+		t.Fatalf("unexpected description table:\n%s", &out)
+	}
+}
+
+type testLAGDescriptions struct{}
+
+func (testLAGDescriptions) LinkAggregation(context.Context) ([]switches.LAG, error) {
+	return []switches.LAG{{ID: "l1", Name: "labgroup", Mode: "lacp", Members: []string{"g1"}}}, nil
+}
+
+func (testLAGDescriptions) InterfaceDescriptions(context.Context) ([]switches.PortStatus, error) {
+	return []switches.PortStatus{{Port: "g1"}, {Port: "l1", Description: new(`Lab "Backup"`)}}, nil
+}
+
+func TestConsoleShowsLAGNamesAndDescriptionsInSeparateViews(t *testing.T) {
+	var out bytes.Buffer
+	dev := testLAGDescriptions{}
+	c := console{out: &out, device: &switches.Connection{
+		Session: testReadOnlySwitch{}, Services: switches.Services{
+			Status: testPortDescriptions{{Port: "g1"}}, InterfaceDescRead: dev, LAG: dev,
+		},
+	}}
+	for _, test := range []struct{ command, want string }{
+		{"show port-channel dense", "Group Name Mode Members Aggregated ports l1 labgroup lacp g1"},
+		{"show interfaces description", `Port Admin Link Description g1 l1 Lab "Backup"`},
+	} {
+		out.Reset()
+		if err := c.execute(t.Context(), strings.Fields(test.command)); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(strings.Fields(out.String()), " "); got != test.want {
+			t.Errorf("%s: got %q, want %q", test.command, got, test.want)
+		}
+	}
+}
+
+type testInterfaceStatuses []switches.PortStatus
+
+func (ports testInterfaceStatuses) InterfaceDescriptions(context.Context) ([]switches.PortStatus, error) {
+	return ports, nil
+}
+
+func TestConsoleShowsConfiguredLAGsInInterfaceStatus(t *testing.T) {
+	var out bytes.Buffer
+	c := console{out: &out, device: &switches.Connection{
+		Session: testReadOnlySwitch{}, Services: switches.Services{
+			Status: testPortDescriptions{
+				{Port: "g1", Admin: "Enable", LinkUp: new(true), Negotiated: "1G"},
+				{Port: "1", Admin: "Enable", LinkUp: new(false)},
+			},
+			InterfaceDescRead: testInterfaceStatuses{
+				{Port: "g1"}, {Port: "l1", Admin: "Enabled", LinkUp: new(true)},
+				{Port: "l2", Admin: "Enabled", LinkUp: new(false)}, {Port: "l3", Admin: "Disabled", LinkUp: new(false)},
+			},
+			LAG: testPanelLAGs{
+				{ID: "l1", Members: []string{"g1"}},
+				{ID: "2", LogicalPort: "l2", Members: []string{"g2"}},
+				{ID: "l3"},
+				{ID: "1", Members: []string{"1"}},
+			},
+		},
+	}}
+	if err := c.execute(t.Context(), strings.Fields("show interfaces status")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"g1 Enable up 1G", "1 Enable down", "l1 Enabled up", "l2 Enabled down"} {
+		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), want) {
+			t.Errorf("missing %q in interface status:\n%s", want, &out)
+		}
+	}
+	if strings.Contains(out.String(), "l3") {
+		t.Errorf("interface status included an empty LAG slot:\n%s", &out)
+	}
+	out.Reset()
+	c.device.InterfaceDescRead = nil
+	if err := c.execute(t.Context(), strings.Fields("show interfaces status")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\nl1 ", "\nl2 ", "\nPo1 "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing configured interface %q without a logical status reader:\n%s", strings.TrimSpace(want), &out)
+		}
+	}
+}
+
 type testLoopProtection struct{}
 
 func (testLoopProtection) LoopProtection(context.Context) (switches.LoopStatus, error) {

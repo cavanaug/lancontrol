@@ -2,6 +2,7 @@ package shellio
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,59 @@ func TestPrettyTableSeparatesLayoutFromColor(t *testing.T) {
 		if !color && !strings.Contains(got, "       1 │") {
 			t.Fatalf("packet count is not right-aligned: %q", got)
 		}
+	}
+}
+
+func TestPrettyTableAddressesUseRegularWeightAndDistinctColors(t *testing.T) {
+	var out bytes.Buffer
+	table := NewTable(&tableOutput{Writer: &out, color: true}, "Value")
+	table.Column(0, IPAddress)
+	table.Row("192.0.2.4/24")
+	table.Row("2001:db8::1/64")
+	table.Row("switch-name")
+	table.Row("02:00:5e:10:00:01")
+	table.MarkCell(0, MACAddress)
+	if err := table.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		`\x1b\[35m192\.0\.2\.4\x1b\[0?m/24`,
+		`\x1b\[94m2001:db8::1\x1b\[0?m/64`,
+		`\x1b\[33m02:00:5e:10:00:01`,
+	} {
+		if !regexp.MustCompile(want).MatchString(got) {
+			t.Errorf("missing regular-weight accent %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b[36mswitch-name") || strings.Contains(got, "\x1b[35mswitch-name") {
+		t.Errorf("colored a value that isn't an address: %q", got)
+	}
+}
+
+func TestIPValueLeavesPrefixLengthsUncolored(t *testing.T) {
+	const addresses = "192.0.2.4/24, 2001:db8::1/64"
+	const colored = `^\x1b\[35m192\.0\.2\.4\x1b\[0?m/24, \x1b\[94m2001:db8::1\x1b\[0?m/64$`
+	var out bytes.Buffer
+	if got := IPValue(&tableOutput{Writer: &out, color: true}, addresses); !regexp.MustCompile(colored).MatchString(got) {
+		t.Errorf("address list = %q, want colors limited to each address", got)
+	}
+	if got := IPValue(&out, addresses); got != addresses {
+		t.Errorf("plain address list = %q, want %q", got, addresses)
+	}
+}
+
+func TestStackedPrettyTableLeavesPrefixLengthsUncolored(t *testing.T) {
+	var out bytes.Buffer
+	table := NewTable(&tableOutput{Writer: &out, color: true}, "IPv6", "Description")
+	table.Column(0, IPAddress)
+	table.Row("2001:db8::1/64", "A long description to force stacked layout")
+	if err := table.flushPretty(24); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.Contains(got, "╭") || !regexp.MustCompile(`\x1b\[94m2001:db8::1\x1b\[0?m/64`).MatchString(got) {
+		t.Fatalf("stacked layout did not leave the prefix uncolored: %q", got)
 	}
 }
 

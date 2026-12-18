@@ -25,14 +25,14 @@ type writeVLAN struct {
 
 type writeState struct {
 	profile
-	vlans     map[int]writeVLAN
-	ports     map[string]nativePort
-	protected map[int]bool
-	blocked   map[string]bool
+	writeProtection
+	vlans map[int]writeVLAN
+	ports map[string]nativePort
 }
 
 func (s writeState) equalConfig(other writeState) bool {
-	return maps.Equal(s.protected, other.protected) && maps.Equal(s.blocked, other.blocked) &&
+	return s.managementUplink == other.managementUplink && s.uplinkInLAG == other.uplinkInLAG &&
+		maps.Equal(s.protected, other.protected) && maps.Equal(s.blocked, other.blocked) &&
 		reflect.DeepEqual(s.vlans, other.vlans) && maps.EqualFunc(s.ports, other.ports, func(a, b nativePort) bool {
 		// Link speed is operational; the VLAN table verifies membership.
 		a.LinkSpeed, b.LinkSpeed = "", ""
@@ -46,6 +46,15 @@ type writeStep struct {
 	body         any
 	affected     []string
 	after        writeState
+	logicalPort  string
+}
+
+func (s writeStep) matches(before, after writeState) bool {
+	return before.equalConfig(after) && (s.logicalPort == "" || maps.Equal(before.lagSlots, after.lagSlots))
+}
+
+func (d *device) canEditLogicalDescriptions() bool {
+	return d.writeUI && d.profile.logicalDescriptions && d.layer2DraftWrites && d.serial != ""
 }
 
 func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) (switches.Result, error) {
@@ -72,13 +81,27 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 	case "ssh_cli", "telnet_cli":
 		return d.mutateCLIAccess(ctx, req, apply)
 	}
+	serial := ""
+	if req.Resource == "interface" && req.Action == "update" && req.Interface != nil &&
+		d.profile.portNumber(req.Interface.Port) > d.profile.physicalPorts {
+		if !d.canEditLogicalDescriptions() {
+			return switches.Result{}, switches.ErrUnsupported
+		}
+		if !req.Interface.DescriptionOnly() {
+			return switches.Result{}, switches.ErrInvalidRequest
+		}
+		if req.Interface.Force {
+			return switches.Result{}, fmt.Errorf("%w: force is not supported for TRENDnet logical ports", switches.ErrConflict)
+		}
+		serial = d.serial
+	}
 	if apply {
 		lock, err := lockApply(d.mac)
 		if err != nil {
 			return switches.Result{}, err
 		}
 		defer lock.Close()
-		if err := d.checkWriteIdentity(ctx); err != nil {
+		if err := d.checkWriteIdentityWithSerial(ctx, serial); err != nil {
 			return switches.Result{}, err
 		}
 	}
@@ -88,6 +111,7 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 	}
 	var steps []writeStep
 	var value func(writeState) any
+	forceUplink := false
 	switch {
 	case req.Resource == "vlan" && req.VLAN != nil:
 		if err := req.VLAN.CheckBaseline(before.vlans[req.VLAN.ID].VLAN); err != nil {
@@ -102,13 +126,33 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 			return row.VLAN
 		}
 	case req.Resource == "interface" && req.Action == "update" && req.Interface != nil:
+		forceSupported := d.profile.is3102Stock() && d.layer2DraftWrites
+		standaloneUplink := req.Interface.Port == before.managementUplink && !before.uplinkInLAG
+		if req.Interface.Force {
+			if !req.Interface.DescriptionOnly() {
+				return switches.Result{}, switches.ErrInvalidRequest
+			}
+			if !forceSupported {
+				return switches.Result{}, switches.ErrUnsupported
+			}
+			if !standaloneUplink {
+				return switches.Result{}, fmt.Errorf("%w: force requires a standalone management uplink", switches.ErrConflict)
+			}
+			forceUplink = true
+		}
 		row := before.ports[req.Interface.Port]
+		if expected := req.Interface.ExpectedDescription; expected != nil && (row.Description == nil || *row.Description != *expected) {
+			return switches.Result{}, fmt.Errorf("%w: staged port description changed; abort and restage", switches.ErrConflict)
+		}
 		if err := req.Interface.CheckBaseline(switches.PortVLAN{
 			Port: row.ID, PVID: row.PVID, Admission: admissionModes[row.Admission], Isolated: row.Isolation,
 		}); err != nil {
 			return switches.Result{}, err
 		}
 		steps, err = before.planPort(*req.Interface)
+		if err == nil && len(steps) != 0 && !forceUplink && req.Interface.DescriptionOnly() && standaloneUplink && forceSupported {
+			return switches.Result{}, fmt.Errorf("%w: a description change on management uplink %s requires force", switches.ErrConflict, req.Interface.Port)
+		}
 		value = func(state writeState) any {
 			row := state.ports[req.Interface.Port]
 			pvid := row.PVID
@@ -124,7 +168,7 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 	if err != nil {
 		return switches.Result{}, err
 	}
-	after, err := d.applySteps(ctx, before, steps, apply)
+	after, err := d.applySteps(ctx, before, steps, apply, forceUplink)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -132,30 +176,41 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 }
 
 func (d *device) checkWriteIdentity(ctx context.Context) error {
+	return d.checkWriteIdentityWithSerial(ctx, "")
+}
+
+func (d *device) checkWriteIdentityWithSerial(ctx context.Context, serial string) error {
 	info, err := d.systemInfo(ctx)
 	if err != nil {
 		return err
 	}
-	if !d.profile.matchesIdentity(info) || !d.profile.matchesProtocol(info) || info.deviceMAC() != d.mac {
+	if !d.profile.matchesIdentity(info) || !d.profile.matchesProtocol(info) || info.deviceMAC() != d.mac ||
+		serial != "" && info.Serial != serial {
 		return fmt.Errorf("%w: TRENDnet device identity changed", switches.ErrConflict)
 	}
 	return d.checkLayout(ctx)
 }
 
-func (d *device) applySteps(ctx context.Context, current writeState, steps []writeStep, apply bool) (writeState, error) {
+func (d *device) applySteps(ctx context.Context, current writeState, steps []writeStep, apply, forceUplink bool) (writeState, error) {
 	for i, step := range steps {
 		if apply {
 			fresh, err := d.readWriteState(ctx)
 			if err != nil {
 				return writeState{}, applyError(i, err)
 			}
-			if !current.equalConfig(fresh) {
+			if !step.matches(current, fresh) {
 				return writeState{}, applyError(i, fmt.Errorf("%w: TRENDnet configuration changed during apply", switches.ErrConflict))
 			}
 			current = fresh
 		}
-		if err := current.checkPhysicalPorts(step.affected, false); err != nil {
-			return writeState{}, applyError(i, err)
+		if step.logicalPort != "" {
+			if err := current.checkUnusedLogicalPort(step.logicalPort); err != nil {
+				return writeState{}, applyError(i, err)
+			}
+		} else {
+			if err := current.checkPhysicalPorts(step.affected, forceUplink); err != nil {
+				return writeState{}, applyError(i, err)
+			}
 		}
 		if err := current.checkPortMembership(step.affected); err != nil {
 			return writeState{}, applyError(i, err)
@@ -189,7 +244,10 @@ func (d *device) applySteps(ctx context.Context, current writeState, steps []wri
 		if readErr == nil {
 			readErr = actual.checkPortMembership(step.affected)
 		}
-		if sendErr != nil || readErr != nil || !step.after.equalConfig(actual) {
+		if readErr == nil && step.logicalPort != "" {
+			readErr = actual.checkUnusedLogicalPort(step.logicalPort)
+		}
+		if sendErr != nil || readErr != nil || !step.matches(step.after, actual) {
 			return writeState{}, fmt.Errorf("%w: could not verify TRENDnet change through %s", switches.ErrApplyUncertain, step.path)
 		}
 		current = actual

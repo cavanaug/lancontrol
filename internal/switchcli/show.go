@@ -2,6 +2,7 @@ package switchcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -80,12 +81,24 @@ func (c *console) commandGroups() []commandGroup {
 	lldp.alias = "show lldp"
 	lag := bindRead(c, "show port-channel dense", s.LAG, switches.LAGReader.LinkAggregation, showLAG)
 	lag.alias = "show etherchannel summary"
+	const descriptions = "show interfaces description"
+	description := bindRead(c, descriptions, s.Status, switches.StatusReader.PortStatus, showPortDescriptions)
+	if s.InterfaceDescRead != nil {
+		description = bindRead(c, descriptions, s.InterfaceDescRead, switches.InterfaceDescriptionReader.InterfaceDescriptions, showPortDescriptions)
+	}
+	const status = "show interfaces status"
+	interfaceStatus := liveCommand{name: status}
+	if s.Status != nil || s.LAG != nil {
+		interfaceStatus = bindRead(c, status, c, (*console).interfaceStatus, showPortStatus)
+	}
 	return []commandGroup{
 		{
 			title: "Ports & VLANs",
 			commands: []liveCommand{
-				c.frontPanelCommand(), vlan, c.frontPanelVLANCommand(),
-				bindRead(c, "show interfaces status", s.Status, switches.StatusReader.PortStatus, showPortStatus),
+				c.frontPanelCommand(), vlan, c.frontPanelVLANCommand(false), c.frontPanelVLANCommand(true),
+				c.frontPanelLAGCommand(),
+				interfaceStatus,
+				description,
 				bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
 				bindRead(c, "show mac address-table", s.MAC, switches.MACReader.MACTable, showMAC),
 				bindRead(c, "show jumbo-frames", s.JumboFrames, switches.JumboFrameReader.JumboFrames, showJumboFrames),
@@ -94,6 +107,8 @@ func (c *console) commandGroups() []commandGroup {
 				{"Configure VLANs", s.VLANEdit != nil},
 				{"Enable/disable 802.1Q (one-shot command or API)", s.VLANModeWrite != nil},
 				{"Configure port VLAN settings", s.PortEdit != nil},
+				{"Stage and force management uplink descriptions", s.PortDescriptionForce},
+				{"Configure logical interface descriptions", s.LogicalDescEdit != nil},
 				{"Enable/disable port isolation", s.PortIsolationWrite},
 			},
 		},
@@ -215,7 +230,8 @@ func showJumboFrames(out io.Writer, config switches.JumboFrameConfig) error {
 
 func showNeighbors(out io.Writer, neighbors []switches.Neighbor) error {
 	table := shellio.NewTable(out, "Local port", "Remote system", "Remote port", "Chassis ID")
-	table.Column(0, shellio.Interface)
+	table.Column(2, shellio.MACAddress)
+	table.Column(3, shellio.MACAddress)
 	for _, neighbor := range neighbors {
 		table.Row(neighbor.LocalPort, neighbor.SystemName, neighbor.RemotePort, neighbor.ChassisID)
 	}
@@ -312,8 +328,6 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 func showVLANs(out io.Writer, vlans []switches.VLAN) error {
 	table := shellio.NewTable(out, "VLAN", "Name", "Tagged", "Untagged")
 	table.Column(0, shellio.Number)
-	table.Column(2, shellio.Interface)
-	table.Column(3, shellio.Interface)
 	for _, vlan := range vlans {
 		table.Row(strconv.Itoa(vlan.ID), vlan.Name,
 			strings.Join(vlan.Tagged, ","), strings.Join(vlan.Untagged, ","))
@@ -328,7 +342,6 @@ func showPortVLANs(out io.Writer, ports []switches.PortVLAN) error {
 		headers = append(headers, "Isolated")
 	}
 	table := shellio.NewTable(out, headers...)
-	table.Column(0, shellio.Interface)
 	table.Column(1, shellio.Number)
 	for _, port := range ports {
 		pvid := "-"
@@ -348,28 +361,116 @@ func showPortVLANs(out io.Writer, ports []switches.PortVLAN) error {
 	return table.Flush()
 }
 
-func showPortStatus(out io.Writer, ports []switches.PortStatus) error {
-	table := shellio.NewTable(out, "Port", "Admin", "Link", "Speed/Duplex", "Negotiated", "Flow control", "Active flow control")
-	table.Column(0, shellio.Interface)
-	for _, port := range ports {
-		link := ""
-		if port.LinkUp != nil {
-			link = "down"
-			if *port.LinkUp {
-				link = "up"
+func (c *console) interfaceStatus(ctx context.Context) ([]switches.PortStatus, error) {
+	s := c.device.Services
+	var ports []switches.PortStatus
+	if s.Status != nil {
+		var err error
+		ports, err = s.Status.PortStatus(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if s.LAG == nil {
+		return ports, nil
+	}
+	groups, err := s.LAG.LinkAggregation(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, switches.ErrSessionExpired) || (err != nil && s.Status == nil) {
+		return nil, err
+	}
+	if err != nil || len(groups) == 0 {
+		return ports, nil
+	}
+	byPort := make(map[string]switches.PortStatus)
+	if s.InterfaceDescRead != nil {
+		rows, err := s.InterfaceDescRead.InterfaceDescriptions(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, switches.ErrSessionExpired) {
+			return nil, err
+		}
+		if err == nil {
+			for _, row := range rows {
+				byPort[row.Port] = row
 			}
 		}
-		table.Row(port.Port, port.Admin, link, port.Speed, port.Negotiated, port.FlowControl, port.ActiveFlow)
-		if strings.EqualFold(port.Admin, "err-disabled") {
-			table.MarkCell(1, shellio.Fault)
+	}
+	shown := make(map[string]bool, len(ports)+len(groups))
+	for _, port := range ports {
+		shown[port.Port] = true
+	}
+	logical := make([]switches.PortStatus, 0, len(groups))
+	for _, group := range groups {
+		port := group.LogicalPort
+		if port == "" {
+			port = group.ID
+			if _, err := strconv.ParseUint(port, 10, 64); err == nil {
+				// Numeric group IDs share a namespace with physical port numbers.
+				port = "Po" + port
+			}
 		}
+		if port == "" || len(group.Members) == 0 || shown[port] {
+			continue
+		}
+		row := byPort[port]
+		row.Port = port
+		logical = append(logical, row)
+		shown[port] = true
+	}
+	return slices.Concat(ports, logical), nil
+}
+
+func showPortStatus(out io.Writer, ports []switches.PortStatus) error {
+	table := shellio.NewTable(out, "Port", "Admin", "Link", "Speed/Duplex", "Negotiated", "Flow control", "Active flow control")
+	table.Column(2, shellio.LinkState)
+	for _, port := range ports {
+		table.Row(port.Port, port.Admin, portLinkLabel(port.LinkUp), port.Speed, port.Negotiated, port.FlowControl, port.ActiveFlow)
+		markPortAdmin(table, port.Admin)
 	}
 	return table.Flush()
 }
 
+func showPortDescriptions(out io.Writer, ports []switches.PortStatus) error {
+	table := shellio.NewTable(out, "Port", "Admin", "Link", "Description")
+	table.Column(2, shellio.LinkState)
+	for _, port := range ports {
+		description := ""
+		if port.Description != nil {
+			description = *port.Description
+		}
+		table.Row(port.Port, port.Admin, portLinkLabel(port.LinkUp), description)
+		markPortAdmin(table, port.Admin)
+	}
+	return table.Flush()
+}
+
+func markPortAdmin(table *shellio.Table, admin string) {
+	switch strings.ToLower(admin) {
+	case "disabled":
+		table.MarkCell(1, shellio.Muted)
+	case "err-disabled":
+		table.MarkCell(0, shellio.Fault)
+		table.MarkCell(1, shellio.Fault)
+	}
+}
+
+func portLinkLabel(up *bool) string {
+	if up == nil {
+		return ""
+	}
+	if *up {
+		return "up"
+	}
+	return "down"
+}
+
 func showPortCounters(out io.Writer, ports []switches.PortCounters) error {
 	table := shellio.NewTable(out, "Port", "Link", "TX good packets", "TX bad packets", "RX good packets", "RX bad packets")
-	table.Column(0, shellio.Interface)
+	table.Column(1, shellio.LinkState)
 	table.Column(2, shellio.Number)
 	table.Column(3, shellio.Number)
 	table.Column(4, shellio.Number)
@@ -386,7 +487,6 @@ func showMAC(out io.Writer, entries []switches.MACEntry) error {
 	table := shellio.NewTable(out, "VLAN", "MAC address", "Type", "Port")
 	table.Column(0, shellio.Number)
 	table.Column(1, shellio.MACAddress)
-	table.Column(3, shellio.Interface)
 	for _, entry := range entries {
 		vlan := "-"
 		if entry.VLAN != 0 {
@@ -418,13 +518,15 @@ func showSTP(out io.Writer, status switches.STPStatus) error {
 		fmt.Fprintln(out)
 	}
 	table := shellio.NewTable(out, "Port", "State", "Role", "Path cost", "Priority", "P2P", "Edge")
-	table.Column(0, shellio.Interface)
 	table.Column(3, shellio.Number)
 	table.Column(4, shellio.Number)
 	for _, port := range status.Ports {
 		table.Row(port.Port, port.State, port.Role, port.PathCost, port.Priority, port.P2P, port.Edge)
 		if strings.EqualFold(port.State, "blocking") {
+			table.MarkCell(0, shellio.Warning)
 			table.MarkCell(1, shellio.Warning)
+		} else if status.Enabled && port.Port == status.RootPort {
+			table.MarkCell(0, shellio.Interface)
 		}
 	}
 	return table.Flush()
@@ -435,12 +537,19 @@ func showLAG(out io.Writer, groups []switches.LAG) error {
 		_, err := fmt.Fprintln(out, "No link aggregation groups configured.")
 		return err
 	}
-	table := shellio.NewTable(out, "Group", "Mode", "Members", "Aggregated ports")
-	table.Column(2, shellio.Interface)
-	table.Column(3, shellio.Interface)
+	showName := slices.ContainsFunc(groups, func(group switches.LAG) bool { return group.Name != "" })
+	columns := []string{"Group"}
+	if showName {
+		columns = append(columns, "Name")
+	}
+	columns = append(columns, "Mode", "Members", "Aggregated ports")
+	table := shellio.NewTable(out, columns...)
 	for _, group := range groups {
-		table.Row(group.ID, group.Mode,
-			strings.Join(group.Members, ","), strings.Join(group.ActiveMembers, ","))
+		cells := []string{group.ID}
+		if showName {
+			cells = append(cells, group.Name)
+		}
+		table.Row(append(cells, group.Mode, strings.Join(group.Members, ","), strings.Join(group.ActiveMembers, ","))...)
 	}
 	return table.Flush()
 }
@@ -465,9 +574,9 @@ func showLoop(out io.Writer, status switches.LoopStatus) error {
 		return nil
 	}
 	table := shellio.NewTable(out, "Port", "Loop protection state")
-	table.Column(0, shellio.Interface)
 	for _, port := range status.Ports {
 		table.Row(port.Port, port.State)
+		markLoopStatus(table, port.State)
 	}
 	return table.Flush()
 }

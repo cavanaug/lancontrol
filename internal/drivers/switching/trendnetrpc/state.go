@@ -44,6 +44,8 @@ type LAG struct {
 	Members       []int
 	ActiveMembers []int
 	modeCode      number
+
+	unqualifiedDescriptionShape bool
 }
 
 type State struct {
@@ -67,6 +69,8 @@ type Info struct {
 	RSTPConfig, RSTPConfigWrite                 bool
 	BPDUPassthroughRead, BPDUPassthroughWrite   bool
 	MACTable                                    bool
+	MemberLAGDescriptions                       bool
+	MemberLAGDescriptionWrite                   bool
 	// WriteUIError is nil for the qualified web UI, wraps ErrUnsupportedProfile
 	// for an unrecognized revision, or holds the error that prevented the probe.
 	WriteUIError error
@@ -132,6 +136,7 @@ func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Inf
 		Model: p.model, Firmware: p.firmware, Hardware: p.hardware, Boot: info.Boot,
 		PortCount: p.ports, Draft: p.draft, Diagnostics: p.diagnostics, Backup: p.backup,
 		RSTPConfig: s.stock3284, SystemInfo: s.hasMultiGigLayer2(),
+		MemberLAGDescriptions: s.stock3284,
 	}, nil
 }
 
@@ -346,12 +351,7 @@ func (s *session) pvids(ctx context.Context) (map[int]map[string]json.RawMessage
 }
 
 func (s *session) lags(ctx context.Context, protection *topologyProtection) ([]LAG, error) {
-	var rows []struct {
-		Index   number          `json:"laPortChannelIfIndex"`
-		Members string          `json:"laPortChannelMemberList"`
-		Mode    json.RawMessage `json:"laPortChannelMode"`
-		Active  *string         `json:"laPortChannelActivePortList"`
-	}
+	var rows []json.RawMessage
 	if err := s.get(ctx, "laPortChannelEntry", &rows); err != nil {
 		return nil, err
 	}
@@ -360,7 +360,16 @@ func (s *session) lags(ctx context.Context, protection *topologyProtection) ([]L
 		return nil, errors.New("incomplete TRENDnet LAG table")
 	}
 	lags := make([]LAG, p.lags)
-	for _, row := range rows {
+	for _, raw := range rows {
+		var row struct {
+			Index   number          `json:"laPortChannelIfIndex"`
+			Members string          `json:"laPortChannelMemberList"`
+			Mode    json.RawMessage `json:"laPortChannelMode"`
+			Active  *string         `json:"laPortChannelActivePortList"`
+		}
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return nil, errors.New("invalid TRENDnet LAG row")
+		}
 		id := int(row.Index) - p.ports
 		members, err := decodePorts(row.Members, p.ports, 8)
 		if id < 1 || id > len(lags) || lags[id-1].ID != 0 || err != nil {
@@ -385,6 +394,9 @@ func (s *session) lags(ctx context.Context, protection *topologyProtection) ([]L
 				}
 				lag.ActiveMembers = append([]int{}, active...)
 			}
+		}
+		if p.guardMemberLAGDescriptions {
+			lag.unqualifiedDescriptionShape = lag.modeCode == 0 || !hasMemberOnlyLAGFields(raw)
 		}
 		lags[id-1] = lag
 	}

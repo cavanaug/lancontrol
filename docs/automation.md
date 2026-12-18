@@ -100,6 +100,7 @@ output, and exit statuses that disagree with the envelope as invocation
 failures. Never infer success from an exit status or log line alone.
 
 VLAN membership and physical interface changes can proceed on live ports.
+Description-only edits do not trigger the live-traffic advisory.
 Previews and applies can include an optional top-level `warnings` array:
 
 ```json
@@ -433,8 +434,9 @@ check the capabilities of the connected device.
   1–32 printable ASCII characters; interface descriptions are 0–32.
   LAG configuration and frame-admission writes are unsupported.
 - Changed operations validate the startup image and fresh running state.
-  Affected ports must have a known link state and cannot be in a LAG or be
-  any of the protected ports `1`, `24`, `25`, `26`, or `28`.
+  Affected ports must have a known link state and cannot be any of the
+  protected ports `1`, `24`, `25`, `26`, or `28`. Direct physical-port
+  writes also exclude LAG members.
 - VLAN 1 cannot be renamed or deleted. A VLAN cannot be deleted while in
   use as a PVID or bound to an IP interface. You cannot remove a port's
   untagged membership in its current PVID VLAN. To set a PVID, the target
@@ -442,6 +444,30 @@ check the capabilities of the connected device.
 - Adding an untagged member may also move the port's PVID to that VLAN
   and remove its earlier untagged membership. Review the impact before
   applying and reread the affected interface and VLAN rows afterward.
+
+On the exact TEG-3284WS and draft TEG-3182WS `1.00.003` profiles,
+`show interfaces description` lists `po1`–`po8` when the suffix fallback is
+available. A physical description can end with a `lag.desc-` field,
+for example `uplink lag.desc-NAS backup`. The value is everything after the
+hyphen through the end of the description. A LAG has a description only
+when all configured members, including members that are not forwarding,
+have the same nonempty value. The ordinary physical description still
+shows the full text.
+
+A description-only `interface` update targeting a logical ID such as
+`"po1"` sets that suffix on every member of a configured, nonempty LAG.
+An empty description removes the suffix. The rest of each port description
+is preserved and each resulting string must fit the native 32-character
+limit. Mutation previews include the full per-port text in
+`before.member_descriptions` and `after.member_descriptions`. The driver
+verifies every write; it does not change LAG membership. These writes are
+fixture-tested and excluded by `--verified-only`.
+
+On TEG-3182WS, the driver requires the matching stock Physical Interface
+UI and a valid model-specific startup backup. It checks the LAG table at
+discovery, before applying, and on readback. An unrecognized LAG row field,
+such as a native alias or description, makes the suffix fallback unavailable.
+Only LAGs composed of eligible copper ports `2`–`16` can be edited.
 
 ### TRENDnet TEG-3102WS VLAN and interface writes
 
@@ -461,6 +487,23 @@ applies by switch MAC and rereads the VLAN and port configuration after each
 native write. Creating a VLAN with members, or updating Layer 2 and
 physical port settings together, uses two steps. A failure after the first
 step can return `apply_uncertain`.
+
+For a description-only edit on the standalone management uplink, send
+`"force": true` inside the `interface` object. Both preview and apply
+require it independently and report `management_uplink_override` in
+`warnings` when the override is used. Force does not apply to changes to
+PVID, frame admission, isolation, or administrative state. This override is
+fixture-tested and excluded by `--verified-only`.
+
+On this exact stock profile, `show interfaces description` also lists logical
+ports `t1`–`t8`. A description-only `interface` update can set or clear the
+description of a disabled LAG slot with no members. The driver excludes
+management uplinks and checks native port, VLAN, and LAG state after the
+write. On stock hardware, `api interfaces -X PATCH --apply` set and cleared
+the description on disabled, memberless `t8`. `show interfaces description`
+confirmed both changes. After the clear, physical interface, VLAN, and LAG
+configuration matched the baseline. These updates are excluded by
+`--verified-only`.
 
 For example, preview a port description change:
 
@@ -526,8 +569,14 @@ A membership-only update to an existing static VLAN can add or remove a
 tagged logical interface `l1`–`l8`. The LAG must already have at least two
 configured physical members with known link states.
 Use `show port-channel dense` or `api lags` to read the configured and active members. This
-fixture-tested support is excluded by `--verified-only`; LAG configuration
-and logical-interface untagged or PVID writes are not supported.
+fixture-tested support is excluded by `--verified-only`. LAG membership
+configuration and logical-interface untagged or PVID writes are not supported.
+
+A description-only interface update can set or clear the native description
+of `l1`–`l8`. The same 64-character description constraint applies. The
+writer verifies the LAG configuration and target membership after the native
+write. The request shape was observed on the stock UI and applies are
+fixture-tested; `--verified-only` excludes these writes.
 
 Applies use a local lock keyed by switch serial number and verify each step
 against running inventory. A VLAN create with members or a combined Layer 2

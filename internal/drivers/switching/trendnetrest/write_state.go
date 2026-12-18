@@ -58,7 +58,7 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 		state.vlans[row.ID] = entry
 	}
 
-	state.protected, state.blocked, err = d.readWriteProtection(ctx)
+	state.writeProtection, err = d.readWriteProtection(ctx)
 	if err != nil {
 		return writeState{}, err
 	}
@@ -97,7 +97,25 @@ type vlanBinding struct {
 	ID int `json:"vlanID"`
 }
 
-func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[string]bool, error) {
+type writeProtection struct {
+	protected        map[int]bool
+	blocked          map[string]bool
+	managementUplink string
+	uplinkInLAG      bool
+	lagSlots         map[int]lagSlotProtection
+}
+
+type lagSlotProtection struct {
+	mode            int
+	members, active string
+	modeKnown       bool
+}
+
+func (s lagSlotProtection) unused() bool {
+	return s.modeKnown && s.mode == 0 && s.members == "" && s.active == ""
+}
+
+func (d *device) readWriteProtection(ctx context.Context) (writeProtection, error) {
 	p := d.profile
 	var mgmt struct {
 		Interface struct {
@@ -126,6 +144,7 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 		Settings struct {
 			Groups []struct {
 				ID      int     `json:"lagID"`
+				Mode    *int    `json:"mode"`
 				Members *string `json:"memberPorts"`
 				Active  *string `json:"activePorts"`
 			} `json:"portTrunkings"`
@@ -143,47 +162,51 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 		{"/api/lag", &lag},
 	} {
 		if err := d.get(ctx, read.path, read.out); err != nil {
-			return nil, nil, err
+			return writeProtection{}, err
 		}
 	}
 	if !validVLAN(mgmt.Interface.ID) || mgmt.Interface.Uplink == nil || ipv4.Interfaces == nil || ipv6.Interfaces == nil ||
 		mgmtIPv6.Interface.Addresses == nil || voice.Settings.Mode == "" || len(lag.Settings.Groups) != p.trunkPorts {
-		return nil, nil, errors.New("TRENDnet VLAN protection metadata is incomplete")
+		return writeProtection{}, errors.New("TRENDnet VLAN protection metadata is incomplete")
 	}
 	protected := map[int]bool{1: true, mgmt.Interface.ID: true}
 	for _, group := range [][]vlanBinding{ipv4.Interfaces, ipv6.Interfaces, mgmtIPv6.Interface.Addresses} {
 		for _, binding := range group {
 			if !validVLAN(binding.ID) {
-				return nil, nil, errors.New("TRENDnet returned an invalid routed VLAN")
+				return writeProtection{}, errors.New("TRENDnet returned an invalid routed VLAN")
 			}
 			protected[binding.ID] = true
 		}
 	}
 	if voice.Settings.Mode != "Disabled" || voice.Settings.ID != 0 {
 		if !validVLAN(voice.Settings.ID) {
-			return nil, nil, errors.New("TRENDnet returned an invalid voice VLAN")
+			return writeProtection{}, errors.New("TRENDnet returned an invalid voice VLAN")
 		}
 		protected[voice.Settings.ID] = true
 	}
 	blocked := make(map[string]bool)
-	if p.portNumber(*mgmt.Interface.Uplink) == 0 {
-		return nil, nil, errors.New("TRENDnet returned an unknown management uplink")
+	uplink := *mgmt.Interface.Uplink
+	if p.portNumber(uplink) == 0 {
+		return writeProtection{}, errors.New("TRENDnet returned an unknown management uplink")
 	}
-	blocked[*mgmt.Interface.Uplink] = true
-	seen := make(map[int]bool)
+	slots := make(map[int]lagSlotProtection, len(lag.Settings.Groups))
 	for _, group := range lag.Settings.Groups {
-		if group.ID < 1 || group.ID > p.trunkPorts || seen[group.ID] || group.Members == nil || group.Active == nil {
-			return nil, nil, errors.New("TRENDnet aggregation metadata is incomplete")
+		if _, duplicate := slots[group.ID]; group.ID < 1 || group.ID > p.trunkPorts || duplicate || group.Members == nil || group.Active == nil {
+			return writeProtection{}, errors.New("TRENDnet aggregation metadata is incomplete")
 		}
-		seen[group.ID] = true
+		slot := lagSlotProtection{members: *group.Members, active: *group.Active}
+		if group.Mode != nil {
+			slot.mode, slot.modeKnown = *group.Mode, true
+		}
+		slots[group.ID] = slot
 		for _, members := range []string{*group.Members, *group.Active} {
 			ports, err := p.vlanMembers(members, p.portSet())
 			if err != nil {
-				return nil, nil, err
+				return writeProtection{}, err
 			}
 			for _, id := range ports {
 				if p.portNumber(id) > p.physicalPorts {
-					return nil, nil, errors.New("TRENDnet aggregation contains an invalid member")
+					return writeProtection{}, errors.New("TRENDnet aggregation contains an invalid member")
 				}
 				blocked[id] = true
 			}
@@ -196,10 +219,10 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 			} `json:"gvrpConfs"`
 		}
 		if err := d.get(ctx, "/api/gvrp", &reply); err != nil {
-			return nil, nil, err
+			return writeProtection{}, err
 		}
 		if reply.Config.Enabled == nil || *reply.Config.Enabled {
-			return nil, nil, fmt.Errorf("%w: TRENDnet GVRP must be confirmed disabled", switches.ErrConflict)
+			return writeProtection{}, fmt.Errorf("%w: TRENDnet GVRP must be confirmed disabled", switches.ErrConflict)
 		}
 	}
 	if p.vtp {
@@ -209,13 +232,15 @@ func (d *device) readWriteProtection(ctx context.Context) (map[int]bool, map[str
 			} `json:"vtpConfs"`
 		}
 		if err := d.get(ctx, "/api/vlans/vtp", &reply); err != nil {
-			return nil, nil, err
+			return writeProtection{}, err
 		}
 		if reply.Config.Enabled == nil || *reply.Config.Enabled {
-			return nil, nil, fmt.Errorf("%w: TRENDnet VLAN trunking protocol must be confirmed disabled", switches.ErrConflict)
+			return writeProtection{}, fmt.Errorf("%w: TRENDnet VLAN trunking protocol must be confirmed disabled", switches.ErrConflict)
 		}
 	}
-	return protected, blocked, nil
+	uplinkInLAG := blocked[uplink]
+	blocked[uplink] = true
+	return writeProtection{protected: protected, blocked: blocked, managementUplink: uplink, uplinkInLAG: uplinkInLAG, lagSlots: slots}, nil
 }
 
 func (p portLayout) orderedPorts(ports []string) []string {

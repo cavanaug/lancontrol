@@ -48,13 +48,15 @@ func ViMode(mode, editor string) (bool, error) {
 }
 
 type Editor struct {
-	line        *readline.Instance
-	cancelInput func()
-	errOut      io.Writer
-	name        string
-	historyPath string
-	pending     []string
-	hasHistory  bool
+	line           *readline.Instance
+	cancelInput    func()
+	out            io.Writer
+	errOut         io.Writer
+	name           string
+	historyPath    string
+	pending        []string
+	hasHistory     bool
+	separatePrompt bool
 }
 
 func IsTerminal(stream any) bool {
@@ -108,7 +110,7 @@ func Open(in io.Reader, out, errOut io.Writer, name string, vi bool, complete Co
 		input.Close()
 		return nil, fmt.Errorf("initialize console editor: %w", err)
 	}
-	editor := &Editor{line: line, cancelInput: func() { input.Close() }, errOut: errOut, name: name}
+	editor := &Editor{line: line, cancelInput: func() { input.Close() }, out: stdout, errOut: errOut, name: name}
 	if err := editor.restoreHistory(); err != nil {
 		fmt.Fprintf(errOut, "%s: could not load command history: %v\n", name, err)
 	}
@@ -130,6 +132,9 @@ func newReadline(config *readline.Config) (*readline.Instance, error) {
 }
 
 func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
+	if e.separatePrompt {
+		fmt.Fprintln(e.out)
+	}
 	stop := context.AfterFunc(ctx, e.cancelInput)
 	defer stop()
 	e.line.SetPrompt(prompt)
@@ -145,6 +150,7 @@ func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	e.separatePrompt = err == nil && strings.TrimSpace(line) != ""
 	return line, err
 }
 

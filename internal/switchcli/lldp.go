@@ -112,6 +112,7 @@ func showLLDPConfig(out io.Writer, config switches.LLDPConfig) error {
 
 func showLLDPLocal(out io.Writer, local switches.LLDPLocal) error {
 	table := shellio.NewTable(out, "Chassis ID", "System", "Description", "Supported capabilities", "Enabled capabilities")
+	table.Column(0, shellio.MACAddress)
 	table.Row(local.ChassisID, local.SystemName, local.SystemDescription,
 		strings.Join(local.SupportedCapabilities, ", "), strings.Join(local.EnabledCapabilities, ", "))
 	return table.Flush()
@@ -120,7 +121,9 @@ func showLLDPLocal(out io.Writer, local switches.LLDPLocal) error {
 func showNeighborDetails(out io.Writer, rows []switches.Neighbor) error {
 	table := shellio.NewTable(out, "Local port", "Remote system", "Remote port", "Chassis ID",
 		"Description", "Management addresses", "Supported capabilities", "Enabled capabilities")
-	table.Column(0, shellio.Interface)
+	table.Column(2, shellio.MACAddress)
+	table.Column(3, shellio.MACAddress)
+	table.Column(5, shellio.IPAddress)
 	for _, row := range rows {
 		table.Row(row.LocalPort, row.SystemName, row.RemotePort, row.ChassisID, row.SystemDescription,
 			strings.Join(row.ManagementAddresses, ", "), strings.Join(row.SupportedCapabilities, ", "),

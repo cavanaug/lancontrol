@@ -238,6 +238,7 @@ type rstpFixture struct {
 	lagMode, lagMembers                         string
 	lagActive, admission, ingress               string
 	portAdmission                               map[int]string
+	portDescriptions                            map[int]string
 	readOverrides                               map[string]any
 	readPage                                    func(string, int, int) any
 	extraManifest                               string
@@ -363,7 +364,7 @@ func (f *rstpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				bpdu = value
 			}
 			row := map[string]string{"phyInfIndex": strconv.Itoa(port), "phyInfMediaType": media, "phyInfAdminStatus": "1",
-				"phyInfLinkStatus": link, "phyInfportDescription": "", "phyInfMode": "0", "phyInfSpeed": "3", "phyInfDuplex": "2",
+				"phyInfLinkStatus": link, "phyInfportDescription": f.portDescriptions[port], "phyInfMode": "0", "phyInfSpeed": "3", "phyInfDuplex": "2",
 				"phyInfFlowCtrl": flow, "phyInfEAPPassThrough": "1", "phyInfJumboFrameEnable": "2"}
 			if port == 7 && (f.effect == "missing flow" || f.effect == "lost flow readback" && len(f.writes) != 0) {
 				delete(row, "phyInfFlowCtrl")

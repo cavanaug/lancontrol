@@ -151,7 +151,7 @@ func vlanConfigurationForm(action string, old, desired switches.VLAN, inventory 
 			return fmt.Errorf("%w: NETGEAR VLAN configuration and status disagree", switches.ErrConflict)
 		}
 		id := strconv.Itoa(old.ID)
-		row, prefix, err := findXUIRow(form, "2_1", id)
+		row, prefix, err := findXUIRow(form.Find("table#tbl1"), "2_1", "1", id)
 		if err != nil {
 			return err
 		}

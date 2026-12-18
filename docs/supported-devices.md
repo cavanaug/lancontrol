@@ -106,12 +106,18 @@ Web diagnostics on both models include link state, negotiated speed, counters,
 MACs, LLDP, spanning tree, and IGMP snooping configuration and groups.
 Stock GS308T fixtures add configured and active LAG membership, local LLDP,
 bridge STP/MSTP settings, per-port fast leave, loop protection, and
-protected-port isolation reads. GS324T has fixture-tested DHCP/BOOTP
+protected-port isolation reads. The GS308T `1.0.5.12` stock web bundle
+reads separate `name` and `descp` fields from `lag_cfg`. The web driver
+shows these native values in `show port-channel dense` and
+`show interfaces description`, respectively. The reads are fixture-tested.
+GS324T has fixture-tested DHCP/BOOTP
 readback and reports IGMP groups by multicast MAC. GS324T uses `g1`–`g24`
 for copper, `g25`–`g26` for SFP, and `l1`–`l8` for logical interfaces.
-GS324T also has fixture-tested reads of configured and active LAG members
-and tagged VLAN writes on existing, inactive LAGs. These additions are
-excluded by `--verified-only`.
+Configured and active LAG member reads were verified on GS324T hardware.
+Tagged VLAN writes on existing, inactive LAGs and native LAG description
+updates are fixture-tested. The description change uses the request observed
+on the stock `1.0.0.43` UI. These LAG capabilities are currently excluded
+by `--verified-only`.
 
 The GS308T web profile reports serial number, base MAC, system object ID,
 uptime, memory, and configured system name, location, and contact. Its
@@ -168,9 +174,18 @@ the IP settings page has no DNS or verified DHCP lease fields.
   fast leave and require a trusted HTTPS certificate matching the management
   address or hostname.
 - **Offline replay:** [Try inventory and simulated changes from saved data](automation.md#offline-tp-link-replay).
-  JetStream summaries report the captured device name and, when present,
-  description and uptime. Optional captures add jumbo-frame, spanning-tree,
-  and IGMP observations.
+   JetStream summaries report the captured device name and, when present,
+   description and uptime. Optional captures add jumbo-frame, spanning-tree,
+   and IGMP observations.
+
+For LAG descriptions, the [SG2008 4.30 emulator](https://emulator.tp-link.com/SG2008-V4.30-Emulator/index.html)
+and the other seven JetStream replays expose a description editor in
+**Port Config → LAGs**, but their LAG views return physical port rows and
+their LAG tables are empty. Those captures do not establish populated
+logical description readback. The [ES v2 emulator port editor](https://emulator.tp-link.com/ES205G%28UN%29%202.0%20emulator/sys_portsetting.html)
+instead uses a trunk-wide member port **Name** with a 16-character limit
+and no dots, so it cannot store `lag.desc-`. The Easy Managed v1 and
+TL-SG108E v4 port forms have no editable description.
 
 [Firmware and emulator references](adr/0003-tplink-standalone-family-boundaries.md)
 
@@ -183,7 +198,7 @@ The models below use web login with a username and password.
 | TEG-082WS | `v2.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
 | TEG-284WS | `v1.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
 | TEG-3102WS | `v1.0R` | `v1.00.16` (protocol `v3.01.347`) | [VLAN and port changes](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes), IPv4 reads/previews, diagnostics, and native `.cfg` export |
-| TEG-3182WS | `v1.0R` | `1.00.003` | VLAN and port changes¹, Layer 2 diagnostics, IPv4 reads, and native startup backup export |
+| TEG-3182WS | `v1.0R` | `1.00.003` | VLAN and port changes¹, guarded LAG description suffixes, Layer 2 diagnostics, IPv4 reads, and native startup backup export |
 | TEG-3284WS | — | `1.00.003` | [VLAN and port changes](automation.md#trendnet-write-restrictions), IPv4 reads, diagnostics, and startup backup export |
 | TEG-3524S | `v1.0R` | `v1.00.08` | VLAN and port changes¹, Layer 2 diagnostics, and IPv4 read/preview |
 | TEG-524WS | `v1.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
@@ -209,6 +224,9 @@ spanning tree, IGMP snooping, and loop protection. On the TEG-3102WS, ports
 table and IGMP groups. With the matched v1.00.16 stock bundle, it also reads
 configured and active LAG members, local LLDP identity, global LLDP settings,
 storm control, port isolation, switch-wide jumbo-frame limits, and per-port CoS.
+Its description view includes logical ports `t1`–`t8`. The API
+[set and cleared the description on a disabled, memberless `t8`](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes)
+on stock hardware. Logical description writes are excluded by `--verified-only`.
 LLDP, storm control, isolation,
 and CoS writes are [fixture-tested](adr/0008-trendnet-layer2-qualification.md)
 and excluded by `--verified-only`. The matched TEG-3284WS and draft
@@ -218,6 +236,21 @@ configured LLDP, MSTP mappings, loop port state, IGMP and MLD groups,
 and learned IPv4 DHCP bindings. Frame-admission writes and the 3284WS global
 loop-detection write are fixture-qualified and excluded by `--verified-only`.
 The 3284WS can inspect the startup backup's model and checksum offline.
+Both profiles derive logical descriptions from the unanimous `lag.desc-`
+suffix of the configured member ports. Suffix updates are fixture-tested
+and excluded by `--verified-only`; the driver does not change LAG membership.
+The 3182WS fallback also requires the matching Physical Interface UI,
+a model-specific startup backup, and the expected LAG table fields.
+
+The [TEG-3182WS emulator](https://www.trendnet.com/emulators/TEG-3182WS_v1/htmlpages/index.html)
+reports `1.00.002` with bootloader `2.00.001`. Its Physical Interface
+chunk (`chunk-28d6a172.a41f2fa6.js`) has a 32-character
+`phyInfportDescription` field on ports `1`–`18`. Its Trunk Settings and
+Status forms and the disabled LAG rows `19`–`26` show no description.
+TRENDnet's [shared stock `1.00.003` archive](https://downloads.trendnet.com/TEG-3182WS_v1/firmware/FW_TEG-3182WS_3284WS_v1%281.00.003%29.zip)
+identifies both models. Local fixtures exercise the 3182WS fallback's
+read, preview, set, clear, and rejection paths for that exact profile.
+The stock 3182WS operation remains hardware-unverified.
 
 [RSTP enablement](adr/0019-trendnet-rstp-enablement.md) was exercised during
 maintenance on the matching TEG-3102WS stock firmware and TEG-3284WS

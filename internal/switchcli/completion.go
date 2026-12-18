@@ -44,17 +44,26 @@ func (c *console) configurationCommands() []string {
 		if _, management := c.plan.(*managementIPv4Draft); !management && c.canWrite() {
 			commands = append(commands, "commit")
 		}
+		if draft, description := c.plan.(*portDescriptionDraft); description && !draft.logical {
+			commands = append(commands, "commit --force", "commit --dry-run --force")
+		}
 	}
 	if !c.configuring {
 		return append(commands, "configure session [NAME]")
 	}
 
 	commands = append(commands, "end")
+	if c.logicalDescriptionSelected() {
+		return append(commands, "description TEXT", "no description")
+	}
 	if c.device.VLANEdit != nil {
 		commands = append(commands, "vlan ID", "no vlan ID")
 	}
-	if c.device.PortEdit != nil {
+	if c.device.PortEdit != nil || c.device.LogicalDescEdit != nil {
 		commands = append(commands, "interface PORT")
+	}
+	if c.configMode == "config-if" && c.device.PortDescriptionForce {
+		commands = append(commands, "description TEXT")
 	}
 	if c.configSession != "" && c.device.ManagementIPv4Plan != nil && c.configMode == "" {
 		commands = append(commands, "interface MANAGEMENT_INTERFACE", "ip route 0.0.0.0/0 GATEWAY",

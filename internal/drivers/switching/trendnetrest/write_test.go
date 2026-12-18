@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -118,6 +120,161 @@ func TestVerifiedOnlyRejectsDraftLayer2WritesThroughNativeService(t *testing.T) 
 			}
 		}
 	}
+}
+
+func TestStockLogicalPortDescriptions(t *testing.T) {
+	conn, f := newFirmwareFixtureFor(t, profiles[0], nil, "t8")
+	if conn.InterfaceDescRead == nil {
+		t.Fatal("stock TEG-3102WS did not bind the description reader")
+	}
+	if conn.LogicalDescEdit == nil {
+		t.Fatal("stock TEG-3102WS did not bind the logical description editor")
+	}
+	if before, err := conn.LogicalDescEdit.LogicalPortDescription(t.Context(), "t8"); err != nil || before.Description != "Unassigned" {
+		t.Fatalf("staged logical description baseline: %q, %v", before, err)
+	}
+	if _, err := conn.LogicalDescEdit.LogicalPortDescription(t.Context(), "8"); !errors.Is(err, switches.ErrNotFound) {
+		t.Fatalf("logical editor accepted physical port: %v", err)
+	}
+	rows, err := conn.InterfaceDescRead.InterfaceDescriptions(t.Context())
+	if err != nil || len(rows) != 18 || rows[0].Port != "1" || rows[10].Port != "t1" ||
+		rows[17].Port != "t8" || rows[17].Description == nil || *rows[17].Description != "Unassigned" {
+		t.Fatalf("interface descriptions: %+v, %v", rows, err)
+	}
+	physical, err := conn.Status.PortStatus(t.Context())
+	if err != nil || len(physical) != 10 || physical[9].Port != "10" {
+		t.Fatalf("physical-only status: %+v, %v", physical, err)
+	}
+	mismatch, err := Connect(t.Context(), f.target, true, credentials(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mismatch.Close()
+	if mismatch.InterfaceDescRead != nil || mismatch.LogicalDescEdit != nil {
+		t.Fatal("bundle with the right name and wrong content bound logical descriptions")
+	}
+	f.mu.Lock()
+	f.portChanges["description"] = nil
+	f.mu.Unlock()
+	if _, err := conn.InterfaceDescRead.InterfaceDescriptions(t.Context()); err == nil {
+		t.Fatal("description reader accepted a logical row without a description")
+	}
+}
+
+func TestStockLogicalPortDescriptionRoundTrip(t *testing.T) {
+	conn, f := newFirmwareFixtureFor(t, profiles[0], nil, "t8")
+	from, to := "Unassigned", "Lab trunk"
+	intent := &switches.InterfaceIntent{Port: "t8", Description: &to, ExpectedDescription: &from}
+	req := switches.Mutation{Resource: "interface", Action: "update", Interface: intent}
+	for writes, apply := range []bool{false, true} {
+		result, err := conn.Mutate(t.Context(), req, apply)
+		gotBefore, beforeOK := result.Before.(switches.Interface)
+		gotAfter, afterOK := result.After.(switches.Interface)
+		if err != nil || !result.Changed || !beforeOK || !afterOK || gotBefore.Port != "t8" || gotAfter.Port != "t8" ||
+			gotBefore.Description == nil || *gotBefore.Description != from || gotAfter.Description == nil ||
+			*gotAfter.Description != to || f.count() != writes {
+			t.Fatalf("description update apply=%t: %+v, %v, writes=%d", apply, result, err, f.count())
+		}
+	}
+	if _, err := conn.Mutate(t.Context(), req, true); !errors.Is(err, switches.ErrConflict) || f.count() != 1 {
+		t.Fatalf("stale description baseline: %v, writes=%d", err, f.count())
+	}
+	intent.ExpectedDescription = &to
+	if result, err := conn.Mutate(t.Context(), req, true); err != nil || result.Changed || f.count() != 1 {
+		t.Fatalf("no-op description apply: %+v, %v, writes=%d", result, err, f.count())
+	}
+	empty := ""
+	intent.Description = &empty
+	if _, err := conn.Mutate(t.Context(), req, true); err != nil || f.count() != 2 {
+		t.Fatalf("clear description: %v, writes=%d", err, f.count())
+	}
+	rows, err := conn.InterfaceDescRead.InterfaceDescriptions(t.Context())
+	if err != nil || len(rows) != 18 || rows[17].Description == nil || *rows[17].Description != "" {
+		t.Fatalf("description read after clear: %+v, %v", rows, err)
+	}
+}
+
+func TestStockLogicalPortDescriptionGuards(t *testing.T) {
+	description, enabled, pvid, admission := "Lab", false, 1, "all"
+	base := switches.InterfaceIntent{Port: "t8", Description: &description}
+	for _, tc := range []struct {
+		name   string
+		intent func(*switches.InterfaceIntent)
+		change func(*firmwareFixture)
+		want   error
+		apply  bool
+		writes int
+	}{
+		{name: "mixed admin", intent: func(i *switches.InterfaceIntent) { i.Enabled = &enabled }, want: switches.ErrInvalidRequest},
+		{name: "mixed PVID", intent: func(i *switches.InterfaceIntent) { i.PVID = &pvid }, want: switches.ErrInvalidRequest},
+		{name: "mixed admission", intent: func(i *switches.InterfaceIntent) { i.Admission = &admission }, want: switches.ErrInvalidRequest},
+		{name: "mixed isolation", intent: func(i *switches.InterfaceIntent) { i.Isolated = &enabled }, want: switches.ErrInvalidRequest},
+		{name: "force on logical uplink", intent: func(i *switches.InterfaceIntent) { i.Force = true },
+			change: func(f *firmwareFixture) { f.logicalUplink = true }, want: switches.ErrConflict},
+		{name: "occupied slot", change: func(f *firmwareFixture) { f.logicalOccupied = true }, want: switches.ErrConflict},
+		{name: "logical uplink", change: func(f *firmwareFixture) { f.logicalUplink = true }, want: switches.ErrConflict},
+		{name: "incomplete form", change: func(f *firmwareFixture) { f.portChanges["flowControl"] = nil }, want: switches.ErrConflict},
+		{name: "inconsistent VLAN views", change: func(f *firmwareFixture) { f.badMembership = true }, want: switches.ErrConflict},
+		{name: "changed serial", change: func(f *firmwareFixture) { f.serialChanged = true }, want: switches.ErrConflict, apply: true},
+		{name: "link changes before PATCH", change: func(f *firmwareFixture) { f.linkDuringRecheck = true },
+			want: switches.ErrConflict, apply: true},
+		{name: "acknowledged but unchanged", change: func(f *firmwareFixture) { f.ignorePatch = true },
+			want: switches.ErrApplyUncertain, apply: true, writes: 1},
+		{name: "LAG collateral change", change: func(f *firmwareFixture) { f.logicalLagDivergence = true },
+			want: switches.ErrApplyUncertain, apply: true, writes: 1},
+		{name: "port collateral change", change: func(f *firmwareFixture) { f.logicalPortDivergence = true },
+			want: switches.ErrApplyUncertain, apply: true, writes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, f := newFirmwareFixtureFor(t, profiles[0], nil, "t8")
+			intent := base
+			if tc.intent != nil {
+				tc.intent(&intent)
+			}
+			if tc.change != nil {
+				f.mu.Lock()
+				tc.change(f)
+				f.mu.Unlock()
+			}
+			req := switches.Mutation{Resource: "interface", Action: "update", Interface: &intent}
+			if _, err := conn.Mutate(t.Context(), req, tc.apply); !errors.Is(err, tc.want) || f.count() != tc.writes {
+				t.Fatalf("logical description: %v, writes=%d", err, f.count())
+			}
+		})
+	}
+	t.Run("verified-only", func(t *testing.T) {
+		_, f := newFirmwareFixtureFor(t, profiles[0], nil, "t8")
+		conn, err := connect(webmgmt.WithVerifiedOnly(t.Context()), f.target, true, credentials(t), []profile{withFixtureWriteDigest(profiles[0])})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if conn.InterfaceDescRead == nil {
+			t.Fatal("verified-only suppressed the hardware-evidenced reader")
+		}
+		if conn.LogicalDescEdit != nil {
+			t.Fatal("verified-only bound the draft logical description editor")
+		}
+		req := switches.Mutation{Resource: "interface", Action: "update", Interface: &base}
+		if _, err := conn.Mutate(t.Context(), req, true); !errors.Is(err, switches.ErrUnsupported) || f.count() != 0 {
+			t.Fatalf("verified-only logical description: %v, writes=%d", err, f.count())
+		}
+	})
+	t.Run("TPE with the same stock UI", func(t *testing.T) {
+		for _, m := range draftFixtureModels {
+			if m.model != "TPE-3102WS" || m.firmware != "v1.00.16" {
+				continue
+			}
+			conn, f := newFirmwareFixtureFor(t, profileForFixture(t, m), m.overrides(t), "t8")
+			req := switches.Mutation{Resource: "interface", Action: "update", Interface: &base}
+			if _, err := conn.Mutate(t.Context(), req, true); !errors.Is(err, switches.ErrUnsupported) ||
+				conn.InterfaceDescRead != nil || conn.LogicalDescEdit != nil || f.count() != 0 {
+				t.Fatalf("TPE inherited logical descriptions: %v, writes=%d", err, f.count())
+			}
+			return
+		}
+		t.Fatal("missing TPE-3102WS stock fixture")
+	})
 }
 
 func TestPortIsolationWrite(t *testing.T) {
@@ -351,6 +508,54 @@ func TestFirmwareWriteProtectionAndUncertain(t *testing.T) {
 	}
 }
 
+func TestFirmwareForcesOnlyManagementUplinkDescription(t *testing.T) {
+	conn, f := newFirmwareFixture(t)
+	f.mu.Lock()
+	f.port = "8"
+	f.mu.Unlock()
+	for _, input := range []string{
+		`{"port":"8","description":"Core"}`,
+		`{"port":"8","description":"Core","enabled":false,"force":true}`,
+		`{"port":"4","description":"Core","force":true}`,
+	} {
+		var intent switches.InterfaceIntent
+		if err := json.Unmarshal([]byte(input), &intent); err != nil {
+			t.Fatal(err)
+		}
+		request := switches.Mutation{Resource: "interface", Action: "update", Interface: &intent}
+		if _, err := conn.Mutate(t.Context(), request, true); err == nil || f.count() != 0 {
+			t.Fatalf("unsafe apply %s: %v, writes=%d", input, err, f.count())
+		}
+	}
+	var intent switches.InterfaceIntent
+	if err := json.Unmarshal([]byte(`{"port":"8","description":"Core","force":true}`), &intent); err != nil {
+		t.Fatal(err)
+	}
+	request := switches.Mutation{Resource: "interface", Action: "update", Interface: &intent}
+	f.mu.Lock()
+	f.aggregateUplink = true
+	f.mu.Unlock()
+	if _, err := conn.Mutate(t.Context(), request, true); !errors.Is(err, switches.ErrConflict) || f.count() != 0 {
+		t.Fatalf("forced write on an aggregated uplink: %v, writes=%d", err, f.count())
+	}
+	f.mu.Lock()
+	f.aggregateUplink = false
+	f.mu.Unlock()
+	intent.ExpectedDescription = new("stale")
+	if _, err := conn.Mutate(t.Context(), request, true); !errors.Is(err, switches.ErrConflict) || f.count() != 0 {
+		t.Fatalf("forced write with a stale description: %v, writes=%d", err, f.count())
+	}
+	intent.ExpectedDescription = nil
+	if result, err := conn.Mutate(t.Context(), request, false); err != nil || !result.Changed || f.count() != 0 {
+		t.Fatalf("force preview: %+v, %v, writes=%d", result, err, f.count())
+	}
+	result, err := conn.Mutate(t.Context(), request, true)
+	after, ok := result.After.(switches.Interface)
+	if err != nil || !ok || f.count() != 1 || *after.Description != "Core" || !*after.Enabled {
+		t.Fatalf("forced apply: %+v, %v, writes=%d", result, err, f.count())
+	}
+}
+
 func TestFirmwareVLANCreateReportsPartialApply(t *testing.T) {
 	conn, f := newFirmwareFixture(t)
 	f.mu.Lock()
@@ -420,28 +625,34 @@ func TestFirmwareRejectsDisagreeingPortMembership(t *testing.T) {
 }
 
 type firmwareFixture struct {
-	mu                  sync.Mutex
-	target              string
-	port                string
-	vlans               map[int]map[string]any
-	portChanges         map[string]any
-	writes              int
-	ignorePatch         bool
-	ignoreMembership    bool
-	linkDuringRecheck   bool
-	protectionReads     int
-	omitUplink          bool
-	badMembership       bool
-	divergenceOnWrite   bool
-	gvrpEnabled         bool
-	vtpEnabled          bool
-	omitExtended        bool
-	layoutChanged       bool
-	lldp                map[string]any
-	policies            map[string][]map[string]any
-	lagFixture          bool
-	changePriorityOnQoS bool
-	allowQoSTrustChange bool
+	mu                    sync.Mutex
+	target                string
+	port                  string
+	vlans                 map[int]map[string]any
+	portChanges           map[string]any
+	writes                int
+	ignorePatch           bool
+	ignoreMembership      bool
+	linkDuringRecheck     bool
+	protectionReads       int
+	omitUplink            bool
+	aggregateUplink       bool
+	badMembership         bool
+	divergenceOnWrite     bool
+	gvrpEnabled           bool
+	vtpEnabled            bool
+	omitExtended          bool
+	layoutChanged         bool
+	lldp                  map[string]any
+	policies              map[string][]map[string]any
+	lagFixture            bool
+	changePriorityOnQoS   bool
+	allowQoSTrustChange   bool
+	logicalUplink         bool
+	logicalOccupied       bool
+	logicalLagDivergence  bool
+	logicalPortDivergence bool
+	serialChanged         bool
 }
 
 func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
@@ -451,6 +662,10 @@ func newFirmwareFixture(t *testing.T) (*switches.Connection, *firmwareFixture) {
 
 func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string, targetPort string) (*switches.Connection, *firmwareFixture) {
 	t.Helper()
+	if overrides == nil {
+		overrides = make(map[string]string)
+	}
+	logicalTarget := strings.HasPrefix(targetPort, "t")
 	f := &firmwareFixture{
 		port: targetPort,
 		vlans: map[int]map[string]any{
@@ -476,7 +691,12 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 			overrides["/api/system/status"] = strings.Replace(overrides["/api/system/status"], `"modelName":`, fmt.Sprintf(`"protocolVersion":%q,"modelName":`, p.protocol), 1)
 		}
 	} else {
-		overrides["/api/system/status"] = strings.Replace(deviceInfo, `"modelName":`, fmt.Sprintf(`"macAddr":%q,"modelName":`, fixtureDeviceMAC(0x10)), 1)
+		overrides["/api/system/status"] = strings.Replace(deviceInfo, `"modelName":`, fmt.Sprintf(`"macAddr":%q,"serialNo":"FIXTURE-SERIAL","modelName":`, fixtureDeviceMAC(0x10)), 1)
+	}
+	if logicalTarget {
+		f.portChanges["description"] = "Unassigned"
+		f.vlans[1]["untagged_ports"] = fmt.Sprintf("1-%d,t8", p.physicalPorts)
+		f.vlans[50]["tagged_ports"] = "t8"
 	}
 	target, _ := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Lock()
@@ -486,6 +706,11 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 		case "GET " + bundle.path:
 			_, _ = io.WriteString(w, fixtureBundle)
 			return true
+		case "GET /api/system/status":
+			if !f.serialChanged {
+				return false
+			}
+			reply = strings.Replace(overrides[r.URL.Path], `"FIXTURE-SERIAL"`, `"DIFFERENT-SERIAL"`, 1)
 		case "GET /api/lldp":
 			data, err := json.Marshal(f.lldp)
 			if err != nil {
@@ -586,6 +811,12 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 						}
 						row["linkSpeedConf"] = "1G"
 						row["802_1p"] = 5
+						if logicalTarget {
+							maps.Copy(row, map[string]any{
+								"flowControl": false, "ingressFilter": true, "isolation": false,
+								"mtu": 1522, "portSecMaxCount": 0,
+							})
+						}
 						for k, v := range f.portChanges {
 							row[k] = v
 						}
@@ -601,6 +832,9 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 			})
 		case "GET /api/system/settings/mgmtinterface":
 			reply = `{"restful_res":{"errCode":0,"mgmtInterface":{"vlanID":1,"uplinkPort":"8"}}}`
+			if f.logicalUplink {
+				reply = strings.Replace(reply, `"8"`, `"t8"`, 1)
+			}
 			if f.omitUplink {
 				reply = `{"restful_res":{"errCode":0,"mgmtInterface":{"vlanID":1}}}`
 			}
@@ -623,6 +857,12 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 				if f.lagFixture && i == 2 {
 					mode, members = 1, "3-4"
 				}
+				if f.aggregateUplink && i == 1 {
+					mode, members, active = 2, "7-8", "8"
+				}
+				if i == 8 && (f.logicalOccupied || f.logicalLagDivergence && f.writes != 0) {
+					mode, members = 2, "5-6"
+				}
 				groups = append(groups, fmt.Sprintf(`{"lagID":%d,"mode":%d,"memberPorts":%q,"activePorts":%q}`, i, mode, members, active))
 			}
 			reply = `{"restful_res":{"errCode":0,"lagConfs":{"portTrunkings":[` + strings.Join(groups, ",") + `]}}}`
@@ -641,6 +881,26 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 			row := rows[0]
 			switch r.URL.Path {
 			case "/api/ports":
+				if logicalTarget {
+					description, ok := row["description"].(string)
+					want := map[string]any{
+						"portID": "t8", "description": description, "enable": true,
+						"linkSpeed": "1G", "linkSpeedConf": "1G", "flowControl": false,
+						"pvid": float64(1), "ingressFilter": true, "acceptFrameType": "acceptAll",
+						"isolation": false, "802_1p": float64(5), "mtu": float64(1522),
+						"tagged_vlans": "50", "untagged_vlans": "1",
+					}
+					if !ok || !reflect.DeepEqual(row, want) {
+						t.Errorf("logical port form did not preserve the stock fields: %+v", row)
+					}
+					if !f.ignorePatch {
+						f.portChanges["description"] = description
+					}
+					if f.logicalPortDivergence {
+						f.portChanges["flowControl"] = true
+					}
+					break
+				}
 				if _, ok := row["isolation"]; ok && len(row) == 2 && row["portID"] == f.port {
 					if !f.ignorePatch {
 						f.portChanges["isolation"] = row["isolation"]

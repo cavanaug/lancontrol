@@ -112,6 +112,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if d.lagDraft {
 		conn.Services.LAG = d
+		conn.Services.InterfaceDescRead = d
+		conn.Services.LogicalDescEdit = d
 	}
 	conn.BindStagedEdits()
 	return conn, nil

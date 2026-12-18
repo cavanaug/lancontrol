@@ -79,6 +79,24 @@ func TestAPILivePortWarningAllowsPreviewAndApply(t *testing.T) {
 	}
 }
 
+func TestAPIDescriptionPreviewAndForceValidation(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	flags := []string{"--host", host, "-X", "PATCH", "--input", "-", "--dry-run"}
+	const description = `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"1/0/2","description":"Core"`
+	envelope, _, err := callAPI(t, "interfaces", description+`}}`, flags...)
+	if err != nil || envelope["data"] == nil || envelope["warnings"] != nil {
+		t.Fatalf("live description edit should have no traffic warning: %v / %v", envelope, err)
+	}
+	envelope, _, err = callAPI(t, "interfaces", description+`,"force":true}}`, flags...)
+	expectAPIError(t, "unsupported", envelope, err)
+	envelope, _, err = callAPI(t, "interfaces", description+`,"force":true,"enabled":false}}`, flags...)
+	expectAPIError(t, "invalid_request", envelope, err)
+}
+
 func expectAPIError(t *testing.T, want string, envelope map[string]any, err error) {
 	t.Helper()
 	detail, ok := envelope["error"].(map[string]any)
@@ -1125,6 +1143,7 @@ type apiTRENDnet struct {
 	changedPortLink  any // nil omits port 7 link status from the selected lookup.
 	allowPVIDChange  bool
 	pvidChanged      bool
+	lagDescriptions  map[int]string
 }
 
 func newAPITRENDnet(t *testing.T) *apiTRENDnet {
@@ -1182,7 +1201,10 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if i == 7 && s.portSevenChanged {
 				admin, link = 2, 1
 			}
-			row := map[string]any{"phyInfIndex": i, "phyInfportDescription": "", "phyInfAdminStatus": admin, "phyInfLinkStatus": link, "phyInfMediaType": "1"}
+			if s.lagDescriptions != nil && i == 2 {
+				link = 1
+			}
+			row := map[string]any{"phyInfIndex": i, "phyInfportDescription": s.lagDescriptions[i], "phyInfAdminStatus": admin, "phyInfLinkStatus": link, "phyInfMediaType": "1"}
 			if i == 7 && s.physicalReads == s.portLinkChangeAt {
 				if s.changedPortLink == nil {
 					delete(row, "phyInfLinkStatus")
@@ -1210,7 +1232,12 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal(rpc.Params, &params)
 			switch params.Template {
 			case "sysSystemInfo":
-				result(map[string]string{"sysInfoDescr": "TRENDnet TEG-3284WS", "sysInfoFirmwareVersion": "1.00.003"})
+				info := map[string]string{"sysInfoDescr": "TRENDnet TEG-3284WS", "sysInfoFirmwareVersion": "1.00.003"}
+				if s.lagDescriptions != nil {
+					info["sysInfoObjectID"] = "1.3.6.1.4.1.28866.3.8"
+					info["sysInfoBootloaderVersion"] = "2.00.001"
+				}
+				result(info)
 			case "sysConfig":
 				result(map[string]int{"configCurrStartUpConfigID": 1})
 			case "stpProtocolSetting":
@@ -1244,6 +1271,11 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				lags := make([]map[string]any, 0, 8)
 				for i := 29; i <= 36; i++ {
 					lags = append(lags, map[string]any{"laPortChannelIfIndex": i, "laPortChannelMemberList": "00:00:00:00:00:00:00:00"})
+				}
+				if s.lagDescriptions != nil {
+					lags[0]["laPortChannelMode"] = "1"
+					lags[0]["laPortChannelMemberList"] = "60:00:00:00:00:00:00:00"
+					lags[0]["laPortChannelActivePortList"] = "40:00:00:00:00:00:00:00"
 				}
 				result(lags)
 			default:

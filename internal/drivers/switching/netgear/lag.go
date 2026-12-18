@@ -11,6 +11,16 @@ import (
 
 type lagMemberRow struct{ State *int }
 
+type lagConfigRow struct {
+	ID          string
+	Name        string
+	Description *string `json:"descp"`
+	Admin       *int
+	Type        *int    `json:"lagType"`
+	Active      *string `json:"actPort"`
+	Link        *int    `json:"lagState"`
+}
+
 func (d *device) lagMembers(ctx context.Context, slot int) ([]lagMemberRow, error) {
 	var group struct {
 		Index *int `json:"selLag"`
@@ -25,32 +35,57 @@ func (d *device) lagMembers(ctx context.Context, slot int) ([]lagMemberRow, erro
 	return group.Ports, nil
 }
 
-func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
-	var reply struct {
-		Ports []struct {
-			ID     string
-			Admin  *int
-			Type   *int    `json:"lagType"`
-			Active *string `json:"actPort"`
-		}
-	}
+func (d *device) lagConfig(ctx context.Context) ([]lagConfigRow, error) {
+	var reply struct{ Ports []lagConfigRow }
 	if err := d.get(ctx, "lag_cfg", &reply); err != nil {
 		return nil, err
 	}
 	if len(reply.Ports) != d.profile.lags {
 		return nil, errors.New("incomplete NETGEAR LAG configuration")
 	}
-	// lag_cfg carries native IDs and the active set. lag_mbr carries a
-	// positional bitmap of the configured physical members of each slot.
 	labels := d.portLabels[d.profile.ports:]
-	slots := make([]switches.LAG, len(labels))
-	configured := make(map[string]bool, d.profile.ports)
+	slots := make([]lagConfigRow, len(labels))
 	for _, row := range reply.Ports {
 		slot := slices.Index(labels, row.ID)
 		if slot < 0 || slots[slot].ID != "" || !enumValue(row.Admin, 2) || !enumValue(row.Type, 2) || row.Active == nil {
 			return nil, errors.New("invalid or duplicate NETGEAR LAG configuration")
 		}
-		group := switches.LAG{ID: row.ID, Mode: []string{"static", "lacp"}[*row.Type], ActiveMembers: []string{}}
+		slots[slot] = row
+	}
+	return slots, nil
+}
+
+func (d *device) InterfaceDescriptions(ctx context.Context) ([]switches.PortStatus, error) {
+	ports, err := d.PortStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slots, err := d.lagConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range slots {
+		status := switches.PortStatus{
+			Port: row.ID, Description: row.Description, Admin: []string{"Disabled", "Enabled"}[*row.Admin],
+		}
+		if enumValue(row.Link, 2) {
+			status.LinkUp = new(*row.Link == 1)
+		}
+		ports = append(ports, status)
+	}
+	return ports, nil
+}
+
+func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+	slots, err := d.lagConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// lag_mbr carries a positional bitmap of the configured members per slot.
+	out := make([]switches.LAG, 0, len(slots))
+	configured := make(map[string]bool, d.profile.ports)
+	for slot, row := range slots {
+		group := switches.LAG{ID: row.ID, Name: row.Name, Mode: []string{"static", "lacp"}[*row.Type], ActiveMembers: []string{}}
 		if *row.Admin == 0 {
 			group.Mode = "disabled"
 		}
@@ -78,10 +113,6 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		if len(active) != len(group.ActiveMembers) || (*row.Admin == 0 && len(active) != 0) {
 			return nil, errors.New("NETGEAR active LAG members disagree with configured membership")
 		}
-		slots[slot] = group
-	}
-	out := make([]switches.LAG, 0, len(slots))
-	for _, group := range slots {
 		if len(group.Members) != 0 {
 			out = append(out, group)
 		}

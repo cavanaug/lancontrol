@@ -307,9 +307,6 @@ func poePortLines(config switches.PoEConfig) []string {
 func showMirrorSessions(out io.Writer, rows []switches.MirrorSession) error {
 	table := shellio.NewTable(out, "Session", "Enabled", "Destination", "Destination ingress", "RX sources", "TX sources")
 	table.Column(0, shellio.Number)
-	table.Column(2, shellio.Interface)
-	table.Column(4, shellio.Interface)
-	table.Column(5, shellio.Interface)
 	for _, row := range rows {
 		table.Row(strconv.Itoa(row.ID), strconv.FormatBool(row.Enabled), physicalDisplayValue(row.DestinationPort),
 			strconv.FormatBool(row.DestinationIngress), physicalDisplayValue(strings.Join(row.RXSourcePorts, ",")),
@@ -320,7 +317,6 @@ func showMirrorSessions(out io.Writer, rows []switches.MirrorSession) error {
 
 func showPoEPorts(out io.Writer, rows []switches.PoEPort) error {
 	table := shellio.NewTable(out, "Port", "Admin enabled", "Effective enabled", "Status", "Limit mode", "Limit (W)", "Priority", "Schedule", "Draw (W)")
-	table.Column(0, shellio.Interface)
 	table.Column(5, shellio.Number)
 	table.Column(6, shellio.Number)
 	table.Column(8, shellio.Number)

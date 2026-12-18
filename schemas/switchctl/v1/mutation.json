@@ -135,7 +135,13 @@
         "description": {"type": "string"},
         "enabled": {"type": "boolean"},
         "admission": {"type": "string", "description": "Use all, tagged-only, or untagged-only where supported."},
-        "isolated": {"type": "boolean"}
+        "isolated": {"type": "boolean"},
+        "force": {"type": "boolean", "description": "Allow a description-only edit on a supported management uplink."}
+      },
+      "if": {"required": ["force"], "properties": {"force": {"const": true}}},
+      "then": {
+        "required": ["description"],
+        "properties": {"pvid": false, "enabled": false, "admission": false, "isolated": false}
       }
     },
     "cli_access": {

@@ -181,6 +181,7 @@ func (d *managementIPv4Draft) setNameServers(hosts []string, remove bool) {
 
 func showManagementIPv4(out io.Writer, current switches.ManagementIPv4) error {
 	table := shellio.NewTable(out, "Management IPv4", "Value")
+	table.Column(1, shellio.IPAddress)
 	table.Row("Interface", current.Interface)
 	table.Row("Mode", current.Mode)
 	for _, setting := range []struct {

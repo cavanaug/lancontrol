@@ -129,8 +129,7 @@ func xuiInput(scope *goquery.Selection, name string) (string, bool) {
 	return value, ok && input.Length() == 1
 }
 
-func findXUIRow(form *goquery.Selection, group, label string) (*goquery.Selection, string, error) {
-	table := form.Find("table#tbl1")
+func findXUIRow(table *goquery.Selection, group, keyColumn, label string) (*goquery.Selection, string, error) {
 	if table.Length() != 1 {
 		return nil, "", errors.New("incomplete NETGEAR configuration table")
 	}
@@ -138,14 +137,15 @@ func findXUIRow(form *goquery.Selection, group, label string) (*goquery.Selectio
 	var prefix string
 	var rowErr error
 	rows := table.ChildrenFiltered("tbody, thead").ChildrenFiltered("tr")
+	key := group + "_" + keyColumn
 	rows.Each(func(_ int, row *goquery.Selection) {
-		input := row.ChildrenFiltered(`[id="` + group + `_1"]`).Find(`input[type=hidden]`)
+		input := row.ChildrenFiltered(`[id="` + key + `"]`).Find(`input[type=hidden]`)
 		value, _ := input.Attr("value")
 		if input.Length() != 1 || strings.TrimSpace(value) != label {
 			return
 		}
 		name, _ := input.Attr("name")
-		p, ok := strings.CutSuffix(name, "v_"+group+"_1")
+		p, ok := strings.CutSuffix(name, "v_"+key)
 		if selected != nil || !ok || !xuiRowPrefix.MatchString(p) {
 			rowErr = errors.New("invalid NETGEAR configuration table row")
 			return

@@ -16,7 +16,10 @@ import (
 
 func (d *device) mutateInterface(ctx context.Context, intent switches.InterfaceIntent, apply bool) (switches.Result, error) {
 	index := interfaceNumber(intent.Port) - 1
-	if index < 0 || index >= physicalPorts {
+	if index >= physicalPorts {
+		return d.mutateLAGDescription(ctx, intent, index-physicalPorts, apply)
+	}
+	if index < 0 {
 		return switches.Result{}, switches.ErrInvalidRequest
 	}
 	before, err := d.readWriteState(ctx)
@@ -92,8 +95,7 @@ func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([
 	}
 	if intent.Description != nil {
 		description := *intent.Description
-		if len(description) > 64 || strings.TrimSpace(description) != description ||
-			strings.ContainsFunc(description, func(r rune) bool { return r < ' ' || r > '~' }) {
+		if !validInterfaceDescription(description) {
 			return nil, switches.ErrInvalidRequest
 		}
 		desired.Description = &description
@@ -106,8 +108,13 @@ func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([
 	return steps, nil
 }
 
+func validInterfaceDescription(description string) bool {
+	return len(description) <= 64 && strings.TrimSpace(description) == description &&
+		!strings.ContainsFunc(description, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
 func physicalPortForm(values url.Values, form *goquery.Selection, port, searchColumn string, columns ...string) (string, error) {
-	row, prefix, err := findXUIRow(form, "1_2", port)
+	row, prefix, err := findXUIRow(form.Find("table#tbl1"), "1_2", "1", port)
 	if err != nil {
 		return "", err
 	}

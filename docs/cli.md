@@ -79,6 +79,12 @@ will look familiar. [`show visual`](front-panel.md) adds a terminal view
 of the switch's physical ports. The main adjustment is how you start, review,
 and apply configuration changes.
 
+`show interfaces status` includes configured LAGs on profiles that report
+LAG membership. It shows the reported logical interface state when available
+and leaves unknown fields blank. Numeric group IDs without a separate logical
+interface identifier appear as `Po1`, `Po2`, and so on. `show port-channel
+dense` shows the configured and active members.
+
 | Task | Typical Cisco IOS / IOS XE | switchctl's EOS subset |
 | --- | --- | --- |
 | Start editing | `configure terminal` edits the running configuration. | `configure session [NAME]` stages edits without changing the switch. |
@@ -117,7 +123,12 @@ for the native workflows.
   or `switchctl command --verified-only --host HOST ...` to exclude draft
   profiles and local replay.
   The [typed JSON API](automation.md) is the contract for unattended automation.
-- **Live ports can be edited.** VLAN membership and physical interface
+- **Pretty tables use color for addresses and operational state.** IPv4
+  addresses are magenta, IPv6 addresses are bright blue, and MAC addresses
+  are muted yellow, all in regular weight. CIDR prefix lengths stay
+  neutral. Live links stand out; routine port IDs and configured on/off
+  values stay neutral.
+- **Live ports can be edited.** VLAN membership and traffic-affecting interface
   changes warn when an affected port is reported up, both on preview and on
   execution. The warning requires no acknowledgement. Profile-specific
   management, LAG, and VLAN/PVID protections still apply.
@@ -184,6 +195,49 @@ commit
 
 Use `show capabilities` for the settings available on the connected profile.
 
+### Port descriptions
+
+On the matched TRENDnet TEG/TPE-3102WS web profile, stage a description under
+`interface PORT`. Description-only edits on ordinary ports don't require
+`--force` and don't issue a live-traffic warning. To edit a description on a
+standalone management uplink, pass `--force` explicitly to each check and
+apply:
+
+```text
+configure session label
+interface 8
+ description uplink Core
+ exit
+commit --dry-run --force
+commit --force
+```
+
+For a one-shot edit, use `switchctl command --force --host HOST interface 8
+description "uplink Core"`; add `--dry-run` to preview. The override is
+fixture-tested and excluded by `--verified-only`. It doesn't bypass LAG,
+VLAN membership, or readback validation.
+
+On the stock TEG-3102WS `v1.00.16`, select `interface t1` through `interface t8`
+in a configuration session to stage `description TEXT` or `no description`.
+Preview with `commit --dry-run` and apply with `commit`. Only descriptions
+can be staged in that submode. The slot must be disabled and memberless;
+`--force` cannot override that requirement and `--verified-only` excludes
+these writes.
+
+On the TEG-3284WS `1.00.003`, select a configured LAG by its logical ID,
+for example `interface po1`. `description TEXT` sets the trailing
+`lag.desc-TEXT` field on all configured member ports; `no description`
+removes that field. `commit --dry-run` shows the member port description
+edits. `show interfaces description` only shows a LAG description when
+every member has the same nonempty suffix value. Port descriptions must
+still fit 32 characters. These writes are excluded by `--verified-only`.
+
+On the GS324T `1.0.0.43`, select `interface l1` through `interface l8` in a
+configuration session for `description TEXT` or `no description`. Preview
+with `commit --dry-run` and apply with `commit`. This edits the native
+LAG description without changing its name or membership. Applies are
+fixture-tested and excluded by `--verified-only`.
+
 ## Layer 2 services
 
 Use `show capabilities` to see what the connected switch exposes. The
@@ -233,6 +287,9 @@ port use the configured global trust mode; `no qos trust` disables trust on
 that port. Read neighbor, spanning-tree, aggregation, and loop
 state with `show lldp neighbors [detail]`, `show spanning-tree`,
 `show port-channel dense`, and `show loop-protection` where available.
+On the GS324T, `show port-channel dense` includes the vendor's LAG name.
+`show interfaces description` lists the logical LAG interfaces by ID with
+their descriptions alongside the physical ports.
 `show lldp local-info` reports the local chassis ID and system capabilities.
 `show jumbo-frames` reports a switch-wide Ethernet frame limit on supporting
 switches. It is separate from an interface L2 MTU.

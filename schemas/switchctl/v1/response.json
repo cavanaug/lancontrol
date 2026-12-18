@@ -55,7 +55,7 @@
         "additionalProperties": false,
         "required": ["code", "message", "ports"],
         "properties": {
-          "code": {"const": "live_port_change"},
+          "code": {"enum": ["live_port_change", "management_uplink_override"]},
           "message": {"type": "string"},
           "ports": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}
         }

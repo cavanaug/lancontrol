@@ -625,19 +625,27 @@ func validateStartupBackup(image []byte, model string) error {
 }
 
 func (s *session) checkFresh(ctx context.Context, before State, ports []int) error {
+	fresh, err := s.freshConfig(ctx, before)
+	if err != nil {
+		return err
+	}
+	return s.profile.checkPorts(fresh, ports)
+}
+
+func (s *session) freshConfig(ctx context.Context, before State) (State, error) {
 	if s.profile.draft {
 		if _, err := s.identify(ctx); err != nil {
-			return err
+			return State{}, err
 		}
 	}
 	fresh, err := s.read(ctx)
 	if err != nil {
-		return err
+		return State{}, err
 	}
 	if !sameConfig(before, fresh) {
-		return fmt.Errorf("%w: TRENDnet state changed before apply; refresh and start a fresh plan", ErrConflict)
+		return State{}, fmt.Errorf("%w: TRENDnet state changed before apply; refresh and start a fresh plan", ErrConflict)
 	}
-	return s.profile.checkPorts(fresh, ports)
+	return fresh, nil
 }
 
 func (p *profile) checkPorts(fresh State, ports []int) error {

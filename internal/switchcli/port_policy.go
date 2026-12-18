@@ -189,7 +189,6 @@ func portQoSLines(row switches.PortQoS) []string {
 
 func showStormControl(out io.Writer, rows []switches.StormControl) error {
 	table := shellio.NewTable(out, "Port", "Broadcast (kbps)", "Unknown multicast (kbps)", "Unknown unicast (kbps)")
-	table.Column(0, shellio.Interface)
 	table.Column(1, shellio.Number)
 	table.Column(2, shellio.Number)
 	table.Column(3, shellio.Number)
@@ -202,7 +201,6 @@ func showStormControl(out io.Writer, rows []switches.StormControl) error {
 
 func showPortQoS(out io.Writer, rows []switches.PortQoS) error {
 	table := shellio.NewTable(out, "Port", "CoS", "Trust enabled")
-	table.Column(0, shellio.Interface)
 	table.Column(1, shellio.Number)
 	for _, row := range rows {
 		table.Row(row.Port, strconv.Itoa(row.COS), strconv.FormatBool(row.Trust))

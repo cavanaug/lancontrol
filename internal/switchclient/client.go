@@ -423,6 +423,9 @@ func ValidateMutation(request Mutation) error {
 		if request.Action != "update" || port == nil || strings.TrimSpace(port.Port) == "" {
 			return ErrInvalidRequest
 		}
+		if port.Force && !port.DescriptionOnly() {
+			return ErrInvalidRequest
+		}
 		if port.PVID != nil && (*port.PVID < 1 || *port.PVID > 4094) {
 			return ErrInvalidRequest
 		}

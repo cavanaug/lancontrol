@@ -24,7 +24,7 @@ func (c *console) canConfigure() bool {
 func (c *console) canWrite() bool {
 	s := c.device.Services
 	return s.VLANEdit != nil || s.PortEdit != nil || s.LLDPWrite != nil || s.RSTPConfigWrite != nil ||
-		s.SystemSettingsWrite != nil ||
+		s.SystemSettingsWrite != nil || s.LogicalDescEdit != nil ||
 		s.RSTPPortWrite != nil || s.BPDUPassthroughWrite != nil || s.LoopConfigWrite != nil || s.LAGConfigWrite != nil || s.LACPWrite != nil ||
 		s.LACPPortWrite != nil || s.StormControlWrite != nil || s.IGMPConfigWrite != nil || s.MLDConfigWrite != nil ||
 		s.IGMPFastLeaveWrite != nil || s.MLDFastLeaveWrite != nil ||
@@ -48,6 +48,9 @@ func (c *console) exitConfiguration() {
 	if c.configSession != "" && c.configMode != "" {
 		c.configMode = ""
 		return
+	}
+	if c.logicalDescriptionSelected() {
+		c.configMode = ""
 	}
 	c.configuring = false
 }
@@ -104,7 +107,7 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 		}
 	case "end":
 		c.configuring = false
-		if c.configSession != "" {
+		if c.configSession != "" || c.logicalDescriptionSelected() {
 			c.configMode = ""
 		}
 		return true, nil
@@ -115,14 +118,24 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	case "show pending", "show session-config diffs":
 		c.showDraft(command == "show session-config diffs")
 		return true, nil
-	case "commit --dry-run", "commit check", "commit":
+	case "commit --dry-run", "commit check", "commit", "commit --force", "commit --dry-run --force", "commit --force --dry-run":
 		if !c.canConfigure() {
 			return true, c.unsupported(command)
 		}
-		return true, c.commit(ctx, command != "commit")
+		checkOnly := command == "commit check" || strings.Contains(command, " --dry-run")
+		return true, c.commit(ctx, checkOnly, strings.Contains(command, " --force"))
 	}
 	if !c.configuring {
 		return false, nil
+	}
+	if c.logicalDescriptionSelected() {
+		if strings.EqualFold(words[0], "show") {
+			return false, nil
+		}
+		if handled, err := c.configurePortDescription(ctx, words); handled {
+			return true, err
+		}
+		return true, errors.New("use description TEXT or no description on a logical interface; enter exit to select another target")
 	}
 	if handled, err := c.configureManagementIPv4(ctx, command, words); handled {
 		return true, err
@@ -161,9 +174,13 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	if handled, err := c.configurePortPolicy(ctx, words); handled {
 		return true, err
 	}
+	if handled, err := c.configurePortDescription(ctx, words); handled {
+		return true, err
+	}
 	_, policy := c.plan.(*portPolicyDraft)
 	_, settings := c.plan.(*settingsDraft)
-	if (policy || settings) && c.configMode == "config-if" &&
+	_, description := c.plan.(*portDescriptionDraft)
+	if (policy || settings || description) && c.configMode == "config-if" &&
 		(strings.HasPrefix(command, "switchport ") || strings.HasPrefix(command, "no switchport ")) {
 		if c.pending() {
 			return true, errors.New("finish the pending port policy change before editing switchport settings")
@@ -234,6 +251,18 @@ func (c *console) stageTarget(ctx context.Context, kind, number string) error {
 	var err error
 	mode := "config-vlan"
 	if kind == "interface" {
+		if editor := c.device.LogicalDescEdit; editor != nil {
+			before, err := editor.LogicalPortDescription(ctx, number)
+			switch {
+			case err == nil:
+				c.plan = c.newLogicalDescriptionDraft(before)
+				c.configMode = "config-if"
+				c.stagedTarget = "interface " + number
+				return nil
+			case !errors.Is(err, switches.ErrNotFound):
+				return err
+			}
+		}
 		if c.device.PortEdit == nil {
 			return c.unsupported("interface port configuration")
 		}
@@ -276,12 +305,29 @@ func (c *console) stageTarget(ctx context.Context, kind, number string) error {
 	return nil
 }
 
-func (c *console) commit(ctx context.Context, checkOnly bool) error {
+func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 	if c.configSession != "" && !c.configuring {
 		return fmt.Errorf("resume configuration session %s before committing", sessionDisplayValue(c.configSession))
 	}
 	if c.configSession == "" && c.configuring {
 		return errors.New("enter end before commit")
+	}
+	plan := c.plan
+	var forcedPort string
+	if force {
+		draft, ok := plan.(*portDescriptionDraft)
+		if !ok {
+			return errors.New("--force requires a staged interface description")
+		}
+		if draft.logical {
+			return errors.New("--force is not supported for logical interface descriptions")
+		}
+		forced := *draft.settingsDraft
+		intent := *forced.request.Interface
+		intent.Force = true
+		forced.request.Interface = &intent
+		plan = &forced
+		forcedPort = intent.Port
 	}
 	if !c.pending() {
 		if !checkOnly {
@@ -308,21 +354,27 @@ func (c *console) commit(ctx context.Context, checkOnly bool) error {
 	printLivePortWarning(c.out, c.device.LivePorts(ctx, affected))
 	if checkOnly {
 		c.showDraft(c.configSession != "")
-		if err := c.retryExpiredRead(ctx, func() error { return c.plan.Check(ctx) }); err != nil {
+		if err := c.retryExpiredRead(ctx, func() error { return plan.Check(ctx) }); err != nil {
 			return err
+		}
+		if forcedPort != "" {
+			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
 		}
 		fmt.Fprintln(c.out, "Commit check passed.")
 		return nil
 	}
-	attempted, err := c.plan.Apply(ctx)
+	attempted, err := plan.Apply(ctx)
 	if !attempted {
 		var retry bool
 		retry, err = c.renewExpiredSession(ctx, err)
 		if retry {
-			attempted, err = c.plan.Apply(ctx)
+			attempted, err = plan.Apply(ctx)
 		}
 	}
 	if attempted {
+		if forcedPort != "" {
+			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
+		}
 		c.closeConfigSession()
 		if err != nil && !errors.Is(err, switches.ErrApplyUncertain) {
 			err = fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)

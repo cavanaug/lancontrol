@@ -225,10 +225,12 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 						io.WriteString(w, ",")
 					}
 					admin, mode, up, active := 0, 0, 0, ""
+					name, description := "", ""
 					if i == 2 {
 						admin, mode, up, active = 1, 1, 1, "g2"
+						name, description = "labtrunk", "Lab backup"
 					}
-					fmt.Fprintf(w, `{"id":"l%d","admin":%d,"lagType":%d,"lagState":%d,"actPort":%q}`, i, admin, mode, up, active)
+					fmt.Fprintf(w, `{"id":"l%d","name":%q,"descp":%q,"admin":%d,"lagType":%d,"lagState":%d,"actPort":%q}`, i, name, description, admin, mode, up, active)
 				}
 				io.WriteString(w, `]}}`)
 			case "lag_mbr":
@@ -304,6 +306,19 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 			t.Errorf("%s: missing port description %q", port.Port, want)
 		}
 	}
+	t.Run("native logical descriptions", func(t *testing.T) {
+		if connection.InterfaceDescRead == nil {
+			t.Fatal("native logical descriptions unavailable")
+		}
+		rows, err := connection.InterfaceDescRead.InterfaceDescriptions(ctx)
+		if err != nil || len(rows) != 16 {
+			t.Fatalf("description inventory: %+v, %v", rows, err)
+		}
+		if row := rows[9]; row.Port != "l2" || row.Description == nil || *row.Description != "Lab backup" ||
+			row.LinkUp == nil || !*row.LinkUp {
+			t.Fatalf("native LAG description row: %+v", row)
+		}
+	})
 	neighbors, err := connection.LLDP.LLDPNeighbors(ctx)
 	if err != nil || len(neighbors) != 1 || neighbors[0].LocalPort != "g8" || neighbors[0].RemotePort != "g7" {
 		t.Fatalf("unexpected LLDP neighbors: %+v, %v", neighbors, err)
@@ -350,7 +365,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 			t.Fatal("live LAG membership unavailable")
 		}
 		groups, err := connection.LAG.LinkAggregation(ctx)
-		if err != nil || len(groups) != 1 || groups[0].ID != "l2" || groups[0].Mode != "lacp" ||
+		if err != nil || len(groups) != 1 || groups[0].ID != "l2" || groups[0].Name != "labtrunk" || groups[0].Mode != "lacp" ||
 			strings.Join(groups[0].Members, ",") != "g2,g3" || strings.Join(groups[0].ActiveMembers, ",") != "g2" {
 			t.Fatalf("unexpected LAG membership: %+v, %v", groups, err)
 		}

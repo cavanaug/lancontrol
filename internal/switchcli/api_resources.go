@@ -63,7 +63,7 @@ type apiWriteResource struct {
 
 var apiWrites = map[string]apiWriteResource{
 	"vlans":            {"vlan", []string{"vlan_id", "name", "tagged_ports", "untagged_ports"}},
-	"interfaces":       {"interface", []string{"port", "pvid", "description", "enabled", "admission", "isolated"}},
+	"interfaces":       {"interface", []string{"port", "pvid", "description", "enabled", "admission", "isolated", "force"}},
 	"vlan_mode":        {"vlan_mode", []string{"mode"}},
 	"telnet_cli":       {"telnet_cli", []string{"enabled"}},
 	"ssh_cli":          {"ssh_cli", []string{"enabled"}},

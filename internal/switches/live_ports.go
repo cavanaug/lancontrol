@@ -29,7 +29,7 @@ func VLANMembershipChanges(before, after VLAN) []string {
 func (c *Connection) LiveMutationPorts(ctx context.Context, request Mutation) []string {
 	switch request.Resource {
 	case "interface":
-		if request.Interface != nil {
+		if request.Interface != nil && !request.Interface.DescriptionOnly() {
 			return c.LivePorts(ctx, []string{request.Interface.Port})
 		}
 	case "vlan":
