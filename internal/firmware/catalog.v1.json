@@ -50,6 +50,33 @@
       ]
     },
     {
+      "vendor": "SODOLA",
+      "models": ["SL-SWTGW215AS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 5},
+        {"first": 6, "last": 6, "sfp": true}
+      ]
+    },
+    {
+      "vendor": "Horaco",
+      "models": ["ZX-SWTG124AS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 4},
+        {"first": 5, "last": 6, "sfp": true}
+      ]
+    },
+    {
+      "vendor": "Horaco",
+      "models": ["ZX-SWTGW218AS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8},
+        {"first": 9, "last": 9, "sfp": true}
+      ]
+    },
+    {
       "vendor": "TP-Link",
       "models": ["TL-SG108E"],
       "rates_mbps": [10, 100, 1000],
@@ -152,6 +179,24 @@
       "model": "SL-SWTGW218AS",
       "hardware": "V1.1",
       "qualified_firmware": "V1.9"
+    },
+    {
+      "vendor": "SODOLA",
+      "model": "SL-SWTGW215AS",
+      "hardware": "V1.1",
+      "qualified_firmware": "V1.3"
+    },
+    {
+      "vendor": "Horaco",
+      "model": "ZX-SWTG124AS",
+      "hardware": "V1.0",
+      "qualified_firmware": "V1.9"
+    },
+    {
+      "vendor": "Horaco",
+      "model": "ZX-SWTGW218AS",
+      "hardware": "V1.1",
+      "qualified_firmware": "V1.9.1"
     },
     {
       "vendor": "TP-Link",

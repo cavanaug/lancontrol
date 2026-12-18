@@ -5,8 +5,11 @@
 | Brand | Model | Support |
 | --- | --- | --- |
 | [GL.iNet](#glinet) | GL-MT6000 | **Tested** |
+| [Horaco](#hrui-smart-web-drafts) | ZX-SWTG124AS | Draft |
+| [Horaco](#hrui-smart-web-drafts) | ZX-SWTGW218AS | Draft |
 | [NETGEAR](#netgear) | GS308T | **Tested** |
 | [NETGEAR](#netgear) | GS324T | **Tested** |
+| [SODOLA](#hrui-smart-web-drafts) | SL-SWTGW215AS | Draft |
 | [SODOLA](#sodola) | SL-SWTGW218AS | **Tested** |
 | [TP-Link](#tp-link) | ES205G | Draft |
 | [TP-Link](#tp-link) | ES208G | Draft |
@@ -135,6 +138,45 @@ MACs, spanning tree, IGMP configuration and groups, and global and per-port
 loop protection. Backups can be inspected
 offline for VLANs and PVIDs. IPv4 reads cover DHCP mode and static configuration;
 the IP settings page has no DNS or verified DHCP lease fields.
+
+## HRUI Smart-Web drafts
+
+These exact identities use web login with a username and password. They read
+VLANs, PVIDs, frame admission, link and administrative state, packet counters,
+and configured LAGs. The [shared VLAN and interface writer](automation.md#sodola-vlan-and-interface-writes)
+supports VLAN create, rename, membership changes, delete, and physical-port PVID
+and frame-admission changes. `--verified-only` excludes these profiles.
+
+| Brand | Model | Reported hardware | Firmware | Native port layout |
+| --- | --- | --- | --- | --- |
+| Horaco | ZX-SWTG124AS | `V1.0` | `V1.9` | Copper `1`–`4`, SFP+ `5`–`6` |
+| Horaco | ZX-SWTGW218AS | `V1.1` | `V1.9.1` | Copper `1`–`8`, SFP+ `9` |
+| SODOLA | SL-SWTGW215AS | `V1.1` | `V1.3` | Copper `1`–`5`, SFP+ `6` |
+
+The two six-port profiles use the login, authenticated system info, and native
+tables observed in locally emulated stock flash images:
+[ZX-SWTG124AS](https://github.com/up-n-atom/SWTG118AS/tree/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG124AS-SW_V1.9-PCB_V2.0)
+and [SL-SWTGW215AS](https://github.com/up-n-atom/SWTG118AS/tree/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG115AS-v2.0).
+Both passed CLI snapshot, counter read, and VLAN dry-run checks in emulation.
+The SL-SWTGW215AS table reports static trunk membership without active member
+status. For ZX-SWTGW218AS, the
+[stock V1.9.1 update for V1.1](https://github.com/danieltwagner/switch-firmware/blob/4c8c6e2/horaco-zx-SWTGW218AS_0425-hw1.1-v1.9.1.bin)
+supplies the native pages; a standalone update image boots with a generic
+`RTL8373` identity, which the driver does not accept. The
+[web manual](https://manuals.plus/m/eaca22a6a0a1d39bea9c9ccb86a0d7377de7294c2456629516e984a070e8a675)
+shows the reported model and hardware revision, and the [exporter report](https://github.com/pvelati/cheap-switch-exporter/issues/19)
+corroborates classic login and counter behavior without recording a firmware version.
+The ZX-SWTGW218AS V1.9.1 login title and authenticated identity are inferred
+from these sources and exercised by a synthetic fixture; a matching hardware
+capture is still needed.
+
+Writes and readback are fixture-tested; hardware apply, frame filtering on the
+wire, flash persistence, and backups are unverified. The builds in the table
+describe what this driver admits and are not upgrade or downgrade recommendations.
+When reporting results, include the model, hardware and firmware from System
+Information, the command and error, and the affected port and VLAN IDs. For an
+apply, include the preview and observed readback. Remove credentials, tokens,
+MAC addresses, and management addresses from reports.
 
 ## TP-Link
 

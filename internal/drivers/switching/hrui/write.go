@@ -295,13 +295,13 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	identity, err := p.device.readIdentity(ctx)
+	identity, mac, err := p.device.readSystemInfo(ctx)
 	if err != nil {
 		return "", nil, err
 	}
 	profile, err := matchProfile(profiles, p.device.profile.title, identity)
-	if err != nil || profile != p.device.profile {
-		return "", nil, fmt.Errorf("%w: authenticated SODOLA identity changed", switches.ErrConflict)
+	if err != nil || profile != p.device.profile || p.device.mac == "" || mac != p.device.mac {
+		return "", nil, fmt.Errorf("%w: could not verify the original %s identity", switches.ErrConflict, p.device.identity.Model)
 	}
 	if len(affected) != 0 {
 		if err := p.device.checkWritePorts(ctx, affected); err != nil {
@@ -316,11 +316,6 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 	}
 	if !p.before.equal(current) {
 		return "", nil, fmt.Errorf("%w: stale plan: running VLANs or PVIDs changed; stage a fresh plan", switches.ErrConflict)
-	}
-	if len(affected) != 0 {
-		if err := p.device.checkWritePorts(ctx, affected); err != nil {
-			return "", nil, err
-		}
 	}
 	return path, form, nil
 }
@@ -342,13 +337,18 @@ func (p *Plan) apply(ctx context.Context, lockDir string) (bool, error) {
 	if err := os.MkdirAll(lockDir, 0700); err != nil {
 		return false, fmt.Errorf("create apply lock directory: %w", err)
 	}
-	lock := flock.New(filepath.Join(lockDir, "sodola-apply.lock"))
+	lockName := "hrui-" + strings.ReplaceAll(p.device.mac, ":", "") + ".lock"
+	if p.device.identity.Model == "SL-SWTGW218AS" {
+		// Keep coordinating with older switchctl builds on this controller.
+		lockName = "sodola-apply.lock"
+	}
+	lock := flock.New(filepath.Join(lockDir, lockName))
 	locked, err := lock.TryLock()
 	if err != nil {
 		return false, fmt.Errorf("take apply lock: %w", err)
 	}
 	if !locked {
-		return false, fmt.Errorf("%w: another SODOLA commit is in progress on this controller", switches.ErrConflict)
+		return false, fmt.Errorf("%w: another commit is in progress for this switch", switches.ErrConflict)
 	}
 	defer lock.Unlock()
 	path, form, err := p.prepare(ctx)

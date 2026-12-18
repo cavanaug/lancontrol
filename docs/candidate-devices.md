@@ -74,10 +74,22 @@ coverage, not retail sales rankings.
 - **NETGEAR Smart Managed Pro:** GS310TP, GS108Tv3, GS110TPv3, GS716T, GS724T,
   GS748T. Check the exact revision and native CLI first, then compare with
   the GS308T web driver.
-- **SODOLA/HRUI Smart-Web:** SL-SWTGW215AS, SL-SWTG124AS, SL-SWTGW2216AS,
+- **SODOLA/HRUI Smart-Web:** Other builds of SL-SWTGW215AS, plus SL-SWTG124AS, SL-SWTGW2216AS,
   SL-SWTGW2224AS, SL-SWTGW2C8F and the SL902-SWTGW215AS/218AS/124AS variants.
   Compare authenticated identity, login/session semantics, VLAN payloads,
-  and port layout with the supported SODOLA profile.
+  and port layout with the [existing HRUI profiles](supported-devices.md#hrui-smart-web-drafts).
+- **Other HRUI exporter devices:** The [cheap-switch-exporter matrix](https://github.com/pvelati/cheap-switch-exporter/blob/05d68e0/COMPATIBILITY.md)
+  provides telemetry leads for Horaco ZX-SWTGW215AS, HC-SWTGW218AS and
+  HC-SWTGW124AS, Lianguo ZX-SWTGW215AS, Ampcom WAMJHJ-8125MNG, and KeepLink
+  KP-9000-9XHPML-X. These use standalone web management; native CLI coverage is
+  unknown. Lianguo V1.9.1 uses a matching
+  [per-port STP table](https://github.com/pvelati/cheap-switch-exporter/pull/40);
+  its authenticated system identity and VLAN/PVID pages are still needed.
+  [Horaco HC-SWTGW218AS V200.2.4](https://github.com/pvelati/cheap-switch-exporter/pull/31)
+  has a different UI and split byte counters without the classic bad-packet
+  fields. KeepLink's exporter report also uses a `/menu.cgi` Referer and split
+  packet counters. Goodtop ZX310S-8T2XS JSON and UGREEN CM933 Reasy use other
+  protocols.
 
 ## Offer evidence or propose another device
 

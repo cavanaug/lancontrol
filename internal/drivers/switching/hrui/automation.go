@@ -57,7 +57,7 @@ func (d *Device) interfaceStatus(ctx context.Context, port string) (switches.Por
 			return row, nil
 		}
 	}
-	return switches.PortStatus{}, fmt.Errorf("SODOLA status is missing port %s", port)
+	return switches.PortStatus{}, fmt.Errorf("%s status is missing port %s", d.identity.Model, port)
 }
 
 func (d *Device) planVLAN(ctx context.Context, action string, intent *switches.VLANIntent) (*Plan, error) {

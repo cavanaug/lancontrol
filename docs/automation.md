@@ -581,9 +581,10 @@ one or more native writes may already have taken effect.
 
 ### SODOLA VLAN and interface writes
 
-On the qualified SL-SWTGW218AS, VLAN names are 1–16 printable ASCII
-characters without surrounding spaces. Membership and interface changes use
-physical ports `1`–`9`. Interface writes support PVID and frame admission.
+The qualified SL-SWTGW218AS and the [draft HRUI Smart-Web profiles](supported-devices.md#hrui-smart-web-drafts)
+share this writer. VLAN names are 1–16 printable ASCII characters without
+surrounding spaces. Membership and interface changes use the physical ports
+listed for each model. Interface writes support PVID and frame admission.
 
 Affected ports must have a known link state, and the switch must have no
 configured link aggregates when changing physical ports. A VLAN containing

@@ -7,13 +7,32 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/gofrs/flock"
+
+	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
+
+type writeFixtureProfile struct {
+	brand, model, hardware, firmware string
+	ports                            int
+	staticTrunks                     bool
+}
+
+var sodolaWriteFixture = writeFixtureProfile{"SODOLA", "SL-SWTGW218AS", "V1.1", "V1.9", 9, false}
+
+var draftWriteFixtures = []writeFixtureProfile{
+	{"Horaco", "ZX-SWTGW218AS", "V1.1", "V1.9.1", 9, false},
+	{"Horaco", "ZX-SWTG124AS", "V1.0", "V1.9", 6, false},
+	{"SODOLA", "SL-SWTGW215AS", "V1.1", "V1.3", 6, true},
+}
 
 // This fixture includes the same form endpoints, zero-based port IDs, and
 // two-row link status headings observed on the physical switch.
@@ -25,7 +44,11 @@ func writeFixture(t *testing.T) (*Device, *writeSwitch) {
 
 func writeConnectionFixture(t *testing.T) (*switches.Connection, *writeSwitch) {
 	t.Helper()
-	state := &writeSwitch{pvid: 1, admission: "All"}
+	return openWriteFixture(t, &writeSwitch{profile: sodolaWriteFixture, pvid: 1, admission: "All"})
+}
+
+func openWriteFixture(t *testing.T, state *writeSwitch) (*switches.Connection, *writeSwitch) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(state.serve))
 	t.Cleanup(server.Close)
 	conn, err := Connect(context.Background(), server.URL, true, func(bool) (string, string, error) {
@@ -40,6 +63,7 @@ func writeConnectionFixture(t *testing.T) (*switches.Connection, *writeSwitch) {
 
 type writeSwitch struct {
 	mu             sync.Mutex
+	profile        writeFixtureProfile
 	posts          int
 	vlanName       string
 	untagged       bool
@@ -51,6 +75,11 @@ type writeSwitch struct {
 	editAtLinkRead bool
 	riseAtVLANRead bool
 	linkRead       bool
+	missingPort    bool
+	configuredLAG  bool
+	replacedMAC    bool
+	editAfterVLAN  bool
+	validatedVLAN  bool
 }
 
 func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
@@ -61,18 +90,32 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			io.WriteString(w, "<html>Signed in</html>")
 		} else {
-			io.WriteString(w, loginForm)
+			io.WriteString(w, strings.Replace(loginForm, sodolaWriteFixture.model, s.profile.model, 1))
 		}
 	case "/info.cgi":
-		io.WriteString(w, systemPage)
+		page := strings.NewReplacer(
+			sodolaWriteFixture.model, s.profile.model,
+			sodolaWriteFixture.hardware, s.profile.hardware,
+			sodolaWriteFixture.firmware, s.profile.firmware,
+		).Replace(systemPage)
+		if s.replacedMAC {
+			page = strings.Replace(page, "00:11:22:33:44:55", "02:00:00:00:00:02", 1)
+		}
+		io.WriteString(w, page)
 	case "/vlan.cgi?page=static":
 		if r.Method == http.MethodPost {
 			s.posts++
 			membership := r.FormValue("vlanPort_2")
 			if r.FormValue("vid") != "120" || (membership != "1" && membership != "0") ||
-				r.FormValue("vlanPort_0") != "2" || r.FormValue("vlanPort_8") != "2" {
+				len(r.PostForm) != s.profile.ports+2 {
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			for port := 0; port < s.profile.ports; port++ {
+				if port != 2 && r.FormValue(fmt.Sprintf("vlanPort_%d", port)) != "2" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 			}
 			if !s.ignoreWrite {
 				s.vlanName = r.FormValue("name")
@@ -84,8 +127,11 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 		if s.riseAtVLANRead && s.linkRead {
 			s.active = true
 		}
-		io.WriteString(w, `<form name="formVlanStatus"><table><tr><th>VLAN</th><th>Name</th><th>Members</th><th>Tagged</th><th>Untagged</th></tr>
-<tr><td>1</td><td></td><td>1-9</td><td>-</td><td>1-9</td></tr>`)
+		if s.editAfterVLAN {
+			s.validatedVLAN = true
+		}
+		fmt.Fprintf(w, `<form name="formVlanStatus"><table><tr><th>VLAN</th><th>VLAN Name</th><th>Member Ports</th><th>Tagged Ports</th><th>Untagged Ports</th></tr>
+<tr><td>1</td><td></td><td>1-%d</td><td>-</td><td>1-%d</td></tr>`, s.profile.ports, s.profile.ports)
 		if s.vlanName != "" {
 			tagged, untagged := "3", "-"
 			if s.untagged {
@@ -126,7 +172,10 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		io.WriteString(w, `<table><tr><th>Port</th><th>PVID</th><th>Accepted Frame Type</th></tr>`)
-		for i := 1; i <= 9; i++ {
+		for i := 1; i <= s.profile.ports; i++ {
+			if s.missingPort && i == s.profile.ports {
+				break
+			}
 			pvid, admission := 1, "All"
 			if i == 3 {
 				pvid, admission = s.pvid, s.admission
@@ -138,12 +187,20 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		io.WriteString(w, "</table>")
 	case "/trunk.cgi":
-		io.WriteString(w, `<table><tr><th>Group ID</th><th>Type</th><th>Member port</th><th>Aggregated Port</th></tr></table>`)
+		if s.profile.staticTrunks {
+			io.WriteString(w, `<form method="post" action="/trunk.cgi?page=group_remove"><table><tr><th>Group ID</th><th>Port</th><th>Select</th></tr>`)
+			if s.configuredLAG {
+				io.WriteString(w, `<tr><td>Trunk1</td><td>1,3</td><td><input type="checkbox" name="remove_1"></td></tr>`)
+			}
+			io.WriteString(w, `</table></form>`)
+		} else {
+			io.WriteString(w, `<table><tr><th>Group ID</th><th>Type</th><th>Member port</th><th>Aggregated Port</th></tr></table>`)
+		}
 	case "/port.cgi":
 		io.WriteString(w, `<table><tr><th>Port</th><th>State</th><th colspan="2">Speed/Duplex</th><th colspan="2">Flow Control</th></tr><tr><th>Config</th><th>Actual</th><th>Config</th><th>Actual</th></tr>`)
-		for i := 1; i <= 9; i++ {
+		for i := 1; i <= s.profile.ports; i++ {
 			actual := "Link Down"
-			if i == 9 || (i == 3 && s.active) {
+			if i == s.profile.ports || (i == 3 && s.active) {
 				actual = "10GFull"
 			}
 			admin := "Enable"
@@ -157,6 +214,15 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 		if s.editAtLinkRead {
 			s.vlanName = "other change"
 		}
+		if s.validatedVLAN {
+			s.alterPVID = true
+		}
+	case "/port.cgi?page=stats":
+		io.WriteString(w, `<table><tr><th>Port</th><th>State</th><th>Link Status</th><th>TxGoodPkt</th><th>TxBadPkt</th><th>RxGoodPkt</th><th>RxBadPkt</th></tr>`)
+		for i := 1; i <= s.profile.ports; i++ {
+			fmt.Fprintf(w, "<tr><td>Port %d</td><td>Enable</td><td>Link Down</td><td>10</td><td>1</td><td>20</td><td>2</td></tr>", i)
+		}
+		io.WriteString(w, "</table>")
 	default:
 		http.NotFound(w, r)
 	}
@@ -169,11 +235,37 @@ func (s *writeSwitch) inspect() (int, string) {
 }
 
 func TestAutomationVLANAndInterfaceChanges(t *testing.T) {
-	conn, state := writeConnectionFixture(t)
+	for _, profile := range append([]writeFixtureProfile{sodolaWriteFixture}, draftWriteFixtures...) {
+		t.Run(profile.model, func(t *testing.T) {
+			conn, state := openWriteFixture(t, &writeSwitch{profile: profile, pvid: 1, admission: "All"})
+			testAutomationVLANAndInterfaceChanges(t, conn, state)
+		})
+	}
+}
+
+func testAutomationVLANAndInterfaceChanges(t *testing.T, conn *switches.Connection, state *writeSwitch) {
+	t.Helper()
+	profile := state.profile
+	want := switches.Identity{Brand: profile.brand, Model: profile.model, Hardware: profile.hardware, Firmware: profile.firmware}
+	if conn.Session.Identity() != want || conn.Draft != (profile != sodolaWriteFixture) {
+		t.Fatalf("identity %+v, draft %t; want %+v, draft %t", conn.Session.Identity(), conn.Draft, want, profile != sodolaWriteFixture)
+	}
+	if conn.Draft && (conn.Backup != nil || conn.ManagementIPv4Read != nil) {
+		t.Fatal("draft inherited unrelated SODOLA services")
+	}
 	if conn.VLANWrite == nil || conn.InterfaceWrite == nil {
-		t.Fatal("SODOLA profile did not bind the automation write services")
+		t.Fatal("profile did not bind the automation write services")
 	}
 	ctx := context.Background()
+	if conn.Draft {
+		if conn.Counters == nil {
+			t.Fatal("draft did not bind classic packet counters")
+		}
+		counters, err := conn.Counters.PortCounters(ctx)
+		if err != nil || len(counters) != profile.ports || counters[len(counters)-1].RXBad != 2 {
+			t.Fatalf("counters = %+v, %v", counters, err)
+		}
+	}
 	name := "Lab"
 	port3, empty := []string{"3"}, []string{}
 	request := switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 120, Name: &name, Tagged: &port3}}
@@ -230,6 +322,138 @@ func TestAutomationVLANAndInterfaceChanges(t *testing.T) {
 	}
 	if posts, name := state.inspect(); posts != 5 || name != "" {
 		t.Fatalf("unexpected final state: %d writes, VLAN %q", posts, name)
+	}
+}
+
+func TestDraftProfileAdmission(t *testing.T) {
+	profile := draftWriteFixtures[0]
+	for _, tc := range []struct {
+		name         string
+		hardware     string
+		firmware     string
+		missingPort  bool
+		verifiedOnly bool
+	}{
+		{"wrong hardware", "V1.0", "V1.9.1", false, false},
+		{"wrong firmware", "V1.1", "V200.2.4", false, false},
+		{"wrong port layout", "V1.1", "V1.9.1", true, false},
+		{"verified only", "V1.1", "V1.9.1", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &writeSwitch{profile: profile, pvid: 1, admission: "All", missingPort: tc.missingPort}
+			state.profile.hardware, state.profile.firmware = tc.hardware, tc.firmware
+			server := httptest.NewServer(http.HandlerFunc(state.serve))
+			t.Cleanup(server.Close)
+			ctx := t.Context()
+			if tc.verifiedOnly {
+				ctx = webmgmt.WithVerifiedOnly(ctx)
+			}
+			conn, err := Connect(ctx, server.URL, true, func(bool) (string, string, error) {
+				if tc.verifiedOnly {
+					t.Error("draft-only login title prompted for credentials")
+				}
+				return "lab-admin", "demo", nil
+			})
+			if conn != nil || !errors.Is(err, switches.ErrUnsupported) {
+				t.Fatalf("connection = %v, error = %v; want unsupported", conn, err)
+			}
+		})
+	}
+}
+
+func TestOlderDraftFirmwareHasNoUpgradeRecommendation(t *testing.T) {
+	profile := draftWriteFixtures[2]
+	profile.firmware = "V1.2"
+	state := &writeSwitch{profile: profile, pvid: 1, admission: "All"}
+	server := httptest.NewServer(http.HandlerFunc(state.serve))
+	t.Cleanup(server.Close)
+	conn, err := Connect(t.Context(), server.URL, true, func(bool) (string, string, error) {
+		return "lab-admin", "demo", nil
+	})
+	var outdated *firmware.Outdated
+	if conn != nil || !errors.Is(err, switches.ErrUnsupported) || errors.As(err, &outdated) {
+		t.Fatalf("older draft firmware: connection %v, error %v; want unsupported without upgrade advice", conn, err)
+	}
+}
+
+func TestStaticTrunkBlocksPhysicalVLANChange(t *testing.T) {
+	state := &writeSwitch{profile: draftWriteFixtures[2], pvid: 1, admission: "All", configuredLAG: true}
+	conn, _ := openWriteFixture(t, state)
+	groups, err := conn.LAG.LinkAggregation(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].ID != "Trunk1" || groups[0].Mode != "Static" ||
+		!reflect.DeepEqual(groups[0].Members, []string{"1", "3"}) || len(groups[0].ActiveMembers) != 0 {
+		t.Fatalf("static trunks = %+v, %v", groups, err)
+	}
+	name, tagged := "Lab", []string{"3"}
+	request := switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 120, Name: &name, Tagged: &tagged}}
+	if _, err := conn.VLANWrite.Mutate(t.Context(), request, true); !errors.Is(err, switches.ErrConflict) {
+		t.Fatalf("write with a configured trunk = %v; want conflict", err)
+	}
+	if posts, _ := state.inspect(); posts != 0 {
+		t.Fatalf("write with a configured trunk sent %d POSTs", posts)
+	}
+}
+
+func TestDraftApplyRejectsReplacementWithSameModel(t *testing.T) {
+	state := &writeSwitch{profile: draftWriteFixtures[0], pvid: 1, admission: "All"}
+	conn, _ := openWriteFixture(t, state)
+	plan, err := conn.Session.(*Device).EditVLAN(t.Context(), 120, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.SetName("Lab"); err != nil {
+		t.Fatal(err)
+	}
+	state.mu.Lock()
+	state.replacedMAC = true
+	state.mu.Unlock()
+	if attempted, err := plan.apply(t.Context(), t.TempDir()); attempted || !errors.Is(err, switches.ErrConflict) {
+		t.Fatalf("replacement apply attempted = %t, error = %v; want conflict before write", attempted, err)
+	}
+}
+
+func TestVerifiedSODOLAApplyHonorsLegacyLock(t *testing.T) {
+	device, state := writeFixture(t)
+	plan, err := device.EditVLAN(t.Context(), 120, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.SetName("Lab"); err != nil {
+		t.Fatal(err)
+	}
+	lockDir := t.TempDir()
+	lock := flock.New(filepath.Join(lockDir, "sodola-apply.lock"))
+	if locked, err := lock.TryLock(); err != nil || !locked {
+		t.Fatalf("could not take legacy lock: %t, %v", locked, err)
+	}
+	t.Cleanup(func() { _ = lock.Unlock() })
+	if attempted, err := plan.apply(t.Context(), lockDir); attempted || !errors.Is(err, switches.ErrConflict) {
+		t.Fatalf("apply while legacy lock held: attempted %t, error %v", attempted, err)
+	}
+	if posts, _ := state.inspect(); posts != 0 {
+		t.Fatalf("apply while legacy lock held sent %d POSTs", posts)
+	}
+}
+
+func TestVLANCommitDoesNotReadPortStatusAfterCheckingBaseline(t *testing.T) {
+	device, state := writeFixture(t)
+	plan, err := device.EditVLAN(t.Context(), 120, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.SetName("Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.SetMembers(true, []string{"3"}); err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent PVID change occurs if another link status request opens
+	// a gap between the fresh VLAN/PVID snapshot and the write.
+	state.mu.Lock()
+	state.editAfterVLAN = true
+	state.mu.Unlock()
+	if attempted, err := plan.apply(t.Context(), t.TempDir()); !attempted || err != nil {
+		t.Fatalf("apply with no intervening change expected: attempted %t, error %v", attempted, err)
 	}
 }
 

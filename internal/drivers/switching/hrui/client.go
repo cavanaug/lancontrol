@@ -40,7 +40,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	return &switches.Connection{Session: device, Family: Family, Services: device.profile.services(device)}, nil
+	return &switches.Connection{
+		Session: device, Family: Family, Draft: device.profile.draft, Services: device.profile.services(device),
+	}, nil
 }
 
 // Open identifies the login page before sending credentials, then checks the
@@ -83,7 +85,7 @@ func (d *Device) RenewSession(ctx context.Context, credentials switches.Credenti
 	}
 	if fresh.identity != d.identity || d.mac == "" || fresh.mac != d.mac {
 		fresh.Close()
-		return fmt.Errorf("%w: could not verify the original SODOLA identity", switches.ErrConflict)
+		return fmt.Errorf("%w: could not verify the original %s identity", switches.ErrConflict, d.identity.Model)
 	}
 	d.Close()
 	d.client = fresh.client
@@ -103,11 +105,15 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 	}
 	login := page.Find("form[name='login'][method='post'][action='login.cgi'], form[name='login'][method='post'][action='/login.cgi']")
 	title := strings.TrimSpace(page.Find("title").Text())
-	if !recognizedTitle(title) || login.Length() != 1 ||
+	if !recognizedTitle(title, false) || login.Length() != 1 ||
 		login.Find("input[name='username']").Length() != 1 ||
 		login.Find("input[name='password']").Length() != 1 ||
 		login.Find("input[name='Response']").Length() != 1 {
 		return switches.ErrNoMatch
+	}
+	verifiedOnly := webmgmt.VerifiedOnly(ctx)
+	if verifiedOnly && !recognizedTitle(title, true) {
+		return fmt.Errorf("%w: --verified-only excludes draft profiles", switches.ErrUnsupported)
 	}
 
 	username, password, err := credentials(true)
@@ -142,14 +148,20 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 	if err != nil {
 		return err
 	}
+	if verifiedOnly && d.profile.draft {
+		return fmt.Errorf("%w: --verified-only excludes draft profiles", switches.ErrUnsupported)
+	}
+	if d.profile.draft {
+		if mac == "" {
+			return fmt.Errorf("%w: %s did not report a valid MAC address", switches.ErrUnsupported, identity.Model)
+		}
+		if _, err := d.PortVLANs(ctx); err != nil {
+			return fmt.Errorf("%w: %s port VLAN layout: %w", switches.ErrUnsupported, identity.Model, err)
+		}
+	}
 	d.identity = d.profile.identity
 	d.mac = mac
 	return nil
-}
-
-func (d *Device) readIdentity(ctx context.Context) (Identity, error) {
-	id, _, err := d.readSystemInfo(ctx)
-	return id, err
 }
 
 func (d *Device) readSystemInfo(ctx context.Context) (Identity, string, error) {

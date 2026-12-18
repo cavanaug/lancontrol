@@ -154,7 +154,13 @@ func (d *Device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tableRows(page, "Group ID", "Type", "Member port", "Aggregated Port")
+	columns := []string{"Group ID", "Type", "Member port", "Aggregated Port"}
+	memberColumn := 2
+	if d.profile.staticTrunks {
+		columns = []string{"Group ID", "Port", "Select"}
+		memberColumn = 1
+	}
+	rows, err := tableRows(page, columns...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,24 +169,30 @@ func (d *Device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 	for _, row := range rows.Slice(1, rows.Length()).EachIter() {
 		cells := row.ChildrenFiltered("td")
 		id, ok := d.portLabel(cellText(cells, 0))
-		members, memberErr := d.portList(cellText(cells, 2))
-		active, activeErr := d.portList(cellText(cells, 3))
-		if cells.Length() < 4 || !ok || !strings.HasPrefix(id, "Trunk") || memberErr != nil ||
-			activeErr != nil || len(members) == 0 || seen[id] {
+		members, memberErr := d.portList(cellText(cells, memberColumn))
+		if cells.Length() < len(columns) || !ok || !strings.HasPrefix(id, "Trunk") || memberErr != nil ||
+			len(members) == 0 || seen[id] {
 			return nil, errors.New("invalid or duplicate link aggregation row")
 		}
-		for _, port := range active {
-			if !slices.Contains(members, port) {
-				return nil, errors.New("aggregated port is not a configured group member")
+		group := switches.LAG{ID: id, Mode: "Static", Members: members}
+		if !d.profile.staticTrunks {
+			group.Mode = cellText(cells, 1)
+			active, err := d.portList(cellText(cells, 3))
+			if err != nil {
+				return nil, fmt.Errorf("invalid aggregated ports: %w", err)
 			}
+			for _, port := range active {
+				if !slices.Contains(members, port) {
+					return nil, errors.New("aggregated port is not a configured group member")
+				}
+			}
+			if active == nil {
+				active = []string{}
+			}
+			group.ActiveMembers = active
 		}
 		seen[id] = true
-		if active == nil {
-			active = []string{}
-		}
-		groups = append(groups, switches.LAG{
-			ID: id, Mode: cellText(cells, 1), Members: members, ActiveMembers: active,
-		})
+		groups = append(groups, group)
 	}
 	return groups, nil
 }
