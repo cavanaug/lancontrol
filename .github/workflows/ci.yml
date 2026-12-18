@@ -165,6 +165,52 @@ jobs:
           path: ${{ runner.temp }}/wifictl-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
+  windows:
+    name: Build and smoke test (windows-amd64)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Verify native transports and replay
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((go env GOHOSTOS) -ne 'windows' -or (go env GOHOSTARCH) -ne 'amd64') {
+            throw 'Expected a native Windows amd64 runner'
+          }
+          ssh.exe -V
+          go vet -mod=readonly ./...
+          go test -mod=readonly -count=1 ./cmd/switchctl ./internal/transport/openwrtssh
+          go test -mod=readonly -count=1 -run 'TestRemoteDiagnosticsReads|TestCancelTelnetLoginClosesSocket|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
+            ./internal/drivers/switching ./internal/drivers/switching/netgear ./internal/drivers/switching/trendnetrpc
+      - name: Build and smoke test both executables
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go build -mod=readonly -trimpath -o switchctl.exe ./cmd/switchctl
+          go build -mod=readonly -trimpath -o wifictl.exe ./cmd/wifictl
+          if ((.\switchctl.exe --version) -notmatch '^switchctl v\d+\.\d+\.\d+\+dev$') {
+            throw 'Unexpected switchctl version'
+          }
+          if ((.\wifictl.exe --version) -notmatch '^wifictl v\d+\.\d+\.\d+\+dev$') {
+            throw 'Unexpected wifictl version'
+          }
+          $replay = 'internal/drivers/wireless/omada/testdata/eap773-v2'
+          $wlans = .\wifictl.exe api wlans --replay $replay | ConvertFrom-Json
+          if ($wlans.api_version -ne 1 -or $wlans.data.Count -ne 3) {
+            throw 'Unexpected wifictl replay response'
+          }
+          $shellOutput = @('show wlans', 'exit') | .\wifictl.exe shell connect --replay $replay
+          if (-not ($shellOutput -match '^fixture-5g\s')) {
+            throw 'Expected the fixture WLAN in shell output'
+          }
+
   release:
     name: Prepare a draft release
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')

@@ -2,10 +2,8 @@ package openwrtssh
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -15,25 +13,24 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/scrapli/scrapligo/v2/cli"
-	"github.com/scrapli/scrapligo/v2/logging"
-	"github.com/scrapli/scrapligo/v2/options"
 )
-
-//go:embed shell.yaml
-var shellProfile []byte
 
 const readTimeout = 8 * time.Second
 const commandBegin = "switchctl-begin"
 const commandEnd = "switchctl-end:"
+const maxOutput = 2 << 20
 
 const defaultSSHPort = 22
+
+type readShell interface {
+	readFrame(context.Context, string, string) (string, error)
+	close()
+}
 
 // Session serializes framed reads from one OpenWrt SSH shell.
 type Session struct {
 	mu                 sync.Mutex
-	cli                *cli.Cli
+	shell              readShell
 	binary, host, user string
 	port               uint16
 }
@@ -45,34 +42,17 @@ const sshPolicy = "-o BatchMode=yes -o PreferredAuthentications=publickey " +
 // Dial opens a shell with strict host-key checking and public-key authentication.
 // Callers must validate host and user before calling Dial. A zero port uses 22.
 func Dial(ctx context.Context, host, user string, port uint16) (*Session, error) {
-	binary, err := exec.LookPath("ssh")
+	binary, err := exec.LookPath(sshExecutable)
 	if err != nil {
-		return nil, errors.New("OpenWrt SSH requires the local ssh executable")
+		return nil, fmt.Errorf("OpenWrt SSH requires the local %s executable on PATH", sshExecutable)
 	}
 	if port == 0 {
 		port = defaultSSHPort
 	}
-	sshOptions := []options.Option{
-		options.WithDefinitionContent("openwrt_shell", shellProfile),
-		options.WithTransportBin(),
-		options.WithBinTransportBinOverride(binary),
-		options.WithBinTransportStrictKey(),
-		options.WithBinTransportExtraArgs(sshPolicy + " -o RequestTTY=force"),
-		options.WithBypassInSessionAuth(),
-		options.WithUsername(user),
-		options.WithPort(port),
-		options.WithTermWidth(2000),
-		options.WithOperationTimeout(readTimeout),
-		options.WithLogger(func(logging.LogLevel, string) {}),
-	}
-	transport, err := cli.NewCli(host, sshOptions...)
-	if err != nil {
-		return nil, fmt.Errorf("initialize OpenWrt SSH transport: %w", err)
-	}
-	s := &Session{cli: transport, binary: binary, host: host, user: user, port: port}
-	if _, err := transport.Open(ctx); err != nil {
+	s := &Session{binary: binary, host: host, user: user, port: port}
+	if err := s.openShell(ctx); err != nil {
 		s.Close()
-		return nil, errors.New("OpenWrt SSH connection failed; check the known host key and SSH public-key credentials")
+		return nil, err
 	}
 	return s, nil
 }
@@ -85,13 +65,11 @@ func (s *Session) Close() {
 }
 
 func (s *Session) closeLocked() {
-	if s.cli == nil {
+	if s.shell == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	s.cli.Close(ctx, cli.WithForceClose())
-	s.cli = nil
+	s.shell.close()
+	s.shell = nil
 }
 
 // Read runs a trusted, read-only shell command and returns its framed output.
@@ -99,7 +77,7 @@ func (s *Session) closeLocked() {
 func (s *Session) Read(ctx context.Context, label, command string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cli == nil {
+	if s.shell == nil {
 		return "", errors.New("OpenWrt SSH session is closed")
 	}
 	// Read through the command's exit status rather than waiting for a
@@ -110,7 +88,7 @@ func (s *Session) Read(ctx context.Context, label, command string) (string, erro
 		`); printf '\n` + end + `%s\n' "$?"; )`
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	result, err := s.readFrame(ctx, input, end)
+	result, err := s.shell.readFrame(ctx, input, end)
 	if err != nil {
 		s.closeLocked()
 		return "", fmt.Errorf("could not read OpenWrt %s", label)
@@ -129,41 +107,22 @@ func (s *Session) Read(ctx context.Context, label, command string) (string, erro
 	return body, nil
 }
 
-func (s *Session) readFrame(ctx context.Context, input, end string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+var errSSHConnection = errors.New("OpenWrt SSH connection failed; check the known host key and SSH public-key credentials")
+
+func frameTrailer(end string) *regexp.Regexp {
+	return regexp.MustCompile(`\n` + regexp.QuoteMeta(end) + `[0-9]{1,3}\r?\n`)
+}
+
+func (s *Session) execArgs(remoteCommand string) []string {
+	port := s.port
+	if port == 0 {
+		port = defaultSSHPort
 	}
-	if err := s.cli.WriteAndReturn(input); err != nil {
-		return "", err
-	}
-	const maxOutput = 2 << 20
-	maxTrailer := len(end) + len("\n255\r\n")
-	trailer := regexp.MustCompile(`\n` + regexp.QuoteMeta(end) + `[0-9]{1,3}\r?\n`)
-	var output bytes.Buffer
-	wait := time.NewTicker(10 * time.Millisecond)
-	defer wait.Stop()
-	for ctx.Err() == nil {
-		chunk, err := s.cli.Read()
-		if err != nil {
-			return "", err
-		}
-		if len(chunk) == 0 {
-			select {
-			case <-ctx.Done():
-			case <-wait.C:
-			}
-			continue
-		}
-		if output.Len()+len(chunk) > maxOutput {
-			return "", errors.New("OpenWrt command output exceeds the size limit")
-		}
-		start := max(0, output.Len()-maxTrailer)
-		output.Write(chunk)
-		if trailer.Match(output.Bytes()[start:]) {
-			return output.String(), nil
-		}
-	}
-	return "", ctx.Err()
+	// Older OpenSSH clients do not recognize SessionType, but already use
+	// the default session type when executing a remote command.
+	args := append([]string{"-o", "IgnoreUnknown=SessionType"}, strings.Fields(sshPolicy)...)
+	return append(args, "-T", "-o", "StrictHostKeyChecking=yes",
+		"-l", s.user, "-p", strconv.Itoa(int(port)), "--", s.host, remoteCommand)
 }
 
 // RunTransaction sends an internal script over a noninteractive SSH exec
@@ -172,23 +131,17 @@ func (s *Session) readFrame(ctx context.Context, input, end string) (string, err
 // back state on the main session.
 func (s *Session) RunTransaction(ctx context.Context, label, bootID, script string, verify func(context.Context, string)) (string, error) {
 	s.mu.Lock()
-	open := s.cli != nil
+	open := s.shell != nil
 	s.mu.Unlock()
 	if !open {
 		return "not_started", errors.New("OpenWrt SSH session is closed")
 	}
-	port := s.port
-	if port == 0 {
-		port = defaultSSHPort
-	}
-	args := append(strings.Fields(sshPolicy), "-T", "-o", "StrictHostKeyChecking=yes", "-l", s.user, "-p", strconv.Itoa(int(port)))
 	tag := rand.Text()
 	ready, result := "wifictl-ready-"+tag, "wifictl-result-"+tag
 	bootstrap := `boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1; printf '%s %s\n' '` + ready + `' "$boot"; exec sh -s`
-	args = append(args, "--", s.host, bootstrap)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, s.binary, args...)
+	command := exec.CommandContext(ctx, s.binary, s.execArgs(bootstrap)...)
 	failure := fmt.Errorf("could not complete OpenWrt %s", label)
 	input, err := command.StdinPipe()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,12 +107,8 @@ func TestRemoteDiagnosticsReads(t *testing.T) {
 		status[2].LinkUp == nil || *status[2].LinkUp || status[2].Enabled != nil {
 		t.Fatalf("unexpected native port status: %+v, %v", status, err)
 	}
-	session := connection.Session.(*cliDevice).session
-	for _, mode := range []string{"configuration", "privileged_exec"} {
-		if res, err := session.EnterMode(ctx, mode); err != nil || res.Failed() {
-			t.Fatalf("could not enter %s through the platform definition: %v", mode, err)
-		}
-	}
+	checkCLIModes(t, ctx, connection.Session.(*cliDevice).session)
+	connection.Close()
 	if err := <-serverResult; err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +266,15 @@ func serveCLI(listener net.Listener) error {
 		status += fmt.Sprintf("g%d                         notconnect  1     auto    auto     Copper\r\n", i)
 	}
 	status += "fixture-switch# "
+	if runtime.GOOS == "windows" {
+		if _, err := io.WriteString(conn, "\r\n"+status); err != nil {
+			return err
+		}
+		if _, err := in.ReadByte(); err != io.EOF {
+			return fmt.Errorf("expected client to close after the last response: %v", err)
+		}
+		return nil
+	}
 	if err := exchange(status, "configure"); err != nil {
 		return err
 	}

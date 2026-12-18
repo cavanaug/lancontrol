@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/drivers/switching/tplinkjetstream"
@@ -20,11 +21,25 @@ func isJetStreamFixture(target string) bool {
 
 func jetStreamFixtureDirectory(target string) (string, error) {
 	location, err := url.Parse(target)
+	invalid := fmt.Errorf("%w: expected jetstream-fixture:///absolute/directory", switches.ErrInvalidRequest)
 	if err != nil || !isJetStreamFixture(target) || location.Host != "" || location.User != nil ||
-		strings.ContainsAny(target, "?#") || !filepath.IsAbs(location.Path) {
-		return "", fmt.Errorf("%w: expected jetstream-fixture:///absolute/directory", switches.ErrInvalidRequest)
+		strings.ContainsAny(target, "?#") {
+		return "", invalid
 	}
-	return location.Path, nil
+	directory := location.Path
+	if runtime.GOOS == "windows" {
+		// A drive-qualified URL starts with /C:/. Only local drive paths are
+		// allowed; a UNC path can specify a server even with an empty URL host.
+		directory = filepath.FromSlash(strings.TrimPrefix(directory, "/"))
+		volume := filepath.VolumeName(directory)
+		if len(volume) != 2 || volume[1] != ':' {
+			return "", invalid
+		}
+	}
+	if !filepath.IsAbs(directory) {
+		return "", invalid
+	}
+	return directory, nil
 }
 
 func openJetStreamFixture(ctx context.Context, target string) (*switches.Connection, error) {

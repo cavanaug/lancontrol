@@ -30,6 +30,10 @@ func TestSwitchctlV033Compatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture = filepath.ToSlash(fixture)
+	if runtime.GOOS == "windows" {
+		fixture = "/" + fixture
+	}
 	host := (&url.URL{Scheme: "jetstream-fixture", Path: fixture}).String()
 	baseline, err := os.ReadFile(filepath.Join(repoRoot, "testdata/switchctl-v0.3.3/sg2008-snapshot.json"))
 	if err != nil {

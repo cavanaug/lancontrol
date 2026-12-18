@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -226,17 +227,25 @@ func TestRegistryRecognizesDraftWebFamiliesBeforeRequestingCredentials(t *testin
 }
 
 func TestJetStreamFixtureTargetIsLocalAndExplicit(t *testing.T) {
-	for _, tc := range []struct {
-		target, want string
-	}{
-		{"jetstream-fixture:///tmp/capture%20one", "/tmp/capture one"},
+	type testCase struct{ target, want string }
+	cases := []testCase{
 		{"jetstream-fixture://remote.example/tmp/demo", ""},
 		{"jetstream-fixture:relative", ""},
 		{"jetstream-fixture:///tmp/demo?", ""},
 		{"jetstream-fixture:///tmp/demo#switch", ""},
 		{"jetstream-fixture://user@localhost/tmp/demo", ""},
 		{"https://emulator.tp-link.com/demo", ""},
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases,
+			testCase{"jetstream-fixture:///C:/capture%20one", `C:\capture one`},
+			testCase{"jetstream-fixture:////server/share/demo", ""},
+			testCase{"jetstream-fixture:///capture", ""},
+		)
+	} else {
+		cases = append(cases, testCase{"jetstream-fixture:///tmp/capture%20one", "/tmp/capture one"})
+	}
+	for _, tc := range cases {
 		got, err := jetStreamFixtureDirectory(tc.target)
 		if tc.want == "" {
 			if !errors.Is(err, switches.ErrInvalidRequest) {

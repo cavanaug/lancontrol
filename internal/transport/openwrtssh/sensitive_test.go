@@ -1,3 +1,5 @@
+//go:build !windows
+
 package openwrtssh
 
 import (
@@ -32,7 +34,7 @@ printf '%s\n' stale
 	if err := os.WriteFile(binary, []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
-	session := Session{cli: new(cli.Cli), binary: binary, host: "fixture.test", user: "root"}
+	session := Session{shell: &scrapliShell{new(cli.Cli)}, binary: binary, host: "fixture.test", user: "root"}
 	out, err := session.RunTransaction(t.Context(), "staged wireless configuration", fixtureBootID,
 		"private=fixture-private\nreport committed\n", func(context.Context, string) {})
 	if err != nil || out != "committed" {
@@ -54,7 +56,7 @@ func TestSensitiveTransactionVerifiesBeforeRemoteExit(t *testing.T) {
 	if err := os.WriteFile(binary, []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
-	session := Session{cli: new(cli.Cli), binary: binary, host: "fixture.test", user: "root", port: 22}
+	session := Session{shell: &scrapliShell{new(cli.Cli)}, binary: binary, host: "fixture.test", user: "root", port: 22}
 	verified := false
 	script := "trap 'touch \"$FIXTURE_UNLOCKED\"' EXIT\nreport committed\nread -r done || :\n"
 	out, err := session.RunTransaction(t.Context(), "wireless transaction", "unexpected-boot-id", script, func(context.Context, string) {

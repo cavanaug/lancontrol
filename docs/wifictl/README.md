@@ -98,7 +98,9 @@ using `SHA256SUMS`. The existing switchctl archive and install path are separate
 
 OpenWrt uses local SSH public-key authentication and a known host key. A
 bare hostname uses SSH on port 22. Use an explicit port in the SSH URL
-when needed. For an offline Omada example, run from the checkout:
+when needed. On Windows, [build from the checkout](../../README.md#quick-start)
+and install the Windows OpenSSH Client (`ssh.exe` on `PATH`) for OpenWrt.
+For an offline Omada example, run from the checkout:
 
 ```sh
 wifictl api wlans --replay internal/drivers/wireless/omada/testdata/eap773-v2

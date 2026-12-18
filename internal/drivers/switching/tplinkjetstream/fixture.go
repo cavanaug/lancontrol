@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
@@ -103,8 +102,8 @@ func readFixtureFile(ctx context.Context, root *os.Root, name string) ([]byte, e
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("expected a regular file")
 	}
-	// Protect against a symlink or FIFO replacing the entry after Lstat.
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	// Open without following a replacement link, then validate the opened handle.
+	file, err := root.OpenFile(name, os.O_RDONLY|fixtureOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}

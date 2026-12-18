@@ -66,6 +66,21 @@ Use `go install ./cmd/switchctl` or `go install ./cmd/wifictl` to install
 either command from the checkout. To build both at once, use `task build`;
 see the [developer task list](CONTRIBUTING.md#local-verification).
 
+On Windows amd64, build from the checkout in PowerShell:
+
+```powershell
+go build -o switchctl.exe ./cmd/switchctl
+go build -o wifictl.exe ./cmd/wifictl
+.\switchctl.exe --version
+.\wifictl.exe --version
+```
+
+For live OpenWrt access, install the Windows OpenSSH Client and make sure
+`ssh.exe` is on `PATH`. Both commands use your SSH public-key credentials
+and require the OpenWrt host key to be trusted in `known_hosts`.
+For local JetStream replay, use a drive-qualified URL such as
+`jetstream-fixture:///C:/captures/sg2008`.
+
 Run `./switchctl --version` to check the CLI build. Release binaries report
 their release tag; local builds report `dev` by default.
 
@@ -142,11 +157,12 @@ Use the [JSON API over web management](docs/automation.md#netgear-cli-access-set
 to enable or disable the Telnet and SSH listeners on the qualified firmware.
 
 **Scrapligo** — https://github.com/scrapli/scrapligo — handles Telnet sessions,
-prompts, and mode transitions. The pinned version loads
+prompts, and mode transitions. On Linux and macOS it loads
 **libscrapli 0.0.8** — https://github.com/scrapli/libscrapli — and normally
 downloads the host's shared library to the user cache on first use.
 For an offline host, provision the matching release asset and set
-`LIBSCRAPLI_PATH` to its absolute path. Web connections do not load it.
+`LIBSCRAPLI_PATH` to its absolute path. Windows uses Scrapligo v1 with a Go
+Telnet transport and needs no libscrapli DLL. Web connections do not load it.
 
 ### OpenWrt DSA
 

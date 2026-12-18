@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
@@ -103,18 +102,7 @@ func writeLock(address netip.Addr) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errors.New("could not create the TRENDnet write lock directory")
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, address.Unmap().String()+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, errors.New("could not open the TRENDnet write lock")
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w: another local TRENDnet apply is in progress", ErrConflict)
-		}
-		return nil, errors.New("could not acquire the TRENDnet write lock")
-	}
-	return lock, nil
+	return lockDeviceFile(dir, address.Unmap().String())
 }
 
 func (c *Client) SetVLAN(ctx context.Context, input VLANIntent, create bool) (VLAN, error) {
