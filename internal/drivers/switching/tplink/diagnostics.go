@@ -1,0 +1,206 @@
+package tplink
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+)
+
+// These views and data declarations are from TL-SG108E v4.0 stock firmware
+// 1.0.0 Build 20211021 Rel.58928.
+func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
+	var data struct {
+		State   []uint64 `json:"state"`
+		Link    []uint64 `json:"link_status"`
+		Packets []uint64 `json:"pkts"`
+	}
+	if err := d.readData(ctx, "/PortStatisticsRpm.htm", "all_info", &data); err != nil {
+		return nil, err
+	}
+	if !counterSlots(data.State, 1) || !counterSlots(data.Link, 1) || !counterSlots(data.Packets, 4) {
+		return nil, fmt.Errorf("invalid TP-Link packet counter layout")
+	}
+	ports := make([]switches.PortCounters, portCount)
+	for i := range ports {
+		if data.Link[i] >= uint64(len(portSpeeds)) || data.State[i] > 1 {
+			return nil, fmt.Errorf("invalid TP-Link counter port status")
+		}
+		ports[i] = switches.PortCounters{
+			Port: strconv.Itoa(i + 1), Link: portSpeeds[data.Link[i]],
+			TXGood: data.Packets[4*i], TXBad: data.Packets[4*i+1],
+			RXGood: data.Packets[4*i+2], RXBad: data.Packets[4*i+3],
+		}
+	}
+	return ports, nil
+}
+
+func counterSlots(values []uint64, fields int) bool {
+	count := portCount * fields
+	return len(values) == count || (len(values) == count+2*fields &&
+		!slices.ContainsFunc(values[count:], func(value uint64) bool { return value != 0 }))
+}
+
+func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
+	var data struct {
+		State   *int
+		Address []string `json:"ipStr"`
+		Mask    []string `json:"netmaskStr"`
+		Gateway []string `json:"gatewayStr"`
+	}
+	if err := d.readData(ctx, "/IpSettingRpm.htm", "ip_ds", &data); err != nil {
+		return switches.ManagementIPv4{}, err
+	}
+	if data.State == nil || (*data.State != 0 && *data.State != 1) ||
+		len(data.Address) != 1 || len(data.Mask) != 1 || len(data.Gateway) != 1 {
+		return switches.ManagementIPv4{}, fmt.Errorf("invalid TP-Link management IPv4 layout")
+	}
+	result := switches.ManagementIPv4{Interface: "management", Mode: switches.IPv4DHCP, NameServers: []string{}}
+	if *data.State == 1 {
+		// The settings page doesn't distinguish DHCP lease fields from fallback settings.
+		return result, nil
+	}
+	addr, addressErr := netip.ParseAddr(data.Address[0])
+	mask, maskErr := netip.ParseAddr(data.Mask[0])
+	if addressErr != nil || !ipv4Host(addr) || maskErr != nil || !mask.Is4() {
+		return switches.ManagementIPv4{}, fmt.Errorf("invalid TP-Link management address or subnet mask")
+	}
+	maskBytes := mask.As4()
+	prefix, bits := net.IPMask(maskBytes[:]).Size()
+	gateway := data.Gateway[0]
+	if gateway == "0.0.0.0" {
+		gateway = ""
+	}
+	gatewayAddr, _ := netip.ParseAddr(gateway)
+	if bits != 32 || (gateway != "" && !ipv4Host(gatewayAddr)) {
+		return switches.ManagementIPv4{}, fmt.Errorf("invalid TP-Link management subnet mask or gateway")
+	}
+	result.Mode = switches.IPv4Static
+	configured := switches.IPv4Network{Address: netip.PrefixFrom(addr, prefix).String(), Gateway: gateway}
+	effective := configured
+	result.Configured, result.Effective = &configured, &effective
+	return result, nil
+}
+
+func ipv4Host(addr netip.Addr) bool {
+	return addr.Is4() && addr.As4()[0] != 0 && (addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast())
+}
+
+func (d *device) LoopDetectionConfig(ctx context.Context) (switches.LoopDetectionConfig, error) {
+	var enabled int
+	if err := d.readData(ctx, "/LoopPreventionRpm.htm", "lpEn", &enabled); err != nil {
+		return switches.LoopDetectionConfig{}, err
+	}
+	if enabled != 0 && enabled != 1 {
+		return switches.LoopDetectionConfig{}, fmt.Errorf("invalid TP-Link loop prevention state")
+	}
+	return switches.LoopDetectionConfig{Enabled: enabled == 1}, nil
+}
+
+func (d *device) LoopProtection(ctx context.Context) (switches.LoopStatus, error) {
+	settings, err := d.LoopDetectionConfig(ctx)
+	if err != nil {
+		return switches.LoopStatus{}, err
+	}
+	return switches.LoopStatus{Mode: switchMode(settings.Enabled)}, nil
+}
+
+func switchMode(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+type igmpData struct {
+	Enabled     *int     `json:"state"`
+	Suppression *int     `json:"suppressionState"`
+	Count       *int     `json:"count"`
+	Address     []uint32 `json:"ipStr"`
+	VLAN        []int    `json:"vlanStr"`
+	Members     []uint   `json:"portStr"`
+	LAGMembers  []uint   `json:"lagMbrs"`
+}
+
+func (d *device) readIGMP(ctx context.Context) (igmpData, error) {
+	var data igmpData
+	if err := d.readData(ctx, "/IgmpSnoopingRpm.htm", "igmp_ds", &data); err != nil {
+		return igmpData{}, err
+	}
+	if data.Enabled == nil || (*data.Enabled != 0 && *data.Enabled != 1) ||
+		data.Suppression == nil || (*data.Suppression != 0 && *data.Suppression != 1) {
+		return igmpData{}, fmt.Errorf("invalid TP-Link IGMP snooping configuration")
+	}
+	return data, nil
+}
+
+func (d *device) IGMPConfig(ctx context.Context) (switches.MulticastSnoopingConfig, error) {
+	data, err := d.readIGMP(ctx)
+	if err != nil {
+		return switches.MulticastSnoopingConfig{}, err
+	}
+	return switches.MulticastSnoopingConfig{
+		Global: switches.MulticastSnoopingGlobal{Enabled: *data.Enabled == 1, ReportSuppression: data.Suppression},
+		VLANs:  []switches.MulticastSnoopingVLAN{}, VLANsUnavailable: true,
+	}, nil
+}
+
+func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) {
+	data, err := d.readIGMP(ctx)
+	if err != nil {
+		return switches.IGMPStatus{}, err
+	}
+	if data.Count == nil || *data.Count < 0 || data.Address == nil || data.VLAN == nil || data.Members == nil ||
+		len(data.Address) != *data.Count || len(data.VLAN) != *data.Count || len(data.Members) != *data.Count {
+		return switches.IGMPStatus{}, fmt.Errorf("incomplete TP-Link IGMP group table")
+	}
+	if data.LAGMembers == nil || len(data.LAGMembers) > lagCount {
+		return switches.IGMPStatus{}, fmt.Errorf("incomplete TP-Link IGMP LAG layout")
+	}
+	var lagPorts uint
+	for _, mask := range data.LAGMembers {
+		if mask>>portCount != 0 || mask&lagPorts != 0 {
+			return switches.IGMPStatus{}, fmt.Errorf("invalid TP-Link IGMP LAG layout")
+		}
+		lagPorts |= mask
+	}
+	groups := make([]switches.MulticastGroup, 0, *data.Count)
+	seen := make(map[switches.MulticastGroup]bool)
+	for i, raw := range data.Address {
+		var octets [4]byte
+		binary.BigEndian.PutUint32(octets[:], raw)
+		address := netip.AddrFrom4(octets)
+		vlan, members := data.VLAN[i], data.Members[i]
+		if !address.IsMulticast() || !validVLAN(vlan) || members>>portCount != 0 {
+			return switches.IGMPStatus{}, fmt.Errorf("invalid TP-Link IGMP group row")
+		}
+		// The stock summary reports a LAG when any of its physical members
+		// is present, then lists the remaining standalone physical ports.
+		ports := make([]string, 0, portCount)
+		for slot, mask := range data.LAGMembers {
+			if members&mask != 0 {
+				ports = append(ports, "LAG"+strconv.Itoa(slot+1))
+			}
+		}
+		ports = append(ports, maskPorts(members&^lagPorts)...)
+		for _, port := range ports {
+			row := switches.MulticastGroup{Address: address.String(), VLAN: vlan, Port: port}
+			if seen[row] {
+				return switches.IGMPStatus{}, fmt.Errorf("duplicate TP-Link IGMP group membership")
+			}
+			seen[row] = true
+			groups = append(groups, row)
+		}
+	}
+	return switches.IGMPStatus{Enabled: *data.Enabled == 1, Groups: groups}, nil
+}
+
+func (d *device) IGMPGroups(ctx context.Context) ([]switches.MulticastGroup, error) {
+	status, err := d.IGMPSnooping(ctx)
+	return status.Groups, err
+}

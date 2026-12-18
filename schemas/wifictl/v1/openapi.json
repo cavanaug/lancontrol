@@ -1,0 +1,48 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "wifictl Automation API",
+    "version": "1",
+    "description": "A subprocess API for one standalone access point. The components describe JSON on stdin and stdout. x-cli describes invocation; this API has no HTTP endpoints."
+  },
+  "externalDocs": {"description": "CLI invocation, credentials, and profile support", "url": "../../../docs/wifictl/api-v1.md"},
+  "components": {
+    "schemas": {
+      "Mutation": {"$ref": "mutation.json"},
+      "Response": {"$ref": "response.json"},
+      "Device": {"$ref": "resources.json#/$defs/device"},
+      "Capabilities": {"$ref": "resources.json#/$defs/capabilities"},
+      "WLANs": {"$ref": "resources.json#/$defs/wlans"},
+      "Radios": {"$ref": "resources.json#/$defs/radios"},
+      "Clients": {"$ref": "resources.json#/$defs/clients"},
+      "Survey": {"$ref": "resources.json#/$defs/survey_rows"},
+      "Scan": {"$ref": "resources.json#/$defs/scan"},
+      "Change": {"$ref": "resources.json#/$defs/change"}
+    }
+  },
+  "x-cli": {
+    "executable": "wifictl",
+    "target": "Append --host HOST. The device, capabilities, wlans, and radios reads also accept --replay DIRECTORY instead.",
+    "stdout": "Response",
+    "exitCodes": {"0": "success with data", "1": "failure with error"},
+    "mutationMethods": {
+      "wlans": {"POST": "wlan.create", "PATCH": "wlan.update", "DELETE": "wlan.delete"},
+      "wlans/credentials": {"PATCH": "wlan.rotate-credentials"},
+      "radios": {"PATCH": "radio.update"}
+    },
+    "operations": {
+      "device": {"args": ["api", "device"], "data": "Device"},
+      "capabilities": {"args": ["api", "capabilities"], "data": "Capabilities"},
+      "wlans": {"args": ["api", "wlans"], "data": "WLANs"},
+      "radios": {"args": ["api", "radios"], "data": "Radios"},
+      "clients": {"args": ["api", "clients"], "data": "Clients"},
+      "neighbors": {"args": ["api", "neighbors"], "data": "Scan"},
+      "survey": {"args": ["api", "survey"], "data": "Survey"},
+      "scan": {"args": ["api", "scan", "-X", "POST", "--radio", "{radio_id}"], "data": "Scan"},
+      "preview": {"args": ["api", "{resource}", "-X", "{method}", "--input", "-", "--dry-run"], "stdin": "Mutation", "data": "Change"},
+      "apply": {"args": ["api", "{resource}", "-X", "{method}", "--input", "-", "--apply"], "stdin": "Mutation", "data": "Change"},
+      "body_only_preview": {"args": ["api", "--dry-run"], "stdin": "Mutation", "data": "Change"},
+      "body_only_apply": {"args": ["api", "--apply"], "stdin": "Mutation", "data": "Change"}
+    }
+  }
+}

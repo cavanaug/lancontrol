@@ -1,0 +1,37 @@
+version: '3'
+
+tasks:
+  build:
+    desc: Build switchctl and wifictl into dist/
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - mkdir -p dist
+      - go build -mod=readonly -trimpath -o dist/ ./cmd/switchctl ./cmd/wifictl
+
+  test:
+    desc: Run the full Go test suite with the race detector
+    cmds:
+      - go test -race -mod=readonly -count=1 ./...
+
+  schemas:
+    desc: Validate both OpenAPI specs and offline CLI JSON responses
+    cmds:
+      - task: build
+      - python3 -m venv dist/.api-schema-venv
+      - dist/.api-schema-venv/bin/python -m pip install --quiet -r scripts/requirements-api-schemas.txt
+      - dist/.api-schema-venv/bin/python scripts/check-api-schemas.py dist/switchctl dist/wifictl
+
+  check:
+    desc: Check formatting, vet, race tests, and API schemas
+    cmds:
+      - |
+        set -e
+        unformatted=$(gofmt -l .)
+        if [ -n "$unformatted" ]; then
+          printf 'Run gofmt on:\n%s\n' "$unformatted"
+          exit 1
+        fi
+      - go vet -mod=readonly ./...
+      - task: test
+      - task: schemas

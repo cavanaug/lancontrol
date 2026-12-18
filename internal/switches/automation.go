@@ -23,12 +23,13 @@ type Interface struct {
 	Enabled     *bool   `json:"enabled,omitempty"`
 	LinkUp      *bool   `json:"link_up,omitempty"`
 	Admission   string  `json:"admission,omitempty"`
+	Isolated    *bool   `json:"isolated,omitempty"`
 }
 
 func InterfaceFromPort(port PortVLAN, status PortStatus) Interface {
 	return Interface{
 		Port: port.Port, PVID: &port.PVID, Admission: NormalizeAdmission(port.Admission),
-		Enabled: status.Enabled, LinkUp: status.LinkUp, Description: status.Description,
+		Enabled: status.Enabled, LinkUp: status.LinkUp, Description: status.Description, Isolated: port.Isolated,
 	}
 }
 
@@ -46,9 +47,22 @@ func NormalizeAdmission(mode string) string {
 }
 
 type Aggregate struct {
-	ID      string   `json:"lag_id"`
-	Members []string `json:"members"`
-	Mode    string   `json:"mode,omitempty"`
+	ID            string    `json:"lag_id"`
+	Members       []string  `json:"members"`
+	Mode          string    `json:"mode,omitempty"`
+	ActiveMembers *[]string `json:"active_members,omitempty"`
+}
+
+func AggregateFromLAG(group LAG) Aggregate {
+	members := group.Members
+	if members == nil {
+		members = []string{}
+	}
+	result := Aggregate{ID: group.ID, Members: members, Mode: strings.ToLower(group.Mode)}
+	if group.ActiveMembers != nil {
+		result.ActiveMembers = &group.ActiveMembers
+	}
+	return result
 }
 
 type Inventory struct {
@@ -89,6 +103,14 @@ type VLANModeIntent struct {
 	Mode string `json:"mode"`
 }
 
+func (i *VLANModeIntent) Validate(action string) error {
+	if i != nil && (action == "update" && (i.Mode == "802.1q" || i.Mode == "none") ||
+		action == "enable" && i.Mode == "802.1q") {
+		return nil
+	}
+	return ErrInvalidRequest
+}
+
 type VLANMode struct {
 	Mode         string         `json:"mode"`
 	VLAN1Members []string       `json:"vlan_1_members"`
@@ -101,12 +123,14 @@ type InterfaceIntent struct {
 	Description *string   `json:"description"`
 	Enabled     *bool     `json:"enabled"`
 	Admission   *string   `json:"admission"`
+	Isolated    *bool     `json:"isolated,omitempty"`
 	Expected    *PortVLAN `json:"-"`
 }
 
 func (p InterfaceIntent) CheckBaseline(current PortVLAN) error {
 	if p.Expected != nil && (p.Expected.Port != current.Port || p.Expected.PVID != current.PVID ||
-		NormalizeAdmission(p.Expected.Admission) != NormalizeAdmission(current.Admission)) {
+		NormalizeAdmission(p.Expected.Admission) != NormalizeAdmission(current.Admission) ||
+		p.Isolated != nil && (p.Expected.Isolated == nil || current.Isolated == nil || *p.Expected.Isolated != *current.Isolated)) {
 		return fmt.Errorf("%w: staged port %s changed; abort and restage", ErrConflict, p.Port)
 	}
 	return nil
@@ -121,14 +145,36 @@ type CLIAccess struct {
 }
 
 type Mutation struct {
-	Resource       string                `json:"resource"`
-	Action         string                `json:"action"`
-	VLAN           *VLANIntent           `json:"vlan"`
-	VLANMode       *VLANModeIntent       `json:"vlan_mode,omitempty"`
-	Interface      *InterfaceIntent      `json:"interface"`
-	TelnetCLI      *CLIAccessIntent      `json:"telnet_cli,omitempty"`
-	SSHCLI         *CLIAccessIntent      `json:"ssh_cli,omitempty"`
-	ManagementIPv4 *ManagementIPv4Intent `json:"management_ipv4,omitempty"`
+	Resource        string                    `json:"resource"`
+	Action          string                    `json:"action"`
+	VLAN            *VLANIntent               `json:"vlan"`
+	VLANMode        *VLANModeIntent           `json:"vlan_mode,omitempty"`
+	Interface       *InterfaceIntent          `json:"interface"`
+	TelnetCLI       *CLIAccessIntent          `json:"telnet_cli,omitempty"`
+	SSHCLI          *CLIAccessIntent          `json:"ssh_cli,omitempty"`
+	ManagementIPv4  *ManagementIPv4Intent     `json:"management_ipv4,omitempty"`
+	SystemSettings  *SystemSettingsIntent     `json:"system_settings,omitempty"`
+	LLDP            *LLDPIntent               `json:"lldp,omitempty"`
+	StormControl    *StormControlIntent       `json:"storm_control,omitempty"`
+	PortQoS         *PortQoSIntent            `json:"qos_ports,omitempty"`
+	RSTP            *RSTPIntent               `json:"rstp,omitempty"`
+	BPDUPassthrough *BPDUPassthroughIntent    `json:"bpdu_passthrough,omitempty"`
+	RSTPPort        *RSTPPortIntent           `json:"rstp_ports,omitempty"`
+	LoopDetection   *LoopDetectionIntent      `json:"loop_detection,omitempty"`
+	LAG             *LAGIntent                `json:"lag_config,omitempty"`
+	LACP            *LACPIntent               `json:"lacp,omitempty"`
+	LACPPort        *LACPPortIntent           `json:"lacp_ports,omitempty"`
+	IGMPConfig      *MulticastSnoopingIntent  `json:"igmp_config,omitempty"`
+	MLDConfig       *MulticastSnoopingIntent  `json:"mld_config,omitempty"`
+	IGMPFastLeave   *MulticastFastLeaveIntent `json:"igmp_fast_leave,omitempty"`
+	MLDFastLeave    *MulticastFastLeaveIntent `json:"mld_fast_leave,omitempty"`
+	DHCPSnooping    *DHCPSnoopingIntent       `json:"dhcp_snooping,omitempty"`
+	Mirror          *MirrorIntent             `json:"mirror_sessions,omitempty"`
+	PoE             *PoEIntent                `json:"poe_ports,omitempty"`
+	QoSGlobal       *QoSGlobalIntent          `json:"qos,omitempty"`
+	MSTPRegion      *MSTPRegionIntent         `json:"mstp_region,omitempty"`
+	MSTPInstance    *MSTPInstanceIntent       `json:"mstp_instances,omitempty"`
+	DAI             *DAIIntent                `json:"arp_inspection,omitempty"`
 }
 
 type Result struct {
@@ -158,11 +204,63 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "vlan_mode":
 		mutator = c.VLANModeWrite
 	case "interface":
+		if request.Interface != nil && request.Interface.Isolated != nil && !c.PortIsolationWrite {
+			return Result{}, ErrUnsupported
+		}
 		mutator = c.InterfaceWrite
 	case "telnet_cli":
 		mutator = c.TelnetCLIWrite
 	case "ssh_cli":
 		mutator = c.SSHCLIWrite
+	case "lldp":
+		mutator = c.LLDPWrite
+	case "storm_control":
+		mutator = c.StormControlWrite
+	case "qos_ports":
+		mutator = c.PortQoSWrite
+	case "system_settings":
+		return mutateResource(ctx, c.SystemSettingsWrite, request.SystemSettings, apply, SystemSettingsWriter.MutateSystemSettings)
+	case "rstp":
+		return mutateResource(ctx, c.RSTPConfigWrite, request.RSTP, apply, RSTPWriter.MutateRSTP)
+	case "bpdu_passthrough":
+		return mutateResource(ctx, c.BPDUPassthroughWrite, request.BPDUPassthrough, apply, BPDUPassthroughWriter.MutateBPDUPassthrough)
+	case "rstp_ports":
+		return mutateResource(ctx, c.RSTPPortWrite, request.RSTPPort, apply, RSTPPortWriter.MutateRSTPPort)
+	case "loop_detection":
+		return mutateResource(ctx, c.LoopConfigWrite, request.LoopDetection, apply, LoopDetectionWriter.MutateLoopDetection)
+	case "lag_config":
+		return mutateResource(ctx, c.LAGConfigWrite, request.LAG, apply, LAGWriter.MutateLAG)
+	case "lacp":
+		return mutateResource(ctx, c.LACPWrite, request.LACP, apply, LACPWriter.MutateLACP)
+	case "lacp_ports":
+		return mutateResource(ctx, c.LACPPortWrite, request.LACPPort, apply, LACPPortWriter.MutateLACPPort)
+	case "igmp_config":
+		return mutateResource(ctx, c.IGMPConfigWrite, request.IGMPConfig, apply, IGMPConfigWriter.UpdateIGMP)
+	case "mld_config":
+		return mutateResource(ctx, c.MLDConfigWrite, request.MLDConfig, apply, MLDConfigWriter.UpdateMLD)
+	case "igmp_fast_leave":
+		return mutateResource(ctx, c.IGMPFastLeaveWrite, request.IGMPFastLeave, apply, IGMPFastLeaveWriter.UpdateIGMPFastLeave)
+	case "mld_fast_leave":
+		return mutateResource(ctx, c.MLDFastLeaveWrite, request.MLDFastLeave, apply, MLDFastLeaveWriter.UpdateMLDFastLeave)
+	case "dhcp_snooping":
+		return mutateResource(ctx, c.DHCPConfigWrite, request.DHCPSnooping, apply, DHCPSnoopingConfigWriter.UpdateDHCPSnooping)
+	case "mirror_sessions":
+		return mutateResource(ctx, c.MirroringWrite, request.Mirror, apply, PortMirroringWriter.SetPortMirroring)
+	case "poe_ports":
+		return mutateResource(ctx, c.PoEWrite, request.PoE, apply, PoEWriter.SetPoE)
+	case "qos":
+		return mutateResource(ctx, c.QoSGlobalWrite, request.QoSGlobal, apply, QoSGlobalWriter.MutateQoSGlobal)
+	case "mstp_region":
+		return mutateResource(ctx, c.MSTPRegionWrite, request.MSTPRegion, apply, MSTPRegionWriter.MutateMSTPRegion)
+	case "mstp_instances":
+		if request.MSTPInstance == nil {
+			return Result{}, ErrInvalidRequest
+		}
+		intent := *request.MSTPInstance
+		intent.Action = request.Action
+		return mutateResource(ctx, c.MSTPInstanceWrite, &intent, apply, MSTPInstanceWriter.MutateMSTPInstance)
+	case "arp_inspection":
+		return mutateResource(ctx, c.DAIWrite, request.DAI, apply, DAIWriter.MutateDAI)
 	case "management_ipv4":
 		if apply || c.ManagementIPv4Plan == nil {
 			return Result{}, ErrUnsupported
@@ -176,4 +274,14 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		return Result{}, ErrUnsupported
 	}
 	return mutator.Mutate(ctx, request, apply)
+}
+
+func mutateResource[S, I any](ctx context.Context, service S, intent *I, apply bool, run func(S, context.Context, I, bool) (Result, error)) (Result, error) {
+	if any(service) == nil {
+		return Result{}, ErrUnsupported
+	}
+	if intent == nil {
+		return Result{}, ErrInvalidRequest
+	}
+	return run(service, ctx, *intent, apply)
 }

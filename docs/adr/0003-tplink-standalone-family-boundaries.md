@@ -48,6 +48,31 @@ and port administrative state with 802.1Q already enabled. Management IPv4
 is read-only. The older ES205G v1 demo lacks the VLAN and port status data
 needed for qualification.
 
+The audited stock branches provide global and per-port loop observations,
+paged IGMP groups, global IGMP configuration, and physical mirroring.
+Fixture writes change global IGMP and report suppression together, then
+read back the settings. For the three v2 Agile builds, a separate field
+reports per-port IGMP fast leave. Mirroring reads reject ambiguous logical
+LAG references. The alternate storm-control PPS and Kbps units are not
+interchangeable.
+The Easy Managed IGMP bitmap uses bit *n* for physical port *n*; bit zero
+is reserved. Both Easy Smart and Easy Managed report an IGMP subscription
+on a trunk once under its native `LAG<n>` label.
+
+The [TL-SG108E v4 stock firmware](https://www.tp-link.com/us/support/download/tl-sg108e/v4/)
+labels `trunk_info` membership **Static LAG Setting** and splits its two
+groups across ports 1–4 and 5–8. The driver uses those group identifiers
+and reports static mode. Packet counters, management IPv4, IGMP and loop
+prevention are qualified by stock evidence and fixtures and remain outside
+`--verified-only`.
+
+On TL-SG108E `4.0`, `1.0.0 Build 20211021 Rel.58928`, the stock 802.1Q
+configuration form submits `qvlan_mode=Apply` and `qvlan_en=1` or `0` to
+`/qvlanSet.cgi`. The page warns that disabling clears 802.1Q settings.
+Fixtures exercise both directions on the eight-port layout and reject
+disabling a customized VLAN layout. The driver rereads VLAN mode, PVIDs,
+physical ports, and management configuration after Apply.
+
 ## JetStream, Omada Access, and Omada Pro evidence
 
 | Candidate | Direct emulator | Stock firmware reference |
@@ -74,5 +99,10 @@ captured or synthetic data in memory. The `jetstream-fixture` target loads
 `systemSummaryConfig.json`, `port.json`, `swtPortCfg.json`, `vlanPortCfg.json`,
 `vlanCfg.json`, `swtLagTableCfg.json`, and `interface.json` from a local directory.
 It cannot authenticate to a standalone switch or change a public emulator.
+Optional stores add the switch-wide frame limit, operational spanning-tree
+status, configured STP/RSTP bridge settings, and global IGMP. A missing
+store does not change the support of existing seven-file captures. Enabled
+configuration with a placeholder-only status summary qualifies the
+configuration read; contradictory reported mode or enable state is rejected.
 
 Source: [TP-Link emulator portal](https://www.tp-link.com/us/support/emulator/).

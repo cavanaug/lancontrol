@@ -4,6 +4,9 @@ package switches
 import (
 	"context"
 	"errors"
+	"fmt"
+
+	"github.com/cavanaug/switchctl/internal/firmware"
 )
 
 // ErrNoMatch means the unauthenticated probe did not identify this family.
@@ -16,6 +19,16 @@ var ErrSessionExpired = errors.New("switch session expired")
 type Identity struct {
 	Brand, Model, Hardware, Firmware string
 	Boot                             string
+}
+
+// CheckFirmware applies the current firmware policy before binding services.
+// Drivers without cataloged hardware evidence still own their exact gates.
+func (id Identity) CheckFirmware() error {
+	err := firmware.Check(id.Brand, id.Model, id.Hardware, id.Firmware)
+	if err == nil || errors.Is(err, firmware.ErrUnknownRevision) {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrUnsupported, err)
 }
 
 // Credentials prompts after a family has recognized its login surface.
@@ -49,28 +62,80 @@ type Connection struct {
 // Services are bound by the exact device profile. A nil interface is
 // unavailable, even if the underlying family has code for that operation.
 type Services struct {
-	VLAN               VLANReader
-	PortVLAN           PortVLANReader
-	VLANEdit           VLANEditor
-	PortEdit           PortEditor
-	Status             StatusReader
-	Counters           CounterReader
-	MAC                MACReader
-	STP                STPReader
-	LAG                LAGReader
-	IGMP               IGMPReader
-	Loop               LoopReader
-	Backup             BackupExporter
-	LLDP               LLDPReader
-	Inventory          InventoryReader
-	VLANWrite          Mutator
-	VLANModeWrite      Mutator
-	InterfaceWrite     Mutator
-	TelnetCLIWrite     Mutator
-	SSHCLIWrite        Mutator
-	ManagementIPv4Read ManagementIPv4Reader
-	ManagementIPv4Plan ManagementIPv4Planner
-	ManagementUplink   ManagementUplinkReader
+	VLAN                 VLANReader
+	PortVLAN             PortVLANReader
+	VLANEdit             VLANEditor
+	PortEdit             PortEditor
+	Status               StatusReader
+	Counters             CounterReader
+	MAC                  MACReader
+	STP                  STPReader
+	RSTPConfigRead       RSTPReader
+	RSTPConfigWrite      RSTPWriter
+	RSTPBridgeWrite      bool
+	RSTPProtocolWrite    bool
+	BPDUPassthroughRead  BPDUPassthroughReader
+	BPDUPassthroughWrite BPDUPassthroughWriter
+	RSTPPortRead         RSTPPortReader
+	RSTPPortWrite        RSTPPortWriter
+	LAG                  LAGReader
+	LAGConfigRead        LinkAggregationConfigReader
+	LAGConfigWrite       LAGWriter
+	LACPWrite            LACPWriter
+	LACPPortWrite        LACPPortWriter
+	IGMP                 IGMPReader
+	IGMPConfigRead       IGMPConfigReader
+	IGMPConfigWrite      IGMPConfigWriter
+	IGMPVLANWrite        bool
+	IGMPGroupsRead       IGMPGroupsReader
+	IGMPFastLeaveRead    IGMPFastLeaveReader
+	IGMPFastLeaveWrite   IGMPFastLeaveWriter
+	MLDConfigRead        MLDConfigReader
+	MLDConfigWrite       MLDConfigWriter
+	MLDGroupsRead        MLDGroupsReader
+	MLDFastLeaveRead     MLDFastLeaveReader
+	MLDFastLeaveWrite    MLDFastLeaveWriter
+	DHCPConfigRead       DHCPSnoopingConfigReader
+	DHCPConfigWrite      DHCPSnoopingConfigWriter
+	DHCPBindingsRead     DHCPSnoopingBindingsReader
+	Loop                 LoopReader
+	LoopConfigRead       LoopDetectionReader
+	LoopConfigWrite      LoopDetectionWriter
+	LoopPortsRead        LoopDetectionPortsReader
+	JumboFrames          JumboFrameReader
+	MirroringRead        PortMirroringReader
+	MirroringWrite       PortMirroringWriter
+	PoERead              PoEReader
+	PoEWrite             PoEWriter
+	Backup               BackupExporter
+	LLDP                 LLDPReader
+	LLDPLocal            LLDPLocalReader
+	LLDPRead             LLDPConfigReader
+	LLDPWrite            Mutator
+	StormControlRead     StormControlReader
+	StormControlWrite    Mutator
+	PortQoSRead          PortQoSReader
+	PortQoSWrite         Mutator
+	QoSGlobalRead        QoSGlobalReader
+	QoSGlobalWrite       QoSGlobalWriter
+	MSTPRead             MSTPReader
+	MSTPRegionWrite      MSTPRegionWriter
+	MSTPInstanceWrite    MSTPInstanceWriter
+	DAIRead              DAIReader
+	DAIWrite             DAIWriter
+	Inventory            InventoryReader
+	VLANWrite            Mutator
+	VLANModeWrite        Mutator
+	InterfaceWrite       Mutator
+	PortIsolationWrite   bool
+	TelnetCLIWrite       Mutator
+	SSHCLIWrite          Mutator
+	ManagementIPv4Read   ManagementIPv4Reader
+	ManagementIPv4Plan   ManagementIPv4Planner
+	ManagementIPv6Read   ManagementIPv6Reader
+	ManagementUplink     ManagementUplinkReader
+	SystemInfoRead       SystemInfoReader
+	SystemSettingsWrite  SystemSettingsWriter
 }
 
 type VLAN struct {
@@ -84,6 +149,7 @@ type PortVLAN struct {
 	Port      string
 	PVID      int
 	Admission string
+	Isolated  *bool
 }
 
 type VLANReader interface {
@@ -106,6 +172,10 @@ type Change struct {
 	BeforeVLAN, AfterVLAN                     *VLAN
 	BeforePort, AfterPort                     *PortVLAN
 	BeforeManagementIPv4, AfterManagementIPv4 *ManagementIPv4
+	BeforeLLDP, AfterLLDP                     *LLDPConfig
+	BeforeStormControl, AfterStormControl     *StormControl
+	BeforePortQoS, AfterPortQoS               *PortQoS
+	BeforeSettings, AfterSettings             *[]string
 }
 
 type VLANPlan interface {
@@ -139,13 +209,14 @@ const (
 	SFPModuleFiber
 	SFPModuleRJ45
 	SFPModuleDAC
+	SFPModuleEmpty // The device explicitly reports no module.
 )
 
 type PortStatus struct {
 	Port, Admin, Speed, Negotiated, FlowControl, ActiveFlow string
 	Enabled, LinkUp                                         *bool
 	Description                                             *string
-	SFPModule                                               SFPModule // Populate only from reported module media.
+	SFPModule                                               SFPModule // Reported module media or confirmed absence.
 }
 
 type StatusReader interface {
@@ -158,8 +229,12 @@ type ManagementUplinkReader interface {
 }
 
 type PortCounters struct {
-	Port, Link                   string
-	TXGood, TXBad, RXGood, RXBad uint64
+	Port   string `json:"port"`
+	Link   string `json:"link,omitempty"`
+	TXGood uint64 `json:"tx_good"`
+	TXBad  uint64 `json:"tx_bad"`
+	RXGood uint64 `json:"rx_good"`
+	RXBad  uint64 `json:"rx_bad"`
 }
 
 type CounterReader interface {
@@ -167,8 +242,10 @@ type CounterReader interface {
 }
 
 type MACEntry struct {
-	Address, Type, Port string
-	VLAN                int
+	Address string `json:"address"`
+	Type    string `json:"type,omitempty"`
+	Port    string `json:"port"`
+	VLAN    int    `json:"vlan_id,omitempty"`
 }
 
 type MACReader interface {
@@ -176,14 +253,27 @@ type MACReader interface {
 }
 
 type STPPort struct {
-	Port, State, Role, PathCost, Priority, P2P, Edge string
+	Port     string `json:"port"`
+	State    string `json:"state,omitempty"`
+	Role     string `json:"role,omitempty"`
+	PathCost string `json:"path_cost,omitempty"`
+	Priority string `json:"priority,omitempty"`
+	P2P      string `json:"point_to_point,omitempty"`
+	Edge     string `json:"edge,omitempty"`
 }
 
 type STPStatus struct {
-	Enabled                bool
-	Version, Priority      string
-	MaxAge, Hello, Forward string
-	Ports                  []STPPort
+	Enabled      bool      `json:"enabled"`
+	Version      string    `json:"protocol,omitempty"`
+	Priority     string    `json:"priority,omitempty"`
+	MaxAge       string    `json:"max_age,omitempty"`
+	Hello        string    `json:"hello_time,omitempty"`
+	Forward      string    `json:"forward_delay,omitempty"`
+	BridgeID     string    `json:"bridge_id,omitempty"`
+	RootBridgeID string    `json:"root_bridge_id,omitempty"`
+	RootPort     string    `json:"root_port,omitempty"`
+	RootPathCost *uint32   `json:"root_path_cost,omitempty"`
+	Ports        []STPPort `json:"ports"`
 }
 
 type STPReader interface {
@@ -200,14 +290,15 @@ type LAGReader interface {
 }
 
 type MulticastGroup struct {
-	Address, Port string
-	VLAN          int
+	Address string `json:"address"`
+	Port    string `json:"port"`
+	VLAN    int    `json:"vlan_id,omitempty"`
 }
 
 type IGMPStatus struct {
-	Enabled           bool
-	Groups            []MulticastGroup
-	GroupsUnavailable bool
+	Enabled           bool             `json:"enabled"`
+	Groups            []MulticastGroup `json:"groups"`
+	GroupsUnavailable bool             `json:"groups_unavailable,omitempty"`
 }
 
 type IGMPReader interface {
@@ -215,11 +306,27 @@ type IGMPReader interface {
 }
 
 type LoopStatus struct {
-	Mode, Interval, Recovery string
+	Mode     string           `json:"mode,omitempty"`
+	Interval string           `json:"detection_interval,omitempty"`
+	Recovery string           `json:"recovery_interval,omitempty"`
+	Ports    []LoopPortStatus `json:"ports,omitempty"`
+}
+
+type LoopPortStatus struct {
+	Port  string `json:"port"`
+	State string `json:"state"`
 }
 
 type LoopReader interface {
 	LoopProtection(context.Context) (LoopStatus, error)
+}
+
+type JumboFrameConfig struct {
+	FrameSizeBytes int `json:"frame_size_bytes"`
+}
+
+type JumboFrameReader interface {
+	JumboFrames(context.Context) (JumboFrameConfig, error)
 }
 
 type BackupExporter interface {
@@ -227,7 +334,14 @@ type BackupExporter interface {
 }
 
 type Neighbor struct {
-	LocalPort, RemotePort, ChassisID, SystemName string
+	LocalPort             string   `json:"local_port"`
+	RemotePort            string   `json:"neighbor_port_id,omitempty"`
+	ChassisID             string   `json:"neighbor_chassis_id,omitempty"`
+	SystemName            string   `json:"neighbor_system_name,omitempty"`
+	SystemDescription     string   `json:"neighbor_system_description,omitempty"`
+	ManagementAddresses   []string `json:"management_addresses,omitempty"`
+	SupportedCapabilities []string `json:"supported_capabilities,omitempty"`
+	EnabledCapabilities   []string `json:"enabled_capabilities,omitempty"`
 }
 
 type LLDPReader interface {

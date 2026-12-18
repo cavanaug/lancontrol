@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wifictl API v1 mutation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "operation"],
+  "properties": {
+    "api_version": {"const": 1},
+    "operation": {"enum": ["wlan.create", "wlan.update", "wlan.delete", "wlan.rotate-credentials", "radio.update"]},
+    "ssid": {"$ref": "#/$defs/ssid"},
+    "wlan": {"$ref": "#/$defs/wlan"},
+    "radio": {"$ref": "#/$defs/radio"}
+  },
+  "oneOf": [
+    {
+      "properties": {"operation": {"const": "wlan.create"}, "ssid": false, "radio": false, "wlan": {"required": ["credentials"]}},
+      "required": ["wlan"]
+    },
+    {
+      "properties": {"operation": {"const": "wlan.update"}, "radio": false},
+      "required": ["ssid", "wlan"]
+    },
+    {
+      "properties": {"operation": {"const": "wlan.delete"}, "wlan": false, "radio": false},
+      "required": ["ssid"]
+    },
+    {
+      "properties": {"operation": {"const": "wlan.rotate-credentials"}, "radio": false, "wlan": {"required": ["credentials"]}},
+      "required": ["ssid", "wlan"]
+    },
+    {
+      "properties": {"operation": {"const": "radio.update"}, "ssid": false, "wlan": false},
+      "required": ["radio"]
+    }
+  ],
+  "$defs": {
+    "ssid": {"type": "string", "minLength": 1, "maxLength": 32, "description": "SSID is additionally limited to 32 UTF-8 bytes."},
+    "vlan": {"type": "integer", "minimum": 1, "maximum": 4094},
+    "wlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ssid", "security", "bands"],
+      "properties": {
+        "ssid": {"$ref": "#/$defs/ssid"},
+        "security": {"enum": ["wpa2-personal", "wpa3-personal", "wpa2-wpa3-personal"]},
+        "bands": {"type": "array", "items": {"enum": ["2.4ghz", "5ghz", "6ghz"]}, "minItems": 1, "uniqueItems": true},
+        "vlan": {"$ref": "#/$defs/vlan"},
+        "credentials": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["passphrase"],
+            "properties": {
+              "passphrase": {"type": "string", "pattern": "^[ -~]{8,63}$"},
+              "vlan": {"$ref": "#/$defs/vlan"}
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"bands": {"contains": {"const": "6ghz"}}}},
+          "then": {"properties": {"security": {"const": "wpa3-personal"}}}
+        },
+        {
+          "if": {"required": ["credentials"], "properties": {"credentials": {"minItems": 2}}},
+          "then": {"properties": {"security": {"const": "wpa2-personal"}}}
+        },
+        {
+          "if": {"not": {"required": ["vlan"]}},
+          "then": {"properties": {"credentials": {"items": {"required": ["vlan"]}}}}
+        }
+      ]
+    },
+    "radio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "minProperties": 2,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "channel": {"type": "integer", "minimum": 0, "maximum": 233},
+        "width_mhz": {"enum": [20, 40, 80, 160, 320]},
+        "tx_power_dbm": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

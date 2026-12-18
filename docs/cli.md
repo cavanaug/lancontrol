@@ -5,21 +5,56 @@
 as the reference for its connected shell and `switchctl command`. A supported
 command should follow EOS syntax, mode, and behavior as closely as the target
 switch allows. Each switch profile exposes the operations it can verify.
-Use `?` and `show capabilities` in the connected shell to see what's available.
+Use `?` and `show capabilities` in the connected shell for the grouped list
+of available commands and edits. Use `show capabilities all` to include
+unavailable features for the connected profile. Action labels distinguish
+configuration changes, enable/disable controls, and preview-only operations.
 
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
 
+### Table output
+
+The shell defaults to `pretty` on a terminal, with bordered tables,
+right-aligned numbers, and color for selected addresses, interfaces, and
+status values. Use `--output simple` to force the classic plain column layout.
+One-shot `command` invocations default to `simple` and can opt in to `pretty`.
+Text values keep any quotes they contain and display control characters as
+escapes.
+
+```sh
+switchctl shell --output simple
+switchctl command --output pretty --host switch.example show mac address-table
+```
+
+Pretty tables use standard Unicode and do not require a Nerd Font. Set
+`NO_COLOR=1` to disable ANSI styling. On narrow terminals, wide tables
+stack labeled fields for each record. Redirected output and `TERM=dumb`
+use the plain layout. This option affects tables only; use `switchctl api`
+for JSON.
+
 ### Shell command history
 
-Press **Up** or **Down** in Emacs editing mode, or **Esc** followed by **k**
-or **j** in vi mode, to browse commands from this and previous sessions.
+Press **Up** or **Ctrl-P** for older commands and **Down** or **Ctrl-N**
+for newer commands. In vi normal mode, **k** and **j** also browse
+history, and the cursor lands on the recalled command's last character.
+In vi normal mode, **/** searches older entries and **?** searches newer
+entries. Type part of a command, then press **Enter** to recall it for editing
+or **Esc** to cancel. In Emacs or vi insert mode, use **Ctrl-R** or **Ctrl-S**
+for incremental search.
 When it exits, the shell saves the latest 100 entries in
 `$XDG_STATE_HOME/switchctl/history.json`, or
-`~/.local/state/switchctl/history.json` by default. Credential prompts and
-non-interactive commands do not add entries.
+`~/.local/state/switchctl/history.json` by default. A submitted command
+line is recorded as typed, even if it fails or is invalid. Start the
+line with a space to omit it. Credential prompts and non-interactive
+commands do not add entries.
 
 ### Repeat connections to a management IP
+
+From a connected shell, `connect HOST [USERNAME]` closes the current session
+and opens the requested target. If the new connection fails, the shell is
+disconnected. If there are pending changes, `connect` requires an explicit
+`disconnect`; run `commit` or `abort` before disconnecting.
 
 After a successful automatic fallback to HTTP, the shell and `command`
 remember that result under `$XDG_CACHE_HOME/switchctl/http-fallback-v1/`
@@ -82,8 +117,13 @@ for the native workflows.
   or `switchctl command --verified-only --host HOST ...` to exclude draft
   profiles and local replay.
   The [typed JSON API](automation.md) is the contract for unattended automation.
-- **A session holds one resource draft.** Edit one VLAN, physical port, or
-  the management IPv4 settings at a time. A session stays in memory on the
+- **Live ports can be edited.** VLAN membership and physical interface
+  changes warn when an affected port is reported up, both on preview and on
+  execution. The warning requires no acknowledgement. Profile-specific
+  management, LAG, and VLAN/PVID protections still apply.
+- **A session holds one resource draft.** Edit one VLAN, interface resource,
+  LLDP configuration, or management IPv4 configuration at a time. Interface
+  configuration, storm control, and QoS are separate resources. A session stays in memory on the
   current connection. `exit` from a submode returns to session configuration
   mode. `end` returns to the connected prompt, where `configure session NAME`
   resumes the draft. The default session name is `switchctl`.
@@ -114,7 +154,107 @@ Use `no ip name-server ADDRESS` to remove a configured IPv4 DNS server.
 Applying management IPv4 changes is unavailable until the profile's write
 and post-change verification behavior is qualified.
 
+## System information and settings
+
+EOS uses [`show version`](https://www.arista.com/en/um-eos/eos-command-line-interface-cli)
+for software, serial number, MAC address, uptime, and memory, and
+[`show inventory`](https://www.arista.com/en/um-eos/eos-session-management-commands)
+for hardware inventory. Use `show version` for the connected profile,
+`show inventory` for its chassis identity, and `show system` for the
+identity, live diagnostics, and configured system settings that the
+profile reports. Uptime is displayed as an elapsed duration, for example
+`2d 3h 4m 5s`. `show ip interface` shows management IPv4 and its default
+gateway; `show ipv6 interface` shows management IPv6 where supported.
+
+Configuration uses `hostname NAME` and the EOS
+[`snmp-server contact` and `snmp-server location` commands](https://www.arista.com/en/um-eos/eos-snmp).
+Where the profile permits blank values, `no hostname`, `no snmp-server contact`,
+and `no snmp-server location` clear their respective fields. These commands
+change system metadata; they do not enable SNMP or change access settings.
+
+```text
+configure session site
+hostname rack-switch
+snmp-server location Building 1 Rack 12
+snmp-server contact noc@example.test
+show session-config diffs
+commit --dry-run
+commit
+```
+
+Use `show capabilities` for the settings available on the connected profile.
+
+## Layer 2 services
+
+Use `show capabilities` to see what the connected switch exposes. The
+stock TRENDnet profiles support the commands below where indicated by the
+connected profile. NETGEAR GS308T also supports global IGMP enable/disable.
+`--verified-only` excludes the fixture-tested writes that are awaiting hardware
+qualification. The connected profile's port, LAG and session IDs are used as-is.
+
+| Read | Configuration command | Mode |
+| --- | --- | --- |
+| `show lldp configuration` | `lldp run`, `no lldp run`, `lldp timer SECONDS`, `lldp hold-multiplier COUNT` | Global |
+| `show storm-control` | `storm-control CLASS level kbps RATE`, `no storm-control CLASS` | Physical interface |
+| `show interfaces switchport` | `switchport isolated`, `no switchport isolated` | Physical interface |
+| `show qos interfaces` | `qos cos PRIORITY`, `qos trust enable`, `no qos trust` | Physical interface |
+| `show spanning-tree configuration` | `spanning-tree mode {rstp\|mstp\|none}`, `spanning-tree priority N`, `spanning-tree hello-time SECONDS` | Global; MSTP, priority, and timer settings require supporting profiles. Qualified maintenance profiles accept `expected-live-ports PORTS` on mode commands. |
+| `show spanning-tree ports configuration` | `spanning-tree cost COST`, `spanning-tree port-priority N`, `spanning-tree portfast edge`, `spanning-tree link-type {point-to-point\|shared\|auto}` | Physical interface |
+| `show spanning-tree bpdu-passthrough` | `[no] spanning-tree bpdu-passthrough [expected-live-ports PORTS]` | Global targets all physical ports; interface mode targets one. Spanning tree must be disabled. Omit the live-port list to require all physical links down. |
+| `show loop-protection configuration` | `[no] loop-protection enable` | Global |
+| `show port-channel configuration` | `port-channel ID mode {static\|lacp} members PORTS`, `no port-channel ID`, `lacp system-priority N`, `lacp load-balance POLICY` | Global |
+| `show port-channel configuration` | `lacp timeout {long\|short}` | Physical interface |
+| `show ip igmp snooping configuration` / `show mld snooping` | `[no] ip igmp snooping [vlan ID]`, `[no] mld snooping [vlan ID]` | Global |
+| `show ip igmp snooping fast-leave` / `show mld snooping fast-leave` | `[no] ip igmp snooping fast-leave`, `[no] mld snooping fast-leave` | Physical interface |
+| `show ip dhcp snooping` | `[no] ip dhcp snooping [vlan ID\|mac verification]`, `[no] ip dhcp snooping trust` | Global; trust is per interface |
+| `show monitor session` | `monitor session ID source PORTS [rx\|tx\|both]`, `monitor session ID destination PORT`, `no monitor session ID` | Global |
+| `show poe` | `poe disabled`, `no poe disabled`, `poe limit WATTS watts`, `poe priority {low\|medium\|high\|critical}` | Physical PoE interface |
+| `show qos configuration` | `[no] qos global enable`, `qos global trust MODE`, `qos global scheduler MODE` | Global |
+| `show spanning-tree mst configuration` | `spanning-tree mst configuration name NAME`, `... revision N`, `... instance ID vlan VLANS [priority N]`, `no spanning-tree mst configuration instance ID` | Global |
+| `show ip arp inspection` | `[no] ip arp inspection vlan ID`, `[no] ip arp inspection trust`, `ip arp inspection validate FIELDS` | Global; trust is per interface |
+
+For example:
+
+```text
+configure session storm-rates
+interface 4
+ storm-control broadcast level kbps 320
+ storm-control unknown-unicast level kbps 640
+show session-config diffs
+commit --dry-run
+commit
+```
+
+Reuse the switch's port IDs. Storm control meters ingress in kbps; the
+classes are `broadcast`, `unknown-multicast`, and `unknown-unicast`. The
+`hold-multiplier` extension configures the multiplier of the advertisement
+interval. `qos cos` changes default CoS (0–7). `qos trust enable` makes the
+port use the configured global trust mode; `no qos trust` disables trust on
+that port. Read neighbor, spanning-tree, aggregation, and loop
+state with `show lldp neighbors [detail]`, `show spanning-tree`,
+`show port-channel dense`, and `show loop-protection` where available.
+`show lldp local-info` reports the local chassis ID and system capabilities.
+`show jumbo-frames` reports a switch-wide Ethernet frame limit on supporting
+switches. It is separate from an interface L2 MTU.
+On the matched TEG-3102WS stock profile, `spanning-tree mode rstp` and
+`spanning-tree mode mstp` select and enable either protocol. To switch
+protocols, first commit `spanning-tree mode none`; the MSTP region must be
+the default and there must be no configured instances. On
+TEG-3284WS firmware `1.00.003` / boot `2.00.001`, it enables an existing
+RSTP selection. The shell requires a quiescent topology; use `commit --dry-run`
+to check the connected switch. The typed API also supports explicitly
+confirming live ports during [a maintenance window with local recovery access](adr/0019-trendnet-rstp-enablement.md).
+Fixed-slot port channels require the full member
+list in one candidate. A new mirror session requires a source and destination
+in the same session. QoS scheduling, MSTP region and instance edits, and PoE
+settings retain their native scope and hardware limits. See
+[driver coverage and evidence](adr/0013-layer2-cross-driver-qualification.md).
+
 ## Existing switchctl commands
+
+The TL-SG108E supports the one-shot commands `vlan dot1q enable` and
+`vlan dot1q disable`. See the [802.1Q mode prerequisites](automation.md#tp-link-vlan-and-interface-writes)
+before changing the switch-wide mode.
 
 The shell still accepts the old staged `configure terminal` workflow, which
 requires `end` before `commit`. This differs from immediate live editing

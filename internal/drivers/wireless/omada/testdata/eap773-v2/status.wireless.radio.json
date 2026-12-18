@@ -1,0 +1,14 @@
+{
+  "error": 0,
+  "success": true,
+  "timeout": "false",
+  "data": {
+    "enable": "Enable",
+    "region": 841,
+    "channel": "6  / 2437MHz",
+    "rate": "344.2Mbps",
+    "power": "20dBm",
+    "chanWidth": "20MHz",
+    "mode": "b/g/n/ax/be mixed"
+  }
+}

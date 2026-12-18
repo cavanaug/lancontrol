@@ -3,6 +3,14 @@
 Use `switchctl api` from scripts, agents, and other integrations. It discovers
 a supported profile and exchanges vendor-neutral JSON. Use the typed API for
 every read and change; the API does not execute arbitrary native commands.
+Go integrations also invoke `switchctl api` as a subprocess.
+
+The [OpenAPI definition](../schemas/switchctl/v1/openapi.json) references
+the [mutation](../schemas/switchctl/v1/mutation.json),
+[response](../schemas/switchctl/v1/response.json), and
+[resource](../schemas/switchctl/v1/resources.json) JSON Schemas. These
+describe the subprocess contract: `components.schemas` defines the payloads,
+and `x-cli` maps CLI arguments to stdin and stdout schemas.
 
 ## Invocation
 
@@ -12,14 +20,25 @@ you are authorized to read or change.
 
 ```text
 switchctl api OPERATION --host HOST [--username USER] [--allow-http] [--verified-only]
-switchctl api --dry-run --host HOST [--username USER] [--allow-http] [--verified-only] < mutation.json
-switchctl api --host HOST [--username USER] [--allow-http] [--verified-only] < mutation.json
+switchctl api RESOURCE --host HOST -X METHOD --input - --dry-run < mutation.json
+switchctl api RESOURCE --host HOST -X METHOD --input - --apply < mutation.json
 ```
 
-- For inventory, put the operation after `api`. For mutations, send the
-  request on stdin and close it. A mutation executes unless `--dry-run` is set.
-- Existing integrations can still use `api plan --input -` and
-  `api apply --input - --apply`.
+- Reads default to `GET`. For a mutation, use `POST` to create, `PATCH` to
+  update or enable, and `DELETE` to delete. `-X` is short for `--method`.
+  The resource and method must agree with the typed JSON. `--input -`
+  reads that JSON from stdin.
+- The earlier body-only and `api plan`/`api apply` forms are still accepted.
+  In the body-only form, `--dry-run` is required to prevent a write.
+
+| Mutation resource in JSON | Resource argument | Methods |
+| --- | --- | --- |
+| `vlan` | `vlans` | `POST`, `PATCH`, `DELETE` |
+| `interface` | `interfaces` | `PATCH` |
+| `vlan_mode`, `telnet_cli`, `ssh_cli`, `management_ipv4`, `lldp`, `storm_control`, `qos_ports` | Same as JSON | `PATCH` |
+
+- Whether a write is available depends on the profile. `management_ipv4`
+  is preview-only.
 - For password-authenticated profiles, inject `SWITCHCTL_PASSWORD` into the
   child environment from a secret store. There are no API prompts. Supply
   `--username` for profiles that require it. Never put the password in flags,
@@ -41,6 +60,10 @@ switchctl api --host HOST [--username USER] [--allow-http] [--verified-only] < m
   key. The user defaults to `root`; `--username` can also set it. Bridge
   selection is required when more than one VLAN-filtering DSA bridge qualifies.
   Use `snapshot`, `device`, `vlans`, or `interfaces` for [OpenWrt DSA inventory](supported-devices.md#gl-mt6000).
+  OpenWrt release advisories go to stderr. A rejected stock switch build
+  returns `unsupported` with the recommended firmware when the authenticated
+  hardware revision and older build are known. See the
+  [firmware policy](supported-devices.md#firmware-policy).
 - For [offline TP-Link replay](#offline-tp-link-replay), use
   `jetstream-fixture:///absolute/directory`.
 - Use `--verified-only` to exclude draft profiles and local replay.
@@ -54,13 +77,17 @@ use saved data, without credentials or a network connection. Try the bundled
 SG2008 fixture from a source checkout:
 
 ```sh
-fixture="jetstream-fixture://$PWD/internal/tplinkjetstream/testdata/sg2008"
+fixture="jetstream-fixture://$PWD/internal/drivers/switching/tplinkjetstream/testdata/sg2008"
 switchctl api snapshot --host "$fixture"
 switchctl command --host "$fixture" --dry-run interface 1/0/7 switchport pvid 30
 ```
 
 Use a single shell session to inspect simulated changes after `commit`.
 Reopening the fixture restores the original data.
+Optional demo captures add read-only diagnostics: `swtPortCfgModel.json`
+for the jumbo-frame limit, `stpCfg.json` and `stpCfgPara.json` together for
+bridge settings, `stpSummary.json` for operational spanning tree, and
+`igmpGlobalCfg.json` for global IGMP configuration.
 
 ## Parse the response
 
@@ -72,20 +99,66 @@ as success. For a nonzero exit and a valid `error`, branch on `error.code`;
 output, and exit statuses that disagree with the envelope as invocation
 failures. Never infer success from an exit status or log line alone.
 
+VLAN membership and physical interface changes can proceed on live ports.
+Previews and applies can include an optional top-level `warnings` array:
+
+```json
+{
+  "api_version": 1,
+  "data": {"changed": true, "before": null, "after": {"vlan_id": 30, "name": "Lab", "tagged_ports": ["9"], "untagged_ports": []}},
+  "warnings": [
+    {"code":"live_port_change","message":"This change may interrupt traffic on live ports.","ports":["9"]}
+  ]
+}
+```
+
+The advisory uses link state sampled before the operation. A missing warning
+does not establish that the port is down. Warnings do not change the result
+or require acknowledgement and can accompany `apply_uncertain`.
+
 | Operation | Value of `data` on success |
 | --- | --- |
 | `device` | `{brand, model, hardware?, firmware, boot?, draft?}` |
+| `system_info` | Device identity plus reported chassis identifiers, uptime in seconds, memory in bytes, CPU percentage, and `settings` (`name`, `location`, `contact`) where available. |
 | `snapshot` | `{device, capabilities, vlans, interfaces, lags}` |
 | `vlans` | Array of `{vlan_id, name, tagged_ports, untagged_ports}` |
-| `interfaces` | Array of `{port, pvid?, description?, enabled?, link_up?, admission?}` |
-| `lags` | Array of `{lag_id, members, mode?}` |
+| `interfaces` | Array of `{port, pvid?, description?, enabled?, link_up?, admission?, isolated?}` |
+| `lags` | Array of `{lag_id, members, mode?, active_members?}` |
 | `management_ipv4` | `{interface, mode, configured?, effective?, name_servers, dns_enabled}` |
+| `management_ipv6` | `{addresses: [{interface, address, origin?}], configured_gateway?, effective_gateway?}`. Addresses use CIDR; a configured gateway is not proof of an effective route. |
+| `lldp_neighbors` | Array of neighbors with local port, optional peer IDs, system name and description, management addresses, and supported/enabled capabilities |
+| `lldp` | `{enabled, advertisement_interval_seconds, hold_multiplier, reinit_delay_seconds, transmit_delay_seconds}` |
+| `lldp_local` | `{chassis_id, system_name?, system_description?, supported_capabilities?, enabled_capabilities?}` |
+| `spanning_tree` | `{enabled, protocol?, priority?, max_age?, hello_time?, forward_delay?, ports}` |
+| `igmp_snooping` | `{enabled, groups, groups_unavailable?}`; each row is an address, port and optional VLAN ID |
+| `loop_protection` | `{mode, detection_interval?, recovery_interval?}` |
+| `jumbo_frames` | `{frame_size_bytes}`; switch-wide Ethernet frame limit |
+| `mac_table` | Array of `{address, port, vlan_id?, type?}` |
+| `interface_status` | Per-port administrative and link state, speed and duplex, flow control, and SFP module media where reported; `sfp_module: "empty"` indicates a confirmed empty cage |
+| `interface_counters` | Array of `{port, link?, tx_good, tx_bad, rx_good, rx_bad}`; counters are packets |
+| `storm_control` | Array of `{port, broadcast_kbps, unknown_multicast_kbps, unknown_unicast_kbps}` |
+| `qos_ports` | Array of `{port, cos, trust_enabled}` |
+| `rstp`, `rstp_ports` | Configured bridge and interface settings, separate from operational `spanning_tree` |
+| `bpdu_passthrough` | Array of `{port, enabled}`; vendor-specific and independent of RSTP |
+| `lag_config` | Fixed group slots, LACP system settings, and per-port timeouts |
+| `loop_detection`, `loop_ports` | Standalone loop-detection configuration and per-port observations |
+| `igmp_config`, `mld_config` | Global and per-VLAN settings; `vlans_unavailable` distinguishes unreported VLAN configuration |
+| `igmp_groups`, `mld_groups` | Observed multicast groups; IP families remain independent |
+| `igmp_fast_leave`, `mld_fast_leave` | Per-port multicast fast-leave configuration |
+| `dhcp_snooping`, `dhcp_bindings` | IPv4 snooping policy and a separate learned binding table |
+| `mirror_sessions` | Session slots, destination and separate RX and TX source lists |
+| `poe_ports` | Configured per-port power policy and measured running state |
+| `qos` | Global trust mode, scheduler, and WRR weights |
+| `mstp` | Global protocol state, MST region, and instance/VLAN mappings |
+| `arp_inspection` | Enabled VLANs, port trust, and ARP validation flags |
 | Mutation | `{changed, before, after}` for the requested resource; CLI access uses `{enabled}` for both rows |
 
 `?` denotes an optional field; a missing field is unknown or not reported.
 Preserve meaningful values such as `enabled: false` and `description: ""`.
 `enabled` is administrative state; `link_up` is reported physical link
 state. When reported, `admission` is `all`, `tagged-only`, or `untagged-only`.
+An RSTP port row may omit `enabled` when the firmware does not report its
+administrative setting. The port's forwarding role does not supply that value.
 VLAN IDs and PVIDs are integers. Port and LAG identifiers are strings: reuse
 their exact inventory values. Lists are arrays, including empty results and
 empty membership sets. `before` and `after` use the read row shapes, with
@@ -93,11 +166,80 @@ JSON `null` for a nonexistent row.
 
 The `snapshot` capability keys are `vlans`, `interfaces`, `lags`, `vlan_write`,
 `vlan_mode_write`, `interface_write`, `telnet_cli_write`, `ssh_cli_write`,
-`management_ipv4`, `management_ipv4_plan`, and `management_ipv4_write`.
+`management_ipv4`, `management_ipv4_plan`, and `management_ipv4_write`, plus
+read flags named for the direct Layer 2 resources in the table.
+The additional Layer 2 capability keys are omitted when unavailable.
 A false VLAN, interface, or LAG capability results in `[]` in `snapshot`
 and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
-capability; check the profile restrictions and use `--dry-run` to validate a request.
+capability for most interface fields; `port_isolation_write` specifically
+indicates the `isolated` setting. Use `--dry-run` to validate a request.
+
+### Layer 2 writes
+
+The matched stock TRENDnet profiles expose fixture-tested Layer 2 writes.
+The NETGEAR GS308T also exposes a fixture-tested global IGMP enable write.
+The exact draft EdgeSmart profiles also preview management IPv4 changes and
+support guarded global IGMP and single-session mirroring edits. The mirror
+session shares its source mask between RX and TX. EdgeSmart logical trunk
+IDs are `po1` and `po2` in LAG, MAC, and IGMP reads. The matched TP-Link
+Easy Managed and Agile profiles support guarded global IGMP enable and
+report suppression edits.
+Write flags track each resource independently; for example, `lldp_write`,
+`port_isolation_write` and `igmp_config_write`. `--verified-only` excludes
+the fixture-tested writes. Omitted fields are preserved; use
+explicit `false` to disable LLDP or isolation and `0` to remove a storm limit.
+
+| Route | Example JSON body |
+| --- | --- |
+| `lldp -X PATCH` | `{"api_version":1,"resource":"lldp","action":"update","lldp":{"advertisement_interval_seconds":30,"hold_multiplier":4}}` |
+| `rstp -X PATCH` | `{"api_version":1,"resource":"rstp","action":"update","rstp":{"enabled":true,"protocol":"rstp"}}` |
+| `storm_control -X PATCH` | `{"api_version":1,"resource":"storm_control","action":"update","storm_control":{"port":"4","broadcast_kbps":320}}` |
+| `interfaces -X PATCH` | `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"4","isolated":true}}` |
+| `qos_ports -X PATCH` | `{"api_version":1,"resource":"qos_ports","action":"update","qos_ports":{"port":"4","cos":5}}` |
+| `igmp_config -X PATCH` | `{"api_version":1,"resource":"igmp_config","action":"update","igmp_config":{"global":{"enabled":true}}}` |
+| `mirror_sessions -X PATCH` | `{"api_version":1,"resource":"mirror_sessions","action":"update","mirror_sessions":{"session_id":1,"enabled":true,"destination_port":"5","rx_source_ports":["4"]}}` |
+| `poe_ports -X PATCH` | `{"api_version":1,"resource":"poe_ports","action":"update","poe_ports":{"port":"4","power_limit_watts":15}}` |
+| `mstp_instances -X POST` | `{"api_version":1,"resource":"mstp_instances","action":"create","mstp_instances":{"id":1,"vlans":[42],"priority":32768}}` |
+
+Pass the body on stdin with `--input - --dry-run` for a preview, or
+`--input - --apply` to change running configuration. A per-port CoS change
+preserves trust unless `trust_enabled` is explicitly supplied. See
+[qualification evidence and limits](adr/0008-trendnet-layer2-qualification.md).
+For `rstp`, `rstp_write` indicates global enable/disable in RSTP mode;
+`rstp_bridge_write` adds bridge priority and timers. `rstp_protocol_write`
+indicates support for [selecting either RSTP or MSTP](adr/0019-trendnet-rstp-enablement.md)
+and enabling or disabling MSTP. To change protocols, disable spanning tree
+first, then request the desired `protocol` (`"rstp"` or `"mstp"`) with
+`"enabled": true`. The transition requires the default MSTP region and no
+configured instances.
+
+On the exact TRENDnet profiles in [the RSTP qualification record](adr/0019-trendnet-rstp-enablement.md),
+`expected_live_ports` permits spanning-tree and BPDU passthrough changes
+in a maintenance window with a local recovery path. Use a
+nonempty list of exact physical IDs from `interfaces`. Every reported
+live link must match that list; omit it to require every link down. This
+does not allow configured LAGs or bypass the other profile guards. Preview
+with the same request before applying. On TEG-3284WS, `bpdu_passthrough`
+accepts `{"enabled":true}` or `{"enabled":false}`. Include `"port":"7"`
+to target a single physical port; omit `port` to target all ports.
+Spanning tree must be disabled to change BPDU passthrough.
+
+`mstp_instances` uses POST/PATCH/DELETE for create, update, and delete. An
+MSTP VLAN already assigned to another instance cannot be moved atomically.
+See the [cross-driver qualification record](adr/0013-layer2-cross-driver-qualification.md)
+and the OpenAPI `x-cli` contract for the complete route list.
+
+Layer 2 diagnostics besides LAGs are direct reads, independent of `snapshot`.
+An omitted `active_members` means the switch did not report active LAG
+membership; `[]` means it reported none. A true `groups_unavailable` means an
+empty `groups` array cannot establish that no multicast memberships exist.
+On the qualified GL-MT6000, `igmp_snooping.enabled` is the bridge's shared
+IGMP/MLD flag, and `mac_table` includes reports from Linux and unambiguous
+chip-only learned entries when present.
+Spanning-tree and loop-protection status text, including timers and port
+roles, is presented as reported by the driver. Do not infer guard settings
+from operational status.
 
 Connections using draft profiles report
 `draft: true` in `device` and `snapshot.device`. This marks profiles that still
@@ -131,11 +273,22 @@ values, and trailing JSON values are rejected.
 | `vlan` | `create` | `vlan_id` (integer 1–4094), `name` (nonempty string); optional `tagged_ports`, `untagged_ports` (arrays of port strings). Fails with `conflict` if the VLAN exists. |
 | `vlan` | `update` | `vlan_id`; optionally `name`, `tagged_ports`, `untagged_ports`. The VLAN must exist. |
 | `vlan` | `delete` | `vlan_id`. Deleting an absent, deletable VLAN is a no-op. |
-| `vlan_mode` | `enable` | `mode: "802.1q"`. Explicitly enables switch-wide 802.1Q on a supported profile. |
+| `vlan_mode` | `update` | `mode: "802.1q"` enables switch-wide 802.1Q; `mode: "none"` disables it. The legacy `enable` action still accepts `"802.1q"`. |
 | `interface` | `update` | `port` (string); optionally `pvid` (integer 1–4094), `description` (string), `enabled` (boolean), and `admission` (`all`, `tagged-only`, or `untagged-only`). Writable fields depend on the profile. |
 | `telnet_cli` | `update` | `enabled` (boolean). Enables or disables the switch's plaintext Telnet CLI listener. |
 | `ssh_cli` | `update` | `enabled` (boolean). Enables or disables the switch's SSH CLI listener. |
 | `management_ipv4` | `update` | At least one of `mode`, `address`, `gateway`, or `name_servers`. Preview only. |
+| `system_settings` | `update` | At least one of `name`, `location`, or `contact`. Fields omitted from the intent are preserved; an empty string requests a clear where supported. |
+
+For system metadata, check `system_info` for the current settings and the
+`system_name_write`, `system_location_write`, and `system_contact_write`
+capabilities in `snapshot`. For example:
+
+```sh
+switchctl api system_settings -X PATCH --host switch.example --input - --dry-run <<'JSON'
+{"api_version":1,"resource":"system_settings","action":"update","system_settings":{"location":"Rack 12"}}
+JSON
+```
 
 On update, omit a mutable field to preserve its live value. A supplied
 membership array replaces the entire corresponding set; `[]` requests that
@@ -176,7 +329,7 @@ switchctl api snapshot --host 192.0.2.10 --username admin
 cat > vlan-intent.json <<'JSON'
 {"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"tagged_ports":[]}}
 JSON
-switchctl api --dry-run --host 192.0.2.10 --username admin < vlan-intent.json
+switchctl api vlans --host 192.0.2.10 --username admin -X PATCH --input - --dry-run < vlan-intent.json
 ```
 
 A successful dry run for the example state parses as:
@@ -197,7 +350,7 @@ Here `data.changed` is `true`; the planned operation clears port `7` from
 After review and authorization, apply and verify with:
 
 ```sh
-switchctl api --host 192.0.2.10 --username admin < vlan-intent.json
+switchctl api vlans --host 192.0.2.10 --username admin -X PATCH --input - --apply < vlan-intent.json
 switchctl api snapshot --host 192.0.2.10 --username admin
 ```
 
@@ -234,7 +387,7 @@ mode, or gateway change, `after.effective` is absent because the switch has
 not been changed.
 
 ```sh
-switchctl api --dry-run --host 192.0.2.10 <<'JSON'
+switchctl api management_ipv4 --host 192.0.2.10 -X PATCH --input - --dry-run <<'JSON'
 {"api_version":1,"resource":"management_ipv4","action":"update","management_ipv4":{"mode":"static","address":"192.0.2.20/24","gateway":"192.0.2.1","name_servers":["192.0.2.53"]}}
 JSON
 ```
@@ -280,7 +433,7 @@ check the capabilities of the connected device.
   1–32 printable ASCII characters; interface descriptions are 0–32.
   LAG configuration and frame-admission writes are unsupported.
 - Changed operations validate the startup image and fresh running state.
-  Affected ports must have a known-down link and cannot be in a LAG or be
+  Affected ports must have a known link state and cannot be in a LAG or be
   any of the protected ports `1`, `24`, `25`, `26`, or `28`.
 - VLAN 1 cannot be renamed or deleted. A VLAN cannot be deleted while in
   use as a PVID or bound to an IP interface. You cannot remove a port's
@@ -301,8 +454,8 @@ hyphens and underscores. Write qualification checks the served web UI
 bundle's digest. An unrecognized bundle leaves the read services available.
 
 VLAN 1 and VLANs used for management, routing, or voice service are
-protected. Membership changes and port writes require known-down physical
-ports outside LAGs and the management uplink. A new PVID requires existing
+protected. Membership changes and port writes require standalone physical
+ports and exclude the management uplink. A new PVID requires existing
 untagged membership; a VLAN in use as a PVID cannot be deleted. The driver locks
 applies by switch MAC and rereads the VLAN and port configuration after each
 native write. Creating a VLAN with members, or updating Layer 2 and
@@ -341,7 +494,7 @@ spaces. VLANs in use as a PVID cannot be deleted. Change a port's PVID
 before removing its untagged membership in that VLAN.
 
 Membership changes and interface writes require affected physical ports
-`g1`–`g8` to be link-down and outside any LAG. VLANs with dynamic or
+`g1`–`g8` to have a known link state and be outside any LAG. VLANs with dynamic or
 forbidden members cannot be deleted or have their membership rewritten.
 Interface writes support PVID, frame admission, administrative state, and
 descriptions of up to 64 printable ASCII characters without surrounding
@@ -362,12 +515,19 @@ are `2`–`4093`, except `4089` and the active management VLAN. Names are
 A VLAN with dynamic or forbidden members cannot have its membership
 rewritten or be deleted. A VLAN in use as a PVID cannot be deleted.
 
-Affected ports must be standalone physical interfaces (`g1`–`g26`) with the
-link down. Interface writes support PVID, frame admission, administrative
-state, and descriptions of up to 64 printable ASCII characters with no
-surrounding spaces. Set untagged membership in the destination VLAN before
-changing a PVID. Move the PVID before removing the port's untagged membership
-in its old VLAN.
+Affected physical ports (`g1`–`g26`) must be standalone with a known link state.
+Interface writes support PVID, frame admission, administrative state, and
+descriptions of up to 64 printable ASCII characters with no surrounding
+spaces. Set untagged membership in the destination VLAN before changing a
+PVID. Move the PVID before removing the port's untagged membership in its
+old VLAN.
+
+A membership-only update to an existing static VLAN can add or remove a
+tagged logical interface `l1`–`l8`. The LAG must already have at least two
+configured physical members with known link states.
+Use `show port-channel dense` or `api lags` to read the configured and active members. This
+fixture-tested support is excluded by `--verified-only`; LAG configuration
+and logical-interface untagged or PVID writes are not supported.
 
 Applies use a local lock keyed by switch serial number and verify each step
 against running inventory. A VLAN create with members or a combined Layer 2
@@ -380,7 +540,7 @@ On the qualified SL-SWTGW218AS, VLAN names are 1–16 printable ASCII
 characters without surrounding spaces. Membership and interface changes use
 physical ports `1`–`9`. Interface writes support PVID and frame admission.
 
-Affected ports must be confirmed link-down, and the switch must have no
+Affected ports must have a known link state, and the switch must have no
 configured link aggregates when changing physical ports. A VLAN containing
 aggregate members cannot be rewritten. VLAN 1 and VLANs in use as a PVID
 cannot be deleted. Move a port's PVID before removing its untagged membership
@@ -394,27 +554,29 @@ updates, and delete, plus per-port PVID and administrative state. The web UI
 must have 802.1Q enabled for VLAN or PVID changes; changing port
 administrative state does not require it.
 
-Use `vlan dot1q enable` to explicitly enable 802.1Q. It is a no-op when
-802.1Q is already enabled. The transition allows a flat default Port Based
-configuration with all ports in VLAN 1; it rejects other VLAN setups,
-non-default PVIDs, LAGs, unknown link state, or more than one active link.
-Preview the mode, VLAN 1 membership, and PVIDs before applying:
+Use `vlan dot1q enable` or `vlan dot1q disable`. A request for the current
+mode is a no-op. Enabling allows a flat default port-based configuration.
+Disabling requires the default VLAN 1, untagged on every port, with no
+additional VLANs; the native operation clears 802.1Q settings. Both
+transitions require default PVIDs and management VLAN, no LAG or MTU VLAN
+configuration, and at most one active physical link with all link states
+known. Preview the mode, VLAN 1 membership, and PVIDs before applying:
 
 ```sh
-switchctl command --dry-run --host 192.0.2.10 --username admin vlan dot1q enable
+switchctl command --dry-run --host 192.0.2.10 --username admin vlan dot1q disable
 ```
 
 The corresponding JSON API mutation is:
 
 ```json
-{"api_version":1,"resource":"vlan_mode","action":"enable","vlan_mode":{"mode":"802.1q"}}
+{"api_version":1,"resource":"vlan_mode","action":"update","vlan_mode":{"mode":"none"}}
 ```
 
 - VLAN names are 1–10 ASCII letters, digits, hyphens, or underscores. A
   new VLAN must include at least one tagged or untagged physical port
   (`1`–`8`). To supply both sets in a single create, use the typed JSON API.
-- Ports affected by a membership or interface change must have a known-down
-  link and must not belong to a LAG. VLAN 1 cannot be deleted. Move a port's
+- Ports affected by a membership or interface change must have a known link
+  state and must not belong to a LAG. VLAN 1 cannot be deleted. Move a port's
   PVID before deleting that VLAN, removing the port from it, or changing
   its membership there from untagged to tagged. The destination PVID must
   already include the port untagged.
@@ -431,6 +593,3 @@ Preview creating VLAN 42 with an untagged member:
 switchctl command --dry-run --host 192.0.2.10 --username admin \
   vlan create 42 Lab with untagged ports 2
 ```
-
-Go callers can import [`github.com/cavanaug/switchctl/switches`](../switches/client.go)
-for the same inventory and mutation types.

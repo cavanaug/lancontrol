@@ -27,15 +27,21 @@ generic maps.
 Copper jacks and SFP cages are six columns wide and three lines tall.
 Copper jacks have a recessed latch in a continuous grey rim. On stacked
 layouts, the upper RJ45 jacks face latch-up and the lower jacks face
-latch-down. For an active SFP link, `○○` marks reported fiber, `▪▪` marks a
-reported DAC, and an RJ45 module uses the copper jack shape. Active SFP
-links with unknown media also use `○○` as a visual default. The glyph
-alone does not confirm the installed module is fiber.
+latch-down. `○○` marks reported fiber, `▪▪` marks a reported DAC, and an
+RJ45 module uses the copper jack shape. Reported fiber and DAC modules
+keep their glyph on a black background when the link is down. In
+plain text, `down` is shown underneath instead. Active SFP links with
+unknown media also use `○○` as a visual default.
 
-In `show visual`, jack color shows **negotiated** link speed. `—` in a black
-socket means the driver reports no link; `na` means the port is administratively
-disabled, and `??` marks an unreported link state. Active links show `up` when
-the negotiated speed is unavailable.
+The chassis heading shows the device at the left and **Device View** or
+**VLAN untagged View** at the right, with a blank line before the panel
+details.
+
+In `show visual`, jack color shows **negotiated** link speed. An SFP cage
+reported empty has a blank black interior. `—` marks other disconnected
+sockets without a known module; `na` means the port is administratively
+disabled, and `??` marks an unreported link state. Active links show `up`
+when the negotiated speed is unavailable.
 On the TEG-3284WS, the vendor reports negotiated speed for active links
 in Auto mode. Forced-mode links have no separate operational-speed reading.
 On OpenWrt, the driver reads the kernel's link speed for connected DSA
@@ -46,14 +52,20 @@ of ANSI colors.
 Module detection uses the stock TRENDnet REST SFP information response
 on the [qualified builds](adr/0002-trendnet-rest-and-rpc-families.md#rest-evidence)
 and recognized compliance values from the NETGEAR GS324T transceiver page
-on firmware `1.0.0.43`. Populated responses are covered by fixtures; the
-TEG-3102WS and GS324T hardware checks had no transceivers to identify.
+on firmware `1.0.0.43`. On the TEG-3102WS `v1.00.16`, the live check
+distinguished an LC module with no link from an empty cage. The GS324T
+hardware check had no transceivers to identify.
 
-Port descriptions containing `uplink` show `▲▲`; descriptions containing
-`downlink` show `▼▼`. Matching ignores case. A description containing both
-shows neither. If the description gives no direction, a switch-reported
-management uplink still shows `▲▲`. On the TRENDnet TEG-3102WS and
-TPE-3102WS running `v1.00.16`, that reading matches the web UI.
+`show visual` automatically marks the active RSTP uplink with `▲ 09 ▲`
+around its jack label when the switch reports an unambiguous root port.
+The panel refreshes the role each time it is drawn. An RSTP root bridge
+has no such uplink, and a logical root port does not mark a physical jack.
+
+Other ports still honor descriptions containing `uplink` or `downlink`
+(`▼ 09 ▼`). Matching ignores case; a description containing both shows
+neither. If active RSTP data is unavailable, the switch-reported management
+uplink supplies a fallback arrow when its description gives no direction.
+Color mode paints only the arrows amber.
 
 The panel follows the physical jack layout for known models, including
 top and bottom rows on switches with stacked jacks. Narrow terminals wrap
@@ -80,12 +92,20 @@ the top or single row and below the bottom row. Ports 1–9 display as
 | TRENDnet TEG-S80ES | Two banks of four RJ45 jacks in a single row | [V1 quick installation guide](https://downloads.trendnet.com/TEG-S50ES/QIG/English_TEG-S50ES_TEG-S80ES%28V1%29.pdf#page=4), hardware installation drawing |
 | TRENDnet TEG-S50ES | Five RJ45 jacks in a single row | [TRENDnet V1 front-panel photo](https://www.trendnet.com/images/products/photos/teg-s50es_v1/TEG-S50ES_v1_d02_1.webp) |
 
-Other profiles, including other OpenWrt boards and JetStream replay, use a
-**generic port map** until their physical layouts and native interface
-mappings can be matched to the exact profile. It lists reported port IDs
-without claiming physical order or media.
+Drawings live under `front_panels` in the
+[embedded catalog](../internal/firmware/catalog.v1.json). They are selected by
+vendor and model, independently of hardware revision, firmware, and bootloader.
+Unknown models or incompatible port IDs fall back to a **generic port map**,
+which lists reported port IDs without claiming physical order or media.
 
-To add a template, record the exact source and revision here. Match it
-against the supported identity and test the printed label to native port
-mapping—including fiber cages, stacked row numbering, and shared-media
-ports where applicable. Use a generic map when the evidence is ambiguous.
+To add a template, record the exact source and revision here and add an entry
+to `front_panels`. Models with the same drawing and native port IDs can share
+an entry. Each bank describes an inclusive range of ports; `id_prefix`
+converts a number to its native ID, while `label_prefix` and `label_suffix`
+affect only the drawing. Set `rows` to `stacked` for upper/lower pairs or to
+`lower` for a bank aligned with the lower row. Mark fiber cages with `sfp`.
+Use `leading_jack` for an unnumbered socket next to the first bank and
+`split_after_columns` for the point where a wide panel splits on a narrow
+terminal.
+Test the printed labels against the native port IDs. Use a generic map when
+the evidence is ambiguous.

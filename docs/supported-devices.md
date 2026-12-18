@@ -44,13 +44,36 @@
 live testing is pending. Check the exact build, connection, and features in
 the tables below. Missing a model? See the [device wishlist](candidate-devices.md).
 
+## Firmware policy
+
+For stock switch firmware, each model and hardware revision supports the latest
+build qualified for this version of `switchctl`. The
+[firmware catalog](../internal/firmware/catalog.v1.json) records that build for
+profiles whose authenticated identity reports the hardware revision. An older
+build is rejected with an upgrade warning naming the detected and recommended
+versions. Newer or unrecognized builds are also rejected; a firmware match
+still requires the driver's other identity, protocol, and layout checks.
+Bootloader versions are reported when available and do not affect compatibility.
+
+NETGEAR and TRENDnet RPC profiles that do not report an authenticated hardware
+revision still require their exact documented build. They do not recommend an
+upgrade based on the model alone. Offline replays use their recorded firmware.
+See the [manufacturer firmware audit](firmware-audit.md) for newer vendor
+releases, hardware revisions, and regional differences.
+
+OpenWrt has a separate advisory: both commands compare the reported release to
+the latest stable version recorded in the catalog from the
+[OpenWrt release index](https://downloads.openwrt.org/releases/).
+The comparison applies to every board and warns without blocking the connection.
+Profile-specific capabilities still require their qualified board and build.
+
 ## GL.iNet
 
 ### GL-MT6000
 
 | Model | Tested firmware | Connection | Features |
 | --- | --- | --- | --- |
-| GL-MT6000 | OpenWrt `25.12.6 r33311-981c978eff` | SSH public-key authentication with a known host key | Read VLANs, membership, effective PVIDs, link speed and duplex, Linux packet counters, learned MACs, and management IPv4 |
+| GL-MT6000 | OpenWrt `25.12.6 r33311-981c978eff` | SSH public-key authentication with a known host key | Read VLANs, membership, effective PVIDs, administrative and link state, negotiated speed and duplex, packet counters, learned MACs, spanning tree, multicast snooping status, and management IPv4 |
 
 Tested on `glinet,gl-mt6000` (`mediatek/filogic`), bridge `br-lan`, ports `lan1`–`lan5`.
 Select the bridge in `ssh://[USER@]HOST[:PORT][/BRIDGE]` if more than one qualifies.
@@ -58,23 +81,43 @@ The bridge must use DSA VLAN filtering with matching UCI and kernel membership
 and the `ucode` `rtnl` module. Shell and `command` can detect LuCI and switch
 to SSH automatically.
 
-Inventory includes local-only VLANs and wired DSA ports. Counters and MACs
-can omit activity seen only by the switch chip. [Management IPv4](automation.md#management-ipv4)
+Inventory includes local-only VLANs and wired DSA ports. The MAC table can
+include hardware-only learned entries when the kernel reports them on a
+port in the selected bridge and VLAN. Packet counters are from Linux and
+can omit hardware-only forwarding. The snooping status reports the Linux
+bridge's common IGMP/MLD flag; groups and independent controls are unavailable.
+[Management IPv4](automation.md#management-ipv4)
 was tested on hardware in DHCP mode on `br-lan.1`; static reads are fixture-tested.
-VLAN names and backups are unavailable.
+The matched stock profile also reports hostname, uptime, memory and the
+factory label MAC when available. Its management IPv6 read uses the
+interface that owns the local SSH address.
+VLAN names use the first nonempty `alias` from the selected bridge's UCI
+`bridge-vlan` section. Backups are unavailable.
 
 ## NETGEAR
 
-| Model | Firmware / bootloader | Connection | Features |
+| Model | Firmware | Connection | Features |
 | --- | --- | --- | --- |
-| GS308T | `1.0.5.12` / `1.0.0.1` | Web, password only | [VLAN and port changes](automation.md#netgear-vlan-and-interface-writes), SSH/Telnet listener settings, IPv4 read/preview, and diagnostics |
-| GS308T | `1.0.5.12` / `1.0.0.1` | Remote Diagnostics Telnet, username and password | Read VLANs, membership, PVID, frame admission, MAC table, and spanning tree |
-| GS324T | `1.0.0.43` / `B1.0.0.5` | Web, password only | [VLAN and port changes](automation.md#netgear-gs324t-vlan-and-interface-writes), IPv4 and DNS reads, and diagnostics |
+| GS308T | `1.0.5.12` | Web, password only | [VLAN and port changes](automation.md#netgear-vlan-and-interface-writes), SSH/Telnet listener settings, IPv4 read/preview, and diagnostics |
+| GS308T | `1.0.5.12` | Remote Diagnostics Telnet, username and password | Read VLANs, port status, membership, PVID, frame admission, MAC table, spanning tree, LAGs, and LLDP |
+| GS324T | `1.0.0.43` | Web, password only | [VLAN and port changes](automation.md#netgear-gs324t-vlan-and-interface-writes), IPv4 and DNS reads, and diagnostics |
 
-Web diagnostics on both models include link state, negotiated speed, counters, MACs, LLDP,
-spanning tree, and IGMP snooping. GS308T adds loop protection; GS324T shows
-IGMP groups and has fixture-tested DHCP/BOOTP readback. GS324T uses `g1`–`g24`
+Web diagnostics on both models include link state, negotiated speed, counters,
+MACs, LLDP, spanning tree, and IGMP snooping configuration and groups.
+Stock GS308T fixtures add configured and active LAG membership, local LLDP,
+bridge STP/MSTP settings, per-port fast leave, loop protection, and
+protected-port isolation reads. GS324T has fixture-tested DHCP/BOOTP
+readback and reports IGMP groups by multicast MAC. GS324T uses `g1`–`g24`
 for copper, `g25`–`g26` for SFP, and `l1`–`l8` for logical interfaces.
+GS324T also has fixture-tested reads of configured and active LAG members
+and tagged VLAN writes on existing, inactive LAGs. These additions are
+excluded by `--verified-only`.
+
+The GS308T web profile reports serial number, base MAC, system object ID,
+uptime, memory, and configured system name, location, and contact. Its
+fixture-tested metadata writes require a locally managed switch and are
+excluded by `--verified-only`. The GS324T web profile reports the chassis
+serial from its authenticated system page.
 
 ## SODOLA
 
@@ -83,7 +126,8 @@ for copper, `g25`–`g26` for SFP, and `l1`–`l8` for logical interfaces.
 | SL-SWTGW218AS | `V1.1` | `V1.9` | Web, username and password | [VLAN, PVID, and frame-admission changes](automation.md#sodola-vlan-and-interface-writes); IPv4 reads, diagnostics, and native `.bin` backup |
 
 Diagnostics cover link and administrative state, link aggregation, counters,
-MACs, spanning tree, IGMP groups, and loop protection. Backups can be inspected
+MACs, spanning tree, IGMP configuration and groups, and global and per-port
+loop protection. Backups can be inspected
 offline for VLANs and PVIDs. IPv4 reads cover DHCP mode and static configuration;
 the IP settings page has no DNS or verified DHCP lease fields.
 
@@ -109,13 +153,24 @@ the IP settings page has no DNS or verified DHCP lease fields.
 | TL-SG3428MP | `6.0` | `6.0.4 Build 20231204 Rel.54055` | Offline replay |
 | TL-SG3428X-M2 | `1.0` | `1.0.1 Build 20230410 Rel.67448` | Offline replay |
 
-- **TL-SG108E:** [Enable 802.1Q and manage VLANs, membership, PVID, and port state](automation.md#tp-link-vlan-and-interface-writes).
-  VLAN inventory is empty with 802.1Q disabled. Reads link aggregation and
-  link state on ports `1`–`8`. Use one session per client source IP.
+- **TL-SG108E:** [Enable or disable 802.1Q and manage VLANs, membership, PVID, and port state](automation.md#tp-link-vlan-and-interface-writes).
+  System information includes the stock Device Description and base MAC.
+  VLAN inventory is empty with 802.1Q disabled. Reads static LAG membership and
+  link state on ports `1`–`8`. Stock-firmware fixtures add packet counters,
+  management IPv4, loop prevention, and IGMP configuration and groups;
+  these diagnostics are excluded by `--verified-only`. Use one session per
+  client source IP.
 - **Other networked models:** Read management IPv4 and change VLANs, membership,
-  PVID, and port state with 802.1Q already enabled. The ES models require a
-  trusted HTTPS certificate matching the management address or hostname.
+  PVID, and port state with 802.1Q already enabled. Exact stock builds add
+  system name, base MAC and serial when reported, plus
+  loop prevention, IGMP groups and configuration, physical mirroring reads,
+  and fixture-tested global IGMP edits. The ES v2 models also read IGMP
+  fast leave and require a trusted HTTPS certificate matching the management
+  address or hostname.
 - **Offline replay:** [Try inventory and simulated changes from saved data](automation.md#offline-tp-link-replay).
+  JetStream summaries report the captured device name and, when present,
+  description and uptime. Optional captures add jumbo-frame, spanning-tree,
+  and IGMP observations.
 
 [Firmware and emulator references](adr/0003-tplink-standalone-family-boundaries.md)
 
@@ -125,46 +180,74 @@ The models below use web login with a username and password.
 
 | Model | Hardware | Firmware | Features |
 | --- | --- | --- | --- |
-| TEG-082WS | `v2.5R` | `3.01.015` | Read VLANs, interfaces, link aggregation, and diagnostics |
-| TEG-284WS | `v1.5R` | `3.01.015` | Read VLANs, interfaces, link aggregation, and diagnostics |
-| TEG-3102WS | `v1.0R` | `v1.00.16` (protocol `v3.01.347`) | [VLAN and port changes](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes), IPv4 reads, diagnostics, and native `.cfg` export |
-| TEG-3182WS | `v1.0R` | `1.00.003` | VLANs, membership, PVID, port description and administrative state changes; IPv4 reads; native startup backup export |
+| TEG-082WS | `v2.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
+| TEG-284WS | `v1.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
+| TEG-3102WS | `v1.0R` | `v1.00.16` (protocol `v3.01.347`) | [VLAN and port changes](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes), IPv4 reads/previews, diagnostics, and native `.cfg` export |
+| TEG-3182WS | `v1.0R` | `1.00.003` | VLAN and port changes¹, Layer 2 diagnostics, IPv4 reads, and native startup backup export |
 | TEG-3284WS | — | `1.00.003` | [VLAN and port changes](automation.md#trendnet-write-restrictions), IPv4 reads, diagnostics, and startup backup export |
-| TEG-3524S | `v1.0R` | `v1.00.08` | VLAN and port changes¹; IPv4 reads |
-| TEG-524WS | `v1.5R` | `3.01.015` | Read VLANs, interfaces, link aggregation, and diagnostics |
+| TEG-3524S | `v1.0R` | `v1.00.08` | VLAN and port changes¹, Layer 2 diagnostics, and IPv4 read/preview |
+| TEG-524WS | `v1.5R` | `3.01.015` | Read VLANs, frame admission, interface status, LAGs, and diagnostics |
 | TEG-7124WS | `v2.00.04` (demo) | `v2.00.05` | Read-only |
-| TEG-7124WS | `v2.0R` | `v2.00.12` | VLAN and port changes¹; IPv4 reads |
-| TEG-S50ES | `v1.0R` | `1.01.020` | VLANs, membership, PVID and administrative state changes; IPv4 reads |
-| TEG-S80ES | `v1.0R` | `1.01.020` | VLANs, membership, PVID and administrative state changes; IPv4 reads |
-| TPE-3102WS | `v1.0R` | `v1.00.09` | Read-only |
-| TPE-3102WS | `v1.0R` | `v1.00.16` | VLAN and port changes¹; IPv4 reads |
-| TPE-3524S | `v1.0R` | `v1.00.08` | VLAN and port changes¹; IPv4 reads |
-| TPE-3524SF | `v1.0R` | `v1.00.08` | VLAN and port changes¹; IPv4 reads |
+| TEG-7124WS | `v2.0R` | `v2.00.12` | VLAN and port changes¹, Layer 2 diagnostics including DAI and BPDU passthrough, and IPv4 read/preview |
+| TEG-S50ES | `v1.0R` | `1.01.020` | VLAN and port changes, IPv4 read/preview, Layer 2 diagnostics, guarded global IGMP and mirror edits |
+| TEG-S80ES | `v1.0R` | `1.01.020` | VLAN and port changes, IPv4 read/preview, Layer 2 diagnostics, guarded global IGMP and mirror edits |
+| TPE-3102WS | `v1.0R` | `v1.00.16` | VLAN and port changes¹, Layer 2 diagnostics including PoE, and IPv4 read/preview |
+| TPE-3524S | `v1.0R` | `v1.00.08` | VLAN and port changes¹, Layer 2 and PoE diagnostics, and IPv4 read/preview |
+| TPE-3524SF | `v1.0R` | `v1.00.08` | VLAN and port changes¹, Layer 2 and PoE diagnostics, and IPv4 read/preview |
 | TPE-7124SBF | `v2.0.0` (demo) | `v1.00.07` | Read-only |
 
 ¹ VLANs, membership, PVID, frame admission, port description, and administrative state.
-The TEG-S50ES and TEG-S80ES require bootloader `1.00.003`; the TEG-3182WS
-requires `2.00.001`.
+
+EdgeSmart diagnostics on the TEG-S50ES and TEG-S80ES include packet
+counters, MAC learning, operational STP, configured static trunks,
+loop detection, IGMP configuration and groups, and the physical mirror
+session. These are stock-firmware, fixture-qualified draft profiles.
 
 TEG-3102WS and TEG-3284WS diagnostics include link state, counters, LLDP,
-spanning tree, IGMP snooping, and loop protection. The TEG-3102WS adds the MAC
-table and IGMP groups; ports `1`–`8` are copper and `9`–`10` are SFP+. It may
-show link aggregation labels in VLAN membership without a separate group
-inventory. The TEG-3284WS reads link aggregation and can inspect the startup
-backup's model and payload checksum offline.
+spanning tree, IGMP snooping, and loop protection. On the TEG-3102WS, ports
+`1`–`8` are copper and `9`–`10` are SFP+. Its diagnostics include the MAC
+table and IGMP groups. With the matched v1.00.16 stock bundle, it also reads
+configured and active LAG members, local LLDP identity, global LLDP settings,
+storm control, port isolation, switch-wide jumbo-frame limits, and per-port CoS.
+LLDP, storm control, isolation,
+and CoS writes are [fixture-tested](adr/0008-trendnet-layer2-qualification.md)
+and excluded by `--verified-only`. The matched TEG-3284WS and draft
+TEG-3182WS `1.00.003` additionally read frame admission, LAG modes and active
+LACP members, the learned MAC table (`show mac address-table`), local and
+configured LLDP, MSTP mappings, loop port state, IGMP and MLD groups,
+and learned IPv4 DHCP bindings. Frame-admission writes and the 3284WS global
+loop-detection write are fixture-qualified and excluded by `--verified-only`.
+The 3284WS can inspect the startup backup's model and checksum offline.
+
+[RSTP enablement](adr/0019-trendnet-rstp-enablement.md) was exercised during
+maintenance on the matching TEG-3102WS stock firmware and TEG-3284WS
+`1.00.003` / boot `2.00.001`. The 3102 switches between RSTP and MSTP with
+spanning tree disabled, the default MSTP region, and no configured instances.
+The 3284 enables or disables existing RSTP and configures BPDU passthrough
+on one port or all ports. The reverse protocol switch and passthrough enable
+are fixture-qualified. These writes are excluded by `--verified-only`.
+
+The stock TEG-3102WS `v1.00.16` reports chassis serial, base MAC, uptime,
+CPU utilization, memory and management IPv6, including the configured
+gateway when present. The exact TEG-3284WS and TEG-3182WS `1.00.003` report
+the system object ID, description, base MAC, and configured system metadata.
+Name, location, and contact writes are fixture-tested with the matching
+stock UI and excluded by `--verified-only`.
 
 [Firmware and emulator references](adr/0002-trendnet-rest-and-rpc-families.md)
 
 ## Checking support on your device
 
-Use `show capabilities` in the shell or check `data.device` and
-`data.capabilities` in `switchctl api snapshot`. `--dry-run` checks an intended
-change against the connected device. See the [Automation API guide](automation.md)
-for `--verified-only`, write restrictions, and response fields.
+Use `show capabilities` in the shell for what's available and
+`show capabilities all` to include unavailable features. For scripts,
+check `data.device` and `data.capabilities` in `switchctl api snapshot`.
+`--dry-run` checks an intended change against the connected device. See the
+[Automation API guide](automation.md) for `--verified-only`, write
+restrictions, and response fields.
 
-The API does not configure link aggregation. The shell and API do not save
-changes to flash. Use native backups for the device's file format or
-`switchctl api snapshot` for portable inventory.
+Link aggregation configuration requires a qualified write profile. The shell
+and API do not save changes to flash. Use native backups for the device's
+file format or `switchctl api snapshot` for portable inventory.
 
 ## Terraform and Ansible
 

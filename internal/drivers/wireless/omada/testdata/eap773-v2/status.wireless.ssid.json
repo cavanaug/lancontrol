@@ -1,0 +1,42 @@
+{
+  "success": true,
+  "timeout": false,
+  "data": [
+    {
+      "SSID": "fixture-2g",
+      "key": 1,
+      "vlan": 0,
+      "guest": false,
+      "Radio": 0,
+      "portal": false,
+      "security": 3,
+      "downTh": 0,
+      "upTh": 0,
+      "clients": 0
+    },
+    {
+      "SSID": "fixture-5g",
+      "key": 1,
+      "vlan": 123,
+      "guest": false,
+      "Radio": 1,
+      "portal": false,
+      "security": 3,
+      "downTh": 0,
+      "upTh": 0,
+      "clients": 0
+    },
+    {
+      "SSID": "fixture-6g",
+      "key": 1,
+      "vlan": 0,
+      "guest": false,
+      "Radio": 3,
+      "portal": false,
+      "security": 7,
+      "downTh": 0,
+      "upTh": 0,
+      "clients": 0
+    }
+  ]
+}

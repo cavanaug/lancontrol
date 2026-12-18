@@ -78,7 +78,7 @@ jobs:
           go vet -mod=readonly ./...
       - name: Run offline device and API tests
         run: go test -race -mod=readonly -count=1 ./...
-      - name: Build and smoke test the CLI
+      - name: Build and smoke test switchctl
         env:
           TARGET: ${{ matrix.target }}
           REF_TYPE: ${{ github.ref_type }}
@@ -89,7 +89,7 @@ jobs:
           if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
             version_flags=(-ldflags "-X main.version=$REF_NAME")
           fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl .
+          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl ./cmd/switchctl
           dist/switchctl --help
           version_output=$(dist/switchctl --version </dev/null)
           if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
@@ -103,10 +103,66 @@ jobs:
           jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
             "$RUNNER_TEMP/switchctl-response.json"
           bash scripts/package-binary.sh dist/switchctl "$RUNNER_TEMP/switchctl-$TARGET.tar.gz"
+      - name: Build and smoke test wifictl
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          binary="$RUNNER_TEMP/wifictl"
+          replay=internal/drivers/wireless/omada/testdata/eap773-v2
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$binary" ./cmd/wifictl
+          "$binary" --help </dev/null
+          test "$("$binary" --version </dev/null)" = "wifictl v0.1.0+dev"
+          status=0
+          printf '%s\n' '{"api_version":2,"operation":"wlan.delete","ssid":"Fixture"}' |
+            "$binary" api --host 192.0.2.10 --apply > "$RUNNER_TEMP/wifictl-response.json" || status=$?
+          test "$status" = 1
+          jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
+            "$RUNNER_TEMP/wifictl-response.json"
+          "$binary" api wlans --replay "$replay" |
+            jq -se 'length == 1 and .[0].api_version == 1 and (.[0].data | length == 3)'
+          "$binary" command --replay "$replay" show wlans | grep -F '"fixture-5g"'
+          printf 'show wlans\nexit\n' |
+            "$binary" shell connect --replay "$replay" | grep -F '"fixture-5g"'
+          bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/wifictl-$TARGET.tar.gz" wifictl
+      - name: Validate OpenAPI and JSON contracts
+        if: matrix.target == 'linux-amd64'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/api-schema-venv"
+          python="$RUNNER_TEMP/api-schema-venv/bin/python"
+          "$python" -m pip install -r scripts/requirements-api-schemas.txt
+          "$python" scripts/check-api-schemas.py dist/switchctl "$RUNNER_TEMP/wifictl"
+      - name: Verify binary archives
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if command -v sha256sum >/dev/null; then
+            checksum=(sha256sum)
+          else
+            checksum=(shasum -a 256)
+          fi
+          for name in switchctl wifictl; do
+            archive="$RUNNER_TEMP/$name-$TARGET.tar.gz"
+            members=$(tar -tzf "$archive")
+            test "$members" = "$(printf '%s\n' "$name" LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS)"
+            unpacked=$(mktemp -d "$RUNNER_TEMP/$name.XXXXXX")
+            tar -xzf "$archive" -C "$unpacked"
+            (
+              cd "$unpacked"
+              test -x "$name"
+              "${checksum[@]}" "$name" LICENSE THIRD-PARTY-NOTICES.txt | diff - SHA256SUMS
+            )
+          done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: switchctl-${{ matrix.target }}
           path: ${{ runner.temp }}/switchctl-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+      # Keep wireless candidates out of tagged runs until hardware qualification.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.ref_type != 'tag'
+        with:
+          name: wifictl-${{ matrix.target }}
+          path: ${{ runner.temp }}/wifictl-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   release:

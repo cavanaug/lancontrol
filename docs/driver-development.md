@@ -35,8 +35,9 @@ define the behavior to preserve.
 
 ## 2. Add discovery and typed reads
 
-- Register new web families in [`internal/drivers/registry.go`](../internal/drivers/registry.go).
-  Use the shared [HTTP policy](../internal/webmgmt/http.go): bounded public
+- Register new switch web families in the [switch driver registry](../internal/drivers/switching/registry.go).
+  AP drivers and their fixtures live separately in [`internal/drivers/wireless/`](../internal/drivers/wireless/).
+  Use the shared [HTTP policy](../internal/transport/webmgmt/http.go): bounded public
   probes, the selected origin, redirect restrictions, and existing
   HTTPS-to-HTTP fallback rules. Establish the family before invoking
   `switches.Credentials`. Return `ErrNoMatch` only for a pre-login family
@@ -53,6 +54,22 @@ define the behavior to preserve.
   position. Account for combo ports, SFP uplinks, and logical LAG ports where
   evidenced. Reject malformed, duplicate, or incomplete native rows instead
   of filling in guessed configuration.
+- Use the authenticated model, firmware, and available hardware revision to
+  match a profile. Bootloader versions are inventory metadata.
+- When the device reports its hardware revision, update the
+  [firmware catalog](../internal/firmware/catalog.v1.json) and the exact driver
+  profile together. Both binaries embed this JSON file. Keep one entry per
+  `vendor`, `model`, and `hardware` identity and set `qualified_firmware` to
+  the exact build reported by the device. Check the authenticated firmware
+  before binding services and qualify a replacement before changing the
+  recommendation.
+- After checking the official download page for that hardware revision and
+  region, record `latest_vendor_release` with its `version`, HTTPS `source`,
+  and `checked_on` date (`YYYY-MM-DD`). Omit it when no current vendor check
+  was done. A vendor release can be recorded before qualification; only
+  `qualified_firmware` governs stock switch admission. The top-level
+  `openwrt` entry tracks its upstream stable release independently of
+  board-specific capability qualification.
 - Keep authentication and teardown in the driver. Use verified SSH host
   keys and require an explicit Telnet target for plaintext Telnet. Use
   Scrapligo — https://github.com/scrapli/scrapligo — and an evidenced
@@ -83,9 +100,10 @@ define the behavior to preserve.
 3. Use the same validation for plan and apply. Plan and no-op apply send
    no native writes. On apply, lock by device identity using the family’s
    established scheme. Inside the lock, refresh identity, the staged
-   baseline and relevant protected state. Check management paths, affected
-   active links and LAGs, and VLAN/PVID dependencies as appropriate to the
-   profile. Refuse the operation if a required protection check cannot be
+    baseline and relevant protected state. Check management paths, LAGs, and
+    VLAN/PVID dependencies as appropriate to the profile. A live link alone
+    does not block ordinary VLAN and physical-interface changes.
+    Refuse the operation if a required protection check cannot be
    resolved. Preserve fields the intent did not change.
 4. Verify each native write using readback of both intended and affected
    state. Recheck prerequisites before any dependent write. A successful
@@ -122,20 +140,20 @@ and vendor firmware out of the repo. Select cases that exercise the profile:
 Use the examples below rather than building a generic abstraction before
 you have a second proven consumer:
 
-- Profile lookup and HTML authentication: [`internal/hrui/profiles.go`](../internal/hrui/profiles.go)
-  and [`internal/hrui/client_test.go`](../internal/hrui/client_test.go).
+- Profile lookup and HTML authentication: [HRUI profiles](../internal/drivers/switching/hrui/profiles.go)
+  and [client tests](../internal/drivers/switching/hrui/client_test.go).
 - Draft REST identities, wire fixtures, and write protections:
-  [`internal/trendnetrest/profiles_test.go`](../internal/trendnetrest/profiles_test.go)
-  and [`internal/trendnetrest/write_test.go`](../internal/trendnetrest/write_test.go).
+  TRENDnet REST [profile tests](../internal/drivers/switching/trendnetrest/profiles_test.go)
+  and [write tests](../internal/drivers/switching/trendnetrest/write_test.go).
 - Shared staged edits and a typed driver adapter:
   [`internal/switches/stage.go`](../internal/switches/stage.go) and
-  [`internal/drivers/trendnet.go`](../internal/drivers/trendnet.go).
+  [TRENDnet adapter](../internal/drivers/switching/trendnet.go).
 - Network dispatch and public API checks:
-  [`internal/drivers/registry_test.go`](../internal/drivers/registry_test.go)
-  and [`api_test.go`](../api_test.go).
+  [switch registry tests](../internal/drivers/switching/registry_test.go)
+  and [`api_test.go`](../internal/switchcli/api_test.go).
 - Explicit local replay:
-  [`internal/tplinkjetstream/fixture.go`](../internal/tplinkjetstream/fixture.go)
-  and [`internal/tplinkjetstream/fixture_test.go`](../internal/tplinkjetstream/fixture_test.go).
+  [JetStream replay](../internal/drivers/switching/tplinkjetstream/fixture.go)
+  and [tests](../internal/drivers/switching/tplinkjetstream/fixture_test.go).
 
 Run the [repository verification commands](../CONTRIBUTING.md#local-verification),
 including `go test -race -mod=readonly ./...`. In the PR, link the evidence

@@ -22,8 +22,10 @@ Record any fields or modes the hardware does not expose.
 - [ ] TRENDnet TEG-3284WS web: verified a static management IPv4 read on the
   qualified UI, including address, gateway, and DNS. Qualify DHCP readback,
   dry-runs, and apply.
-- [ ] TRENDnet TEG-3182WS RPC and TEG-S50ES/TEG-S80ES EdgeSmart: verify
-  draft management IPv4 reads on hardware, then qualify dry-runs and apply.
+- [ ] TRENDnet TEG-3182WS RPC: verify draft management IPv4 reads on hardware,
+  then qualify dry-runs and apply.
+- [ ] TRENDnet TEG-S50ES/TEG-S80ES EdgeSmart: verify management IPv4 reads
+  and fixture-qualified previews on hardware; qualify apply with recovery.
 - [ ] TRENDnet TEG-082WS, TEG-284WS, and TEG-524WS RPC: qualify management
   interface selection and the DHCP, route, and DNS read formats before
   exposing management IPv4.
@@ -80,7 +82,8 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   and admission behavior before replacing the current switchctl extensions.
   Keep the command and its effects consistent across the shell and one-shot
   sessions.
-- [ ] Qualify LAG configuration and startup configuration saves separately.
+- [ ] Extend LAG write qualification to profiles beyond the existing REST
+  implementation. Qualify startup configuration saves separately.
   Revisit timed commit only on devices that can roll back after the management
   connection is lost.
 
@@ -91,8 +94,10 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   from the kernel bridge table on wired DSA ports.
 - [ ] OpenWrt DSA: qualify STP and IGMP on a system where each is enabled.
 - [ ] NETGEAR: qualify native backup transfers and GS324T loop protection.
-- [ ] TRENDnet TEG-3284WS: verify the complete learned MAC table and decode
-  VLAN membership and PVIDs from the native backup.
+- [x] TRENDnet TEG-3284WS: verify the paginated learned MAC table on the
+  `1.00.003` stock profile.
+- [ ] TRENDnet TEG-3284WS: qualify decoding VLAN membership and PVIDs from
+  the native startup image.
 - [ ] TP-Link TL-SG108E: verify the supported profile on live hardware when
   one is available.
 

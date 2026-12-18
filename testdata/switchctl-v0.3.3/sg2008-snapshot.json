@@ -1,0 +1,42 @@
+{
+  "api_version": 1,
+  "data": {
+    "device": {
+      "brand": "TP-Link",
+      "model": "SG2008",
+      "hardware": "4.30",
+      "firmware": "4.30.0 Build 20251111 Rel.67974",
+      "boot": "TP-Link  BOOTUTIL(v1.0.0)",
+      "draft": true
+    },
+    "capabilities": {
+      "interface_write": true,
+      "interfaces": true,
+      "lags": false,
+      "management_ipv4": false,
+      "management_ipv4_plan": false,
+      "management_ipv4_write": false,
+      "ssh_cli_write": false,
+      "telnet_cli_write": false,
+      "vlan_mode_write": false,
+      "vlan_write": true,
+      "vlans": true
+    },
+    "vlans": [
+      {"vlan_id": 1, "name": "System-VLAN", "tagged_ports": [], "untagged_ports": ["1/0/1", "1/0/2", "1/0/3", "1/0/4", "1/0/5", "1/0/6", "1/0/8"]},
+      {"vlan_id": 20, "name": "lab", "tagged_ports": ["1/0/8"], "untagged_ports": ["1/0/7"]},
+      {"vlan_id": 30, "name": "test", "tagged_ports": [], "untagged_ports": ["1/0/7"]}
+    ],
+    "interfaces": [
+      {"port": "1/0/1", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/2", "pvid": 1, "description": "", "enabled": true, "link_up": true, "admission": "all"},
+      {"port": "1/0/3", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/4", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/5", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/6", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/7", "pvid": 20, "description": "", "enabled": true, "link_up": false, "admission": "all"},
+      {"port": "1/0/8", "pvid": 1, "description": "", "enabled": true, "link_up": false, "admission": "all"}
+    ],
+    "lags": []
+  }
+}

@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "switchctl API v1 mutation",
+  "description": "One resource intent. The CLI also checks device support, live state, and address validity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "resource", "action"],
+  "maxProperties": 4,
+  "properties": {
+    "api_version": {"const": 1},
+    "resource": {"enum": [
+      "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4", "lldp", "storm_control", "qos_ports",
+      "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "lacp", "lacp_ports", "igmp_config", "mld_config",
+      "dhcp_snooping", "mirror_sessions", "poe_ports", "qos", "mstp_region", "mstp_instances", "arp_inspection",
+      "igmp_fast_leave", "mld_fast_leave", "system_settings"
+    ]},
+    "action": {"enum": ["create", "update", "delete", "enable"]},
+    "vlan": {"$ref": "#/$defs/vlan"},
+    "vlan_mode": {"$ref": "#/$defs/vlan_mode"},
+    "interface": {"$ref": "#/$defs/interface"},
+    "telnet_cli": {"$ref": "#/$defs/cli_access"},
+    "ssh_cli": {"$ref": "#/$defs/cli_access"},
+    "management_ipv4": {"$ref": "#/$defs/management_ipv4"},
+    "system_settings": {"$ref": "resources.json#/$defs/system_settings"},
+    "lldp": {"$ref": "#/$defs/lldp"},
+    "storm_control": {"$ref": "#/$defs/storm_control"},
+    "qos_ports": {"$ref": "#/$defs/qos_ports"},
+    "rstp": {"$ref": "#/$defs/rstp"},
+    "bpdu_passthrough": {"$ref": "#/$defs/bpdu_passthrough"},
+    "rstp_ports": {"$ref": "#/$defs/rstp_ports"},
+    "lag_config": {"$ref": "#/$defs/lag_config"},
+    "loop_detection": {"$ref": "#/$defs/cli_access"},
+    "lacp": {"$ref": "#/$defs/lacp"},
+    "lacp_ports": {"$ref": "#/$defs/lacp_ports"},
+    "igmp_config": {"$ref": "#/$defs/multicast_config"},
+    "mld_config": {"$ref": "#/$defs/multicast_config"},
+    "igmp_fast_leave": {"$ref": "#/$defs/fast_leave"},
+    "mld_fast_leave": {"$ref": "#/$defs/fast_leave"},
+    "dhcp_snooping": {"$ref": "#/$defs/dhcp_config"},
+    "mirror_sessions": {"$ref": "#/$defs/mirror_session"},
+    "poe_ports": {"$ref": "#/$defs/poe_port"},
+    "qos": {"$ref": "#/$defs/qos_global"},
+    "mstp_region": {"$ref": "#/$defs/mstp_region"},
+    "mstp_instances": {"$ref": "#/$defs/mstp_instance"},
+    "arp_inspection": {"$ref": "#/$defs/dai"}
+  },
+  "oneOf": [
+    {
+      "required": ["vlan"],
+      "properties": {
+        "resource": {"const": "vlan"},
+        "action": {"const": "create"},
+        "vlan": {"required": ["name"], "properties": {"name": {"minLength": 1}}}
+      }
+    },
+    {
+      "required": ["vlan"],
+      "properties": {
+        "resource": {"const": "vlan"},
+        "action": {"const": "update"},
+        "vlan": {"properties": {"name": {"minLength": 1}}}
+      }
+    },
+    {"required": ["vlan"], "properties": {"resource": {"const": "vlan"}, "action": {"const": "delete"}}},
+    {"required": ["vlan_mode"], "properties": {"resource": {"const": "vlan_mode"}, "action": {"const": "update"}}},
+    {
+      "required": ["vlan_mode"],
+      "properties": {
+        "resource": {"const": "vlan_mode"},
+        "action": {"const": "enable"},
+        "vlan_mode": {"properties": {"mode": {"const": "802.1q"}}}
+      }
+    },
+    {"required": ["interface"], "properties": {"resource": {"const": "interface"}, "action": {"const": "update"}}},
+    {"required": ["telnet_cli"], "properties": {"resource": {"const": "telnet_cli"}, "action": {"const": "update"}}},
+    {"required": ["ssh_cli"], "properties": {"resource": {"const": "ssh_cli"}, "action": {"const": "update"}}},
+    {"required": ["management_ipv4"], "properties": {"resource": {"const": "management_ipv4"}, "action": {"const": "update"}}},
+    {"required": ["system_settings"], "properties": {"resource": {"const": "system_settings"}, "action": {"const": "update"}}},
+    {"required": ["lldp"], "properties": {"resource": {"const": "lldp"}, "action": {"const": "update"}}},
+    {"required": ["storm_control"], "properties": {"resource": {"const": "storm_control"}, "action": {"const": "update"}}},
+    {"required": ["qos_ports"], "properties": {"resource": {"const": "qos_ports"}, "action": {"const": "update"}}},
+    {"required": ["rstp"], "properties": {"resource": {"const": "rstp"}, "action": {"const": "update"}}},
+    {"required": ["bpdu_passthrough"], "properties": {"resource": {"const": "bpdu_passthrough"}, "action": {"const": "update"}}},
+    {"required": ["rstp_ports"], "properties": {"resource": {"const": "rstp_ports"}, "action": {"const": "update"}}},
+    {"required": ["lag_config"], "properties": {"resource": {"const": "lag_config"}, "action": {"const": "update"}}},
+    {"required": ["loop_detection"], "properties": {"resource": {"const": "loop_detection"}, "action": {"const": "update"}}},
+    {"required": ["lacp"], "properties": {"resource": {"const": "lacp"}, "action": {"const": "update"}}},
+    {"required": ["lacp_ports"], "properties": {"resource": {"const": "lacp_ports"}, "action": {"const": "update"}}},
+    {"required": ["igmp_config"], "properties": {"resource": {"const": "igmp_config"}, "action": {"const": "update"}}},
+    {"required": ["mld_config"], "properties": {"resource": {"const": "mld_config"}, "action": {"const": "update"}}},
+    {"required": ["igmp_fast_leave"], "properties": {"resource": {"const": "igmp_fast_leave"}, "action": {"const": "update"}}},
+    {"required": ["mld_fast_leave"], "properties": {"resource": {"const": "mld_fast_leave"}, "action": {"const": "update"}}},
+    {"required": ["dhcp_snooping"], "properties": {"resource": {"const": "dhcp_snooping"}, "action": {"const": "update"}}},
+    {"required": ["mirror_sessions"], "properties": {"resource": {"const": "mirror_sessions"}, "action": {"const": "update"}}},
+    {"required": ["poe_ports"], "properties": {"resource": {"const": "poe_ports"}, "action": {"const": "update"}}},
+    {"required": ["qos"], "properties": {"resource": {"const": "qos"}, "action": {"const": "update"}}},
+    {"required": ["mstp_region"], "properties": {"resource": {"const": "mstp_region"}, "action": {"const": "update"}}},
+    {"required": ["arp_inspection"], "properties": {"resource": {"const": "arp_inspection"}, "action": {"const": "update"}}},
+    {
+      "required": ["mstp_instances"],
+      "properties": {"resource": {"const": "mstp_instances"}},
+      "oneOf": [
+        {"properties": {"action": {"const": "create"}, "mstp_instances": {"required": ["vlans"]}}},
+        {"properties": {"action": {"const": "update"}, "mstp_instances": {"minProperties": 2}}},
+        {"properties": {"action": {"const": "delete"}, "mstp_instances": {"maxProperties": 1}}}
+      ]
+    }
+  ],
+  "$defs": {
+    "port_id": {"type": "string", "pattern": "\\S"},
+    "vlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vlan_id"],
+      "properties": {
+        "vlan_id": {"type": "integer", "minimum": 1, "maximum": 4094},
+        "name": {"type": "string"},
+        "tagged_ports": {"type": "array", "items": {"$ref": "#/$defs/port_id"}},
+        "untagged_ports": {"type": "array", "items": {"$ref": "#/$defs/port_id"}}
+      }
+    },
+    "vlan_mode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {"mode": {"enum": ["802.1q", "none"]}}
+    },
+    "interface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": {
+        "port": {"$ref": "#/$defs/port_id"},
+        "pvid": {"type": "integer", "minimum": 1, "maximum": 4094},
+        "description": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "admission": {"type": "string", "description": "Use all, tagged-only, or untagged-only where supported."},
+        "isolated": {"type": "boolean"}
+      }
+    },
+    "cli_access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "lldp": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "advertisement_interval_seconds": {"type": "integer", "minimum": 1},
+        "hold_multiplier": {"type": "integer", "minimum": 1}
+      }
+    },
+    "storm_control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "minProperties": 2,
+      "properties": {
+        "port": {"$ref": "#/$defs/port_id"},
+        "broadcast_kbps": {"type": "integer", "minimum": 0},
+        "unknown_multicast_kbps": {"type": "integer", "minimum": 0},
+        "unknown_unicast_kbps": {"type": "integer", "minimum": 0}
+      }
+    },
+    "qos_ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "minProperties": 2,
+      "properties": {
+        "port": {"$ref": "#/$defs/port_id"},
+        "cos": {"type": "integer", "minimum": 0, "maximum": 7},
+        "trust_enabled": {"type": "boolean"}
+      }
+    },
+    "expected_live_ports": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/port_id", "not": {"pattern": "^\\s|\\s$"}}
+    },
+    "bpdu_passthrough": {
+      "type": "object", "additionalProperties": false, "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "port": {"$ref": "#/$defs/port_id", "not": {"pattern": "^\\s|\\s$"}},
+        "expected_live_ports": {"$ref": "#/$defs/expected_live_ports"}
+      }
+    },
+    "rstp": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "if": {"required": ["expected_live_ports"]},
+      "then": {
+        "required": ["enabled"],
+        "propertyNames": {"enum": ["enabled", "protocol", "expected_live_ports"]}
+      },
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "protocol": {"enum": ["rstp", "mstp"]},
+        "expected_live_ports": {"$ref": "#/$defs/expected_live_ports"},
+        "priority": {"type": "integer", "minimum": 0},
+        "forward_delay_seconds": {"type": "integer", "minimum": 0},
+        "max_age_seconds": {"type": "integer", "minimum": 0},
+        "transmit_hold_count": {"type": "integer", "minimum": 0},
+        "hello_time_seconds": {"type": "integer", "minimum": 0}
+      }
+    },
+    "rstp_ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "minProperties": 2,
+      "properties": {
+        "port": {"$ref": "#/$defs/port_id"},
+        "enabled": {"type": "boolean"},
+        "priority": {"type": "integer", "minimum": 0},
+        "path_cost": {"type": "integer", "minimum": 0},
+        "edge": {"type": "boolean"},
+        "point_to_point": {"enum": ["auto", "yes", "no"]}
+      }
+    },
+    "lag_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "minProperties": 2,
+      "properties": {
+        "id": {"$ref": "#/$defs/port_id"},
+        "mode": {"enum": ["disabled", "static", "lacp"]},
+        "members": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/port_id"}}
+      }
+    },
+    "lacp": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "system_priority": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "load_balance_algorithm": {"type": "string", "pattern": "\\S"}
+      }
+    },
+    "lacp_ports": {
+      "type": "object", "required": ["port", "timeout"], "additionalProperties": false,
+      "properties": {"port": {"$ref": "#/$defs/port_id"}, "timeout": {"enum": ["long", "short"]}}
+    },
+    "multicast_config": {
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "global": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"}, "report_suppression": {"type": "integer", "minimum": 0}
+          }
+        },
+        "vlan": {
+          "type": "object", "minProperties": 2, "required": ["id"], "additionalProperties": false,
+          "properties": {
+            "id": {"$ref": "#/$defs/vlan_id"}, "enabled": {"type": "boolean"}, "version": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    },
+    "vlan_id": {"type": "integer", "minimum": 1, "maximum": 4094},
+    "vlan_enabled": {
+      "type": "object", "required": ["id", "enabled"], "additionalProperties": false,
+      "properties": {"id": {"$ref": "#/$defs/vlan_id"}, "enabled": {"type": "boolean"}}
+    },
+    "trusted_port": {
+      "type": "object", "required": ["port", "trusted"], "additionalProperties": false,
+      "properties": {"port": {"$ref": "#/$defs/port_id"}, "trusted": {"type": "boolean"}}
+    },
+    "fast_leave": {
+      "type": "object", "required": ["port", "enabled"], "additionalProperties": false,
+      "properties": {"port": {"$ref": "#/$defs/port_id"}, "enabled": {"type": "boolean"}}
+    },
+    "dhcp_config": {
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "global": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {"enabled": {"type": "boolean"}, "mac_verify": {"type": "boolean"}}
+        },
+        "vlan": {"$ref": "#/$defs/vlan_enabled"},
+        "port": {"$ref": "#/$defs/trusted_port"}
+      }
+    },
+    "mirror_session": {
+      "type": "object", "minProperties": 2, "required": ["session_id"], "additionalProperties": false,
+      "properties": {
+        "session_id": {"type": "integer", "minimum": 1},
+        "enabled": {"type": "boolean"}, "destination_ingress": {"type": "boolean"},
+        "destination_port": {"$ref": "#/$defs/port_id"},
+        "rx_source_ports": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/port_id"}},
+        "tx_source_ports": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/port_id"}}
+      },
+      "if": {"required": ["enabled"], "properties": {"enabled": {"const": false}}},
+      "then": {"maxProperties": 2}
+    },
+    "poe_port": {
+      "type": "object", "required": ["port"], "minProperties": 2, "additionalProperties": false,
+      "properties": {
+        "port": {"$ref": "#/$defs/port_id"}, "enabled": {"type": "boolean"},
+        "priority": {"type": "integer", "minimum": 0, "maximum": 3},
+        "power_limit_watts": {"type": "integer", "minimum": 1}
+      }
+    },
+    "qos_global": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "trust_mode": {"enum": ["cos", "dscp", "cos-dscp"]},
+        "scheduler": {"enum": ["strict-priority", "wrr"]},
+        "wrr_weights": {"type": "array", "items": {"type": "integer", "minimum": 0}}
+      }
+    },
+    "mstp_region": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "maxLength": 32},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 65535}
+      }
+    },
+    "mstp_instance": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/vlan_id"},
+        "vlans": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/vlan_id"}},
+        "priority": {"type": "integer", "minimum": 0, "maximum": 61440, "multipleOf": 4096}
+      }
+    },
+    "dai": {
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "vlan": {"$ref": "#/$defs/vlan_enabled"},
+        "port": {"$ref": "#/$defs/trusted_port"},
+        "validation": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "source_mac": {"type": "boolean"}, "destination_mac": {"type": "boolean"}, "ip": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "management_ipv4": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Preview only.",
+      "properties": {
+        "mode": {"enum": ["static", "dhcp"]},
+        "address": {"type": "string", "description": "IPv4 host address in CIDR notation."},
+        "gateway": {"type": "string", "description": "IPv4 address or an empty string to clear it."},
+        "name_servers": {"type": "array", "uniqueItems": true, "items": {"type": "string", "format": "ipv4"}}
+      },
+      "if": {"required": ["mode"], "properties": {"mode": {"const": "dhcp"}}},
+      "then": {"properties": {"address": false, "gateway": false}}
+    }
+  }
+}

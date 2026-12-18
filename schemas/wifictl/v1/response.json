@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wifictl API v1 response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version"],
+  "properties": {
+    "api_version": {"const": 1},
+    "data": {
+      "anyOf": [
+        {"$ref": "resources.json#/$defs/device"},
+        {"$ref": "resources.json#/$defs/capabilities"},
+        {"$ref": "resources.json#/$defs/change"},
+        {"$ref": "resources.json#/$defs/scan"},
+        {"$ref": "resources.json#/$defs/wlans"},
+        {"$ref": "resources.json#/$defs/radios"},
+        {"$ref": "resources.json#/$defs/clients"},
+        {"$ref": "resources.json#/$defs/survey_rows"}
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {"enum": ["invalid_request", "unsupported", "not_found", "conflict", "authentication_failed", "unavailable", "apply_uncertain"]},
+        "message": {"type": "string"},
+        "change": {"$ref": "resources.json#/$defs/change"}
+      }
+    }
+  },
+  "oneOf": [{"required": ["data"]}, {"required": ["error"]}]
+}

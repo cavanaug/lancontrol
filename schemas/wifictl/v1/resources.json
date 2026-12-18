@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wifictl v1 data shapes",
+  "$defs": {
+    "band": {"enum": ["2.4ghz", "5ghz", "6ghz"]},
+    "vlan": {"type": "integer", "minimum": 1, "maximum": 4094},
+    "device": {
+      "type": "object",
+      "required": ["vendor", "model", "firmware"],
+      "properties": {
+        "vendor": {"type": "string"},
+        "model": {"type": "string"},
+        "board": {"type": "string"},
+        "firmware": {"type": "string"},
+        "hostname": {"type": "string"},
+        "country": {"type": "string"}
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["bands", "wlans", "radios", "clients", "neighbors", "survey", "active_scan", "wlan_write", "radio_write", "ppsk", "credential_vlan", "rotate_credentials"],
+      "properties": {
+        "bands": {"type": "array", "items": {"$ref": "#/$defs/band"}},
+        "wlans": {"type": "boolean"},
+        "radios": {"type": "boolean"},
+        "clients": {"type": "boolean"},
+        "neighbors": {"type": "boolean"},
+        "survey": {"type": "boolean"},
+        "active_scan": {"type": "boolean"},
+        "wlan_write": {"type": "boolean"},
+        "radio_write": {"type": "boolean"},
+        "ppsk": {"type": "boolean"},
+        "credential_vlan": {"type": "boolean"},
+        "rotate_credentials": {"type": "boolean"}
+      }
+    },
+    "instance": {
+      "type": "object",
+      "required": ["radio_id", "networks"],
+      "properties": {
+        "radio_id": {"type": "string"},
+        "band": {"$ref": "#/$defs/band"},
+        "interface": {"type": "string"},
+        "bssid": {"type": "string"},
+        "frequency_mhz": {"type": "integer", "minimum": 1},
+        "width_mhz": {"type": "integer", "minimum": 1},
+        "networks": {"type": "array", "items": {"type": "string"}},
+        "vlan": {"$ref": "#/$defs/vlan"}
+      }
+    },
+    "wlan": {
+      "type": "object",
+      "required": ["ssid", "bands", "instances"],
+      "properties": {
+        "ssid": {"type": "string"},
+        "security": {"enum": ["wpa2-personal", "wpa3-personal", "wpa2-wpa3-personal"]},
+        "native_security": {"type": "string"},
+        "bands": {"type": "array", "items": {"$ref": "#/$defs/band"}},
+        "instances": {"type": "array", "items": {"$ref": "#/$defs/instance"}},
+        "vlan": {"$ref": "#/$defs/vlan"},
+        "credential_count": {"type": "integer", "minimum": 0},
+        "inconsistent": {"type": "boolean"}
+      }
+    },
+    "radio": {
+      "type": "object",
+      "required": ["id", "configured"],
+      "properties": {
+        "id": {"type": "string"},
+        "band": {"$ref": "#/$defs/band"},
+        "phy": {"type": "string"},
+        "mac": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "up": {"type": "boolean"},
+        "country": {"type": "string"},
+        "channel": {"type": "integer"},
+        "frequency_mhz": {"type": "integer", "minimum": 1},
+        "width_mhz": {"type": "integer", "minimum": 1},
+        "native_width": {"type": "string"},
+        "tx_power_dbm": {"type": "integer"},
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["channel", "frequency_mhz", "disabled", "no_initiating_radiation", "dfs"],
+            "properties": {
+              "channel": {"type": "integer", "minimum": 1},
+              "frequency_mhz": {"type": "integer", "minimum": 1},
+              "max_tx_power_dbm": {"type": "number"},
+              "disabled": {"type": "boolean"},
+              "no_initiating_radiation": {"type": "boolean"},
+              "dfs": {"type": "boolean"}
+            }
+          }
+        },
+        "configured": {
+          "type": "object",
+          "properties": {
+            "channel": {"type": "string"},
+            "width": {"type": "string"},
+            "tx_power_dbm": {"type": "integer"}
+          }
+        }
+      }
+    },
+    "client": {
+      "type": "object",
+      "required": ["mac", "radio_id", "interface"],
+      "properties": {
+        "mac": {"type": "string"}, "radio_id": {"type": "string"}, "interface": {"type": "string"},
+        "signal_dbm": {"type": "integer"}
+      }
+    },
+    "neighbor": {
+      "type": "object",
+      "required": ["bssid", "radio_id"],
+      "properties": {
+        "ssid": {"type": "string"}, "bssid": {"type": "string"}, "radio_id": {"type": "string"},
+        "frequency_mhz": {"type": "integer", "minimum": 1}, "channel": {"type": "integer"},
+        "width_mhz": {"type": "integer", "minimum": 1}, "signal_dbm": {"type": "integer"}
+      }
+    },
+    "scan": {
+      "type": "object",
+      "required": ["started", "finished", "cached", "complete", "neighbors"],
+      "properties": {
+        "observer": {"type": "string"},
+        "radio_id": {"type": "string"},
+        "started": {"type": "string", "format": "date-time"},
+        "finished": {"type": "string", "format": "date-time"},
+        "cached": {"type": "boolean"},
+        "complete": {"type": "boolean"},
+        "requested_mhz": {"type": "array", "items": {"type": "integer"}},
+        "observed_mhz": {"type": "array", "items": {"type": "integer"}},
+        "neighbors": {"type": "array", "items": {"$ref": "#/$defs/neighbor"}}
+      }
+    },
+    "survey": {
+      "type": "object",
+      "required": ["radio_id", "frequency_mhz", "in_use"],
+      "properties": {
+        "radio_id": {"type": "string"}, "frequency_mhz": {"type": "integer", "minimum": 1},
+        "in_use": {"type": "boolean"}, "noise_dbm": {"type": "integer"},
+        "active_ms": {"type": "integer", "minimum": 0}, "busy_ms": {"type": "integer", "minimum": 0},
+        "tx_ms": {"type": "integer", "minimum": 0}, "rx_ms": {"type": "integer", "minimum": 0},
+        "utilization_percent": {"type": "number", "minimum": 0, "maximum": 100}
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": ["resource", "changed", "applied"],
+      "properties": {
+        "resource": {"type": "string"}, "changed": {"type": "boolean"}, "applied": {"type": "boolean"},
+        "saved_configuration_verified": {"type": "boolean"},
+        "verification": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "wlans": {"type": "array", "items": {"$ref": "#/$defs/wlan"}},
+    "radios": {"type": "array", "items": {"$ref": "#/$defs/radio"}},
+    "clients": {"type": "array", "items": {"$ref": "#/$defs/client"}},
+    "survey_rows": {"type": "array", "items": {"$ref": "#/$defs/survey"}}
+  }
+}

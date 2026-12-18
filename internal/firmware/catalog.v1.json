@@ -1,0 +1,1119 @@
+{
+  "schema_version": 1,
+  "openwrt": {
+    "version": "25.12.6",
+    "source": "https://downloads.openwrt.org/releases/",
+    "checked_on": "2026-12-17"
+  },
+  "front_panels": [
+    {
+      "vendor": "NETGEAR",
+      "models": ["GS308T"],
+      "id_prefix": "g",
+      "rates_mbps": [10, 100, 1000],
+      "banks": [
+        {"first": 1, "last": 4},
+        {"first": 5, "last": 8}
+      ]
+    },
+    {
+      "vendor": "NETGEAR",
+      "models": ["GS324T"],
+      "id_prefix": "g",
+      "rates_mbps": [10, 100, 1000],
+      "banks": [
+        {"first": 1, "last": 12, "rows": "stacked"},
+        {"first": 13, "last": 24, "rows": "stacked"},
+        {"first": 25, "last": 26, "rows": "lower", "sfp": true, "label_suffix": "F"}
+      ]
+    },
+    {
+      "vendor": "OpenWrt",
+      "models": ["GL.iNet GL-MT6000"],
+      "title": "GL.iNet GL-MT6000",
+      "id_prefix": "lan",
+      "rates_mbps": [10, 100, 1000, 2500],
+      "leading_jack": {"id": "eth1", "label": "WAN"},
+      "banks": [
+        {"first": 1, "last": 1, "label_prefix": "WAN/LAN"},
+        {"first": 2, "last": 3, "label_prefix": "LAN"},
+        {"first": 4, "last": 5, "label_prefix": "LAN"}
+      ]
+    },
+    {
+      "vendor": "SODOLA",
+      "models": ["SL-SWTGW218AS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8},
+        {"first": 9, "last": 9, "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TP-Link",
+      "models": ["TL-SG108E"],
+      "rates_mbps": [10, 100, 1000],
+      "banks": [{"first": 1, "last": 8}]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-3102WS", "TPE-3102WS"],
+      "rates_mbps": [100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 4},
+        {"first": 5, "last": 8},
+        {"first": 9, "last": 10, "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-3182WS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8, "rows": "stacked"},
+        {"first": 9, "last": 16, "rows": "stacked"},
+        {"first": 17, "last": 18, "rows": "stacked", "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-3284WS"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8, "rows": "stacked"},
+        {"first": 9, "last": 16, "rows": "stacked"},
+        {"first": 17, "last": 24, "rows": "stacked"},
+        {"first": 25, "last": 28, "rows": "stacked", "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-3524S", "TPE-3524S", "TPE-3524SF"],
+      "rates_mbps": [10, 100, 1000, 10000],
+      "split_after_columns": 12,
+      "banks": [
+        {"first": 1, "last": 12, "rows": "stacked"},
+        {"first": 13, "last": 24, "rows": "stacked"},
+        {"first": 25, "last": 36, "rows": "stacked"},
+        {"first": 37, "last": 48, "rows": "stacked"},
+        {"first": 49, "last": 52, "rows": "stacked", "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-7124WS"],
+      "rates_mbps": [1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8},
+        {"first": 9, "last": 12, "sfp": true}
+      ]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-S50ES"],
+      "rates_mbps": [10, 100, 1000],
+      "banks": [{"first": 1, "last": 5}]
+    },
+    {
+      "vendor": "TRENDnet",
+      "models": ["TEG-S80ES"],
+      "rates_mbps": [10, 100, 1000],
+      "banks": [
+        {"first": 1, "last": 4},
+        {"first": 5, "last": 8}
+      ]
+    }
+  ],
+  "switches": [
+    {
+      "vendor": "NETGEAR",
+      "model": "GS308T",
+      "hardware": "v1",
+      "qualified_firmware": "1.0.5.12",
+      "latest_vendor_release": {
+        "version": "1.0.5.12",
+        "source": "https://kb.netgear.com/000065851/GS308T-GS310TP-Firmware-Version-1-0-5-12",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "NETGEAR",
+      "model": "GS324T",
+      "hardware": "v1",
+      "qualified_firmware": "1.0.0.43",
+      "latest_vendor_release": {
+        "version": "1.0.0.44",
+        "source": "https://kb.netgear.com/000066439/GS324T-GS324TP-Firmware-Version-1-0-0-44",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "SODOLA",
+      "model": "SL-SWTGW218AS",
+      "hardware": "V1.1",
+      "qualified_firmware": "V1.9"
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "1.20",
+      "latest_vendor_release": {
+        "version": "6.3.0 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v1.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "1.26",
+      "latest_vendor_release": {
+        "version": "6.3.0 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v1.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "2.0",
+      "qualified_firmware": "2.0.0 Build 20260421 Rel.25651",
+      "latest_vendor_release": {
+        "version": "2.0.0 Build 20260421 Rel.25651",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES205G",
+      "hardware": "2.60",
+      "latest_vendor_release": {
+        "version": "2.0.0 Build 20260421",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es205g/v2.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208G",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208g/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208G",
+      "hardware": "1.20",
+      "latest_vendor_release": {
+        "version": "6.3.0 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208g/v1.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208G",
+      "hardware": "1.26",
+      "latest_vendor_release": {
+        "version": "6.3.0 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208g/v1.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208G",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208g/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208G",
+      "hardware": "2.0",
+      "qualified_firmware": "2.0.0 Build 20260421 Rel.25651",
+      "latest_vendor_release": {
+        "version": "2.0.1 Build 20260820 Rel.22034",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208g/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208GP",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208gp/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208GP",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "6.3.2 Build 20261010 Rel.5721",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208gp/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208GP",
+      "hardware": "2.0",
+      "qualified_firmware": "2.0.0 Build 20260516 Rel.11815",
+      "latest_vendor_release": {
+        "version": "2.0.1 Build 20260820 Rel.22034",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208gp/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "ES208GP",
+      "hardware": "2.60",
+      "latest_vendor_release": {
+        "version": "2.0.1 Build 20260820 Rel.22034",
+        "source": "https://support.omadanetworks.com/us/download/firmware/es208gp/v2.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "S4500-8G",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "1.0.9 Build 20260720 Rel.22258",
+        "source": "https://support.omadanetworks.com/us/download/firmware/s4500-8g/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "S4500-8G",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "1.0.9 Build 20260720 Rel.22258",
+        "source": "https://support.omadanetworks.com/us/download/firmware/s4500-8g/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2008",
+      "hardware": "4.20",
+      "latest_vendor_release": {
+        "version": "4.20.24 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2008/v4.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2008",
+      "hardware": "4.26",
+      "latest_vendor_release": {
+        "version": "4.20.24 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2008/v4.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2008",
+      "hardware": "4.30",
+      "latest_vendor_release": {
+        "version": "6.4.2 Build 20261204 Rel.35933",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2008/v4.30/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2008",
+      "hardware": "4.36",
+      "latest_vendor_release": {
+        "version": "6.4.2 Build 20261204 Rel.35933",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2008/v4.36/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2210P",
+      "hardware": "5.20",
+      "latest_vendor_release": {
+        "version": "5.20.25 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2210p/v5.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2210P",
+      "hardware": "5.26",
+      "latest_vendor_release": {
+        "version": "5.20.25 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2210p/v5.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2210P",
+      "hardware": "5.30",
+      "latest_vendor_release": {
+        "version": "5.30.7 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2210p/v5.30/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG2210P",
+      "hardware": "5.36",
+      "latest_vendor_release": {
+        "version": "5.30.7 Build 20260509",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg2210p/v5.36/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "5.0",
+      "latest_vendor_release": {
+        "version": "5.0.17 Build 20250628",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v5/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "6.20",
+      "latest_vendor_release": {
+        "version": "6.20.27 Build 20260509 Rel.25087",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v6.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "6.26",
+      "latest_vendor_release": {
+        "version": "6.20.27 Build 20260509 Rel.25087",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v6.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "6.30",
+      "latest_vendor_release": {
+        "version": "6.40.2 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v6.30/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "6.36",
+      "latest_vendor_release": {
+        "version": "6.40.2 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v6.36/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "7.0",
+      "latest_vendor_release": {
+        "version": "7.0.0 Build 20261121 Rel.13353",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v7/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428MP",
+      "hardware": "7.60",
+      "latest_vendor_release": {
+        "version": "7.0.0 Build 20261121 Rel.13353",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428mp/v7.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XMPP",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "6.4.2 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xmpp/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XMPP",
+      "hardware": "1.20",
+      "latest_vendor_release": {
+        "version": "6.4.3 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xmpp/v1.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XMPP",
+      "hardware": "1.26",
+      "latest_vendor_release": {
+        "version": "6.4.3 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xmpp/v1.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XMPP",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "6.4.2 Build 20261207 Rel.37182",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xmpp/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XMPP",
+      "hardware": "2.0",
+      "latest_vendor_release": {
+        "version": "2.0.0 Build 20260909 Rel.5791",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xmpp/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XPP-M2",
+      "hardware": "1.20",
+      "latest_vendor_release": {
+        "version": "1.20.27 Build 20260804 Rel.2730",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xpp-m2/v1.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XPP-M2",
+      "hardware": "1.26",
+      "latest_vendor_release": {
+        "version": "1.20.27 Build 20260804 Rel.2730",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xpp-m2/v1.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XPP-M2",
+      "hardware": "2.0",
+      "latest_vendor_release": {
+        "version": "2.0.7 Build 20260807 Rel.17194",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xpp-m2/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "SG3428XPP-M2",
+      "hardware": "2.60",
+      "latest_vendor_release": {
+        "version": "2.0.7 Build 20260807 Rel.17194",
+        "source": "https://support.omadanetworks.com/us/download/firmware/sg3428xpp-m2/v2.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "Build 141017",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "2.0",
+      "latest_vendor_release": {
+        "version": "Build 160526",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "3.0",
+      "latest_vendor_release": {
+        "version": "Build 20171214",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v3/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "4.0",
+      "qualified_firmware": "1.0.0 Build 20211021 Rel.58928",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20211021 Rel.58928",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v4/#Firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "5.0",
+      "latest_vendor_release": {
+        "version": "Build 20191021",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v5/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "6.0",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250710",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg108e/v6/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "6.40",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250710",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v6.40/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "6.46",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250710",
+        "source": "https://www.tp-link.com/us/support/download/tl-sg108e/v6.46/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG108E",
+      "hardware": "6.60",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250710",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg108e/v6.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG205E",
+      "hardware": "1.0",
+      "qualified_firmware": "1.0.1 Build 20250609 Rel.75246",
+      "latest_vendor_release": {
+        "version": "1.0.1 Build 20250609 Rel.75246",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg205e/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG205E",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "1.0.1 Build 20250609",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg205e/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG205PE",
+      "hardware": "1.0",
+      "qualified_firmware": "1.0.1 Build 20250609 Rel.75246",
+      "latest_vendor_release": {
+        "version": "1.0.1 Build 20250609 Rel.75246",
+        "source": "https://support.omadanetworks.com/en/download/firmware/tl-sg205pe/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG208E",
+      "hardware": "1.0",
+      "qualified_firmware": "1.0.1 Build 20250609 Rel.75246",
+      "latest_vendor_release": {
+        "version": "1.0.1 Build 20250609 Rel.75246",
+        "source": "https://support.omadanetworks.com/en/download/firmware/tl-sg208e/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG208PE",
+      "hardware": "1.0",
+      "qualified_firmware": "1.0.0 Build 20250610 Rel.54994",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250610 Rel.54994",
+        "source": "https://static.tp-link.com/upload/firmware/2025/202509/20250916/TL-SG208PE(UN)_V1.0_1.0.0%20Build%2020250610.zip",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG208PE",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "1.0.0 Build 20250610",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg208pe/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG216E",
+      "hardware": "1.0",
+      "qualified_firmware": "1.0.1 Build 20250609 Rel.76231",
+      "latest_vendor_release": {
+        "version": "1.0.1 Build 20250609 Rel.76231",
+        "source": "https://support.omadanetworks.com/en/download/firmware/tl-sg216e/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "1.1.12 Build 20241205",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "1.1.12 Build 20241205",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "2.0",
+      "latest_vendor_release": {
+        "version": "2.0.28 Build 20251031",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v2/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "2.60",
+      "latest_vendor_release": {
+        "version": "2.0.28 Build 20251031",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v2.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "3.0",
+      "latest_vendor_release": {
+        "version": "3.0.20 Build 20250628",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v3/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "4.0",
+      "latest_vendor_release": {
+        "version": "4.0.23 Build 20251031",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v4/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "4.60",
+      "latest_vendor_release": {
+        "version": "4.0.23 Build 20251031",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v4.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "5.0",
+      "latest_vendor_release": {
+        "version": "5.0.27 Build 20260310",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v5/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "5.20",
+      "latest_vendor_release": {
+        "version": "5.0.27 Build 20260310",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v5.20/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "5.26",
+      "latest_vendor_release": {
+        "version": "5.0.27 Build 20260310",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v5.26/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "5.60",
+      "latest_vendor_release": {
+        "version": "5.0.27 Build 20260310",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v5.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "6.0",
+      "latest_vendor_release": {
+        "version": "6.0.5 Build 20230829",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v6/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428MP",
+      "hardware": "6.60",
+      "latest_vendor_release": {
+        "version": "6.0.5 Build 20230829",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428mp/v6.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428X-M2",
+      "hardware": "1.0",
+      "latest_vendor_release": {
+        "version": "1.20.2 Build 20240528",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428x-m2/v1/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TP-Link",
+      "model": "TL-SG3428X-M2",
+      "hardware": "1.60",
+      "latest_vendor_release": {
+        "version": "1.20.2 Build 20240528",
+        "source": "https://support.omadanetworks.com/us/download/firmware/tl-sg3428x-m2/v1.60/",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-082WS",
+      "hardware": "v1.0R",
+      "latest_vendor_release": {
+        "version": "1.00.14",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=195_TEG-082WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-082WS",
+      "hardware": "v2.0R",
+      "latest_vendor_release": {
+        "version": "2.10.024",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=205_TEG-082WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-082WS",
+      "hardware": "v2.1R",
+      "latest_vendor_release": {
+        "version": "2.10.024",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=210_TEG-082WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-082WS",
+      "hardware": "v2.5R",
+      "qualified_firmware": "3.01.015",
+      "latest_vendor_release": {
+        "version": "3.01.029",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=215_TEG-082WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-284WS",
+      "hardware": "v1.0R",
+      "latest_vendor_release": {
+        "version": "3.01.022",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=255_TEG-284WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-284WS",
+      "hardware": "v1.1R",
+      "latest_vendor_release": {
+        "version": "3.01.022",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=260_TEG-284WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-284WS",
+      "hardware": "v1.5R",
+      "qualified_firmware": "3.01.015",
+      "latest_vendor_release": {
+        "version": "3.01.029",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=265_TEG-284WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-3102WS",
+      "hardware": "v1.0R",
+      "qualified_firmware": "v1.00.16",
+      "latest_vendor_release": {
+        "version": "v1.00.16",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=110_TEG-3102WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-3182WS",
+      "hardware": "v1.0R",
+      "qualified_firmware": "1.00.003",
+      "latest_vendor_release": {
+        "version": "1.00.003",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=105_TEG-3182WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-3284WS",
+      "hardware": "v1.0R",
+      "qualified_firmware": "1.00.003",
+      "latest_vendor_release": {
+        "version": "1.00.003",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=105_TEG-3284WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-3524S",
+      "hardware": "v1.0R",
+      "qualified_firmware": "v1.00.08",
+      "latest_vendor_release": {
+        "version": "v1.00.08",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=120_TEG-3524S#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-524WS",
+      "hardware": "v1.0R",
+      "latest_vendor_release": {
+        "version": "3.01.022",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=240_TEG-524WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-524WS",
+      "hardware": "v1.1R",
+      "latest_vendor_release": {
+        "version": "3.01.022",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=245_TEG-524WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-524WS",
+      "hardware": "v1.5R",
+      "qualified_firmware": "3.01.015",
+      "latest_vendor_release": {
+        "version": "3.01.029",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=250_TEG-524WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-7124WS",
+      "hardware": "v1.0R",
+      "latest_vendor_release": {
+        "version": "1.00.02",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=255_TEG-7124WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-7124WS",
+      "hardware": "v2.0R",
+      "qualified_firmware": "v2.00.12",
+      "latest_vendor_release": {
+        "version": "v2.00.12",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=260_TEG-7124WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-S50ES",
+      "hardware": "V1.0R",
+      "qualified_firmware": "1.01.020",
+      "latest_vendor_release": {
+        "version": "1.01.020",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=105_TEG-S50ES#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TEG-S80ES",
+      "hardware": "V1.0R",
+      "qualified_firmware": "1.01.020",
+      "latest_vendor_release": {
+        "version": "1.01.020",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=105_TEG-S80ES#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TPE-3102WS",
+      "hardware": "v1.0R",
+      "qualified_firmware": "v1.00.16",
+      "latest_vendor_release": {
+        "version": "v1.00.16",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=110_TPE-3102WS#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TPE-3524S",
+      "hardware": "v1.0R",
+      "qualified_firmware": "v1.00.08",
+      "latest_vendor_release": {
+        "version": "v1.00.08",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=120_TPE-3524S#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TPE-3524SF",
+      "hardware": "v1.0R",
+      "qualified_firmware": "v1.00.08",
+      "latest_vendor_release": {
+        "version": "v1.00.08",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=125_TPE-3524SF#firmware",
+        "checked_on": "2026-12-17"
+      }
+    },
+    {
+      "vendor": "TRENDnet",
+      "model": "TPE-7124SBF",
+      "hardware": "V1",
+      "latest_vendor_release": {
+        "version": "1.00.05",
+        "source": "https://www.trendnet.com/support/support-detail.asp?prod=105_TPE-7124SBF#firmware",
+        "checked_on": "2026-12-17"
+      }
+    }
+  ]
+}

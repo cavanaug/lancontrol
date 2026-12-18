@@ -1,0 +1,480 @@
+package switchcli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/cavanaug/switchctl/internal/shellio"
+	"github.com/cavanaug/switchctl/internal/switches"
+)
+
+type liveCommand struct {
+	name, alias string
+	run         func(context.Context) error
+}
+
+func (entry liveCommand) capabilityLabel() string {
+	if entry.alias == "show vlan brief" {
+		return entry.name + " [brief]"
+	}
+	return entry.name
+}
+
+func bindRead[S, T any](c *console, name string, service S,
+	read func(S, context.Context) (T, error), show func(io.Writer, T) error,
+) liveCommand {
+	entry := liveCommand{name: name}
+	if any(service) != nil {
+		entry.run = func(ctx context.Context) error {
+			var data T
+			err := c.retryExpiredRead(ctx, func() error {
+				var err error
+				data, err = read(service, ctx)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			return show(c.out, data)
+		}
+	}
+	return entry
+}
+
+type capabilityItem struct {
+	name      string
+	available bool
+}
+
+type commandGroup struct {
+	title    string
+	commands []liveCommand
+	features []capabilityItem
+}
+
+func (c *console) commandGroups() []commandGroup {
+	s := c.device.Services
+	var systemFields switches.SystemSetting
+	if s.SystemSettingsWrite != nil {
+		systemFields = s.SystemSettingsWrite.WritableSystemSettings()
+	}
+	version := liveCommand{name: "show version", run: func(context.Context) error {
+		id := c.device.Identity()
+		_, err := fmt.Fprintf(c.out, "Model: %s\nHardware: %s\nFirmware: %s\nDriver: %s\n",
+			id.Model, id.Hardware, id.Firmware, c.device.Family)
+		if err == nil && id.Boot != "" {
+			_, err = fmt.Fprintf(c.out, "Bootloader: %s\n", id.Boot)
+		}
+		if err == nil && c.device.Draft {
+			_, err = fmt.Fprintln(c.out, "Qualification: draft")
+		}
+		return err
+	}}
+	vlan := bindRead(c, "show vlan", s.VLAN, switches.VLANReader.VLANs, showVLANs)
+	vlan.alias = "show vlan brief"
+	lldp := bindRead(c, "show lldp neighbors", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighbors)
+	lldp.alias = "show lldp"
+	lag := bindRead(c, "show port-channel dense", s.LAG, switches.LAGReader.LinkAggregation, showLAG)
+	lag.alias = "show etherchannel summary"
+	return []commandGroup{
+		{
+			title: "Ports & VLANs",
+			commands: []liveCommand{
+				c.frontPanelCommand(), vlan, c.frontPanelVLANCommand(),
+				bindRead(c, "show interfaces status", s.Status, switches.StatusReader.PortStatus, showPortStatus),
+				bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
+				bindRead(c, "show mac address-table", s.MAC, switches.MACReader.MACTable, showMAC),
+				bindRead(c, "show jumbo-frames", s.JumboFrames, switches.JumboFrameReader.JumboFrames, showJumboFrames),
+			},
+			features: []capabilityItem{
+				{"Configure VLANs", s.VLANEdit != nil},
+				{"Enable/disable 802.1Q (one-shot command or API)", s.VLANModeWrite != nil},
+				{"Configure port VLAN settings", s.PortEdit != nil},
+				{"Enable/disable port isolation", s.PortIsolationWrite},
+			},
+		},
+		{
+			title: "Topology",
+			commands: []liveCommand{
+				lag,
+				bindRead(c, "show port-channel configuration", s.LAGConfigRead, switches.LinkAggregationConfigReader.LinkAggregationConfig, showLAGConfig),
+				lldp,
+				bindRead(c, "show lldp neighbors detail", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighborDetails),
+				bindRead(c, "show lldp local-info", s.LLDPLocal, switches.LLDPLocalReader.LLDPLocal, showLLDPLocal),
+				bindRead(c, "show lldp configuration", s.LLDPRead, switches.LLDPConfigReader.LLDPConfig, showLLDPConfig),
+				bindRead(c, "show spanning-tree", s.STP, switches.STPReader.SpanningTree, showSTP),
+				bindRead(c, "show spanning-tree configuration", s.RSTPConfigRead, switches.RSTPReader.RSTPConfig, showRSTPConfig),
+				bindRead(c, "show spanning-tree ports configuration", s.RSTPPortRead, switches.RSTPPortReader.RSTPPorts, showRSTPPorts),
+				bindRead(c, "show spanning-tree bpdu-passthrough", s.BPDUPassthroughRead, switches.BPDUPassthroughReader.BPDUPassthrough, showBPDUPassthrough),
+				bindRead(c, "show spanning-tree mst configuration", s.MSTPRead, switches.MSTPReader.MSTP, showMSTP),
+				bindRead(c, "show loop-protection", s.Loop, switches.LoopReader.LoopProtection, showLoop),
+				bindRead(c, "show loop-protection configuration", s.LoopConfigRead, switches.LoopDetectionReader.LoopDetectionConfig, showLoopDetection),
+				bindRead(c, "show loop-protection interfaces", s.LoopPortsRead, switches.LoopDetectionPortsReader.LoopDetectionPorts, showLoopPorts),
+			},
+			features: []capabilityItem{
+				{"Configure port channels", s.LAGConfigWrite != nil},
+				{"Configure global LACP settings", s.LACPWrite != nil},
+				{"Configure per-port LACP settings", s.LACPPortWrite != nil},
+				{"Configure global LLDP settings", s.LLDPWrite != nil},
+				{"Enable/disable RSTP", s.RSTPConfigWrite != nil},
+				{"Configure RSTP bridge priority and timers", s.RSTPBridgeWrite},
+				{"Switch between RSTP and MSTP", s.RSTPProtocolWrite},
+				{"Enable/disable MSTP", s.RSTPProtocolWrite},
+				{"Configure per-port RSTP settings", s.RSTPPortWrite != nil},
+				{"Enable/disable BPDU passthrough", s.BPDUPassthroughRead != nil && s.BPDUPassthroughWrite != nil},
+				{"Configure the MSTP region", s.MSTPRegionWrite != nil},
+				{"Configure MSTP instances", s.MSTPInstanceWrite != nil},
+				{"Enable/disable global loop detection", s.LoopConfigWrite != nil},
+			},
+		},
+		{
+			title: "Multicast & Security",
+			commands: []liveCommand{
+				bindRead(c, "show ip igmp snooping", s.IGMP, switches.IGMPReader.IGMPSnooping, showIGMP),
+				bindRead(c, "show ip igmp snooping configuration", s.IGMPConfigRead, switches.IGMPConfigReader.IGMPConfig,
+					func(out io.Writer, cfg switches.MulticastSnoopingConfig) error {
+						return showMulticastConfig(out, "IGMP", cfg)
+					}),
+				bindRead(c, "show ip igmp snooping groups", s.IGMPGroupsRead, switches.IGMPGroupsReader.IGMPGroups, showMulticastGroups),
+				bindRead(c, "show ip igmp snooping fast-leave", s.IGMPFastLeaveRead, switches.IGMPFastLeaveReader.IGMPFastLeave, showFastLeave),
+				bindRead(c, "show mld snooping", s.MLDConfigRead, switches.MLDConfigReader.MLDConfig,
+					func(out io.Writer, cfg switches.MulticastSnoopingConfig) error {
+						return showMulticastConfig(out, "MLD", cfg)
+					}),
+				bindRead(c, "show mld snooping groups", s.MLDGroupsRead, switches.MLDGroupsReader.MLDGroups, showMulticastGroups),
+				bindRead(c, "show mld snooping fast-leave", s.MLDFastLeaveRead, switches.MLDFastLeaveReader.MLDFastLeave, showFastLeave),
+				bindRead(c, "show ip dhcp snooping", s.DHCPConfigRead, switches.DHCPSnoopingConfigReader.DHCPSnoopingConfig, showDHCPConfig),
+				bindRead(c, "show ip dhcp snooping binding", s.DHCPBindingsRead, switches.DHCPSnoopingBindingsReader.DHCPSnoopingBindings, showDHCPBindings),
+				bindRead(c, "show ip arp inspection", s.DAIRead, switches.DAIReader.DAI, showDAI),
+			},
+			features: []capabilityItem{
+				{"Enable/disable global IGMP snooping", s.IGMPConfigWrite != nil},
+				{"Configure per-VLAN IGMP snooping", s.IGMPVLANWrite},
+				{"Enable/disable per-port IGMP fast leave", s.IGMPFastLeaveWrite != nil},
+				{"Configure MLD snooping", s.MLDConfigWrite != nil},
+				{"Enable/disable per-port MLD fast leave", s.MLDFastLeaveWrite != nil},
+				{"Configure DHCP snooping", s.DHCPConfigWrite != nil},
+				{"Configure Dynamic ARP Inspection", s.DAIWrite != nil},
+			},
+		},
+		{
+			title: "Monitoring, QoS & Power",
+			commands: []liveCommand{
+				bindRead(c, "show interfaces counters", s.Counters, switches.CounterReader.PortCounters, showPortCounters),
+				bindRead(c, "show monitor session", s.MirroringRead, switches.PortMirroringReader.PortMirroring, showMirrorSessions),
+				bindRead(c, "show storm-control", s.StormControlRead, switches.StormControlReader.StormControl, showStormControl),
+				bindRead(c, "show qos configuration", s.QoSGlobalRead, switches.QoSGlobalReader.QoSGlobal, showQoSGlobal),
+				bindRead(c, "show qos interfaces", s.PortQoSRead, switches.PortQoSReader.PortQoS, showPortQoS),
+				bindRead(c, "show poe", s.PoERead, switches.PoEReader.PoE, showPoEPorts),
+			},
+			features: []capabilityItem{
+				{"Configure mirror sessions", s.MirroringWrite != nil},
+				{"Configure storm control", s.StormControlWrite != nil},
+				{"Configure global QoS settings", s.QoSGlobalWrite != nil},
+				{"Configure per-port CoS", s.PortQoSWrite != nil},
+				{"Configure per-port PoE settings", s.PoEWrite != nil},
+			},
+		},
+		{
+			title: "Management",
+			commands: []liveCommand{
+				version,
+				bindRead(c, "show system", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo,
+					func(out io.Writer, info switches.SystemInfo) error {
+						return showSystemInfo(out, c.device.Identity(), info, false)
+					}),
+				bindRead(c, "show inventory", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo,
+					func(out io.Writer, info switches.SystemInfo) error {
+						return showSystemInfo(out, c.device.Identity(), info, true)
+					}),
+				bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
+				bindRead(c, "show ipv6 interface", s.ManagementIPv6Read, switches.ManagementIPv6Reader.ManagementIPv6, showManagementIPv6),
+				{name: "write memory"},
+			},
+			features: []capabilityItem{
+				{"Configure system name", systemFields&switches.SystemName != 0},
+				{"Configure system location", systemFields&switches.SystemLocation != 0},
+				{"Configure system contact", systemFields&switches.SystemContact != 0},
+				{"Preview management IPv4 changes", s.ManagementIPv4Plan != nil},
+				{"export config PATH", s.Backup != nil},
+				{"configure session [NAME]", c.canConfigure()},
+				{"show session-config diffs", true},
+			},
+		},
+	}
+}
+
+func showJumboFrames(out io.Writer, config switches.JumboFrameConfig) error {
+	_, err := fmt.Fprintf(out, "Switch-wide Ethernet frame limit: %d bytes\n", config.FrameSizeBytes)
+	return err
+}
+
+func showNeighbors(out io.Writer, neighbors []switches.Neighbor) error {
+	table := shellio.NewTable(out, "Local port", "Remote system", "Remote port", "Chassis ID")
+	table.Column(0, shellio.Interface)
+	for _, neighbor := range neighbors {
+		table.Row(neighbor.LocalPort, neighbor.SystemName, neighbor.RemotePort, neighbor.ChassisID)
+	}
+	return table.Flush()
+}
+
+func (c *console) unsupported(command string) error {
+	id := c.device.Identity()
+	return fmt.Errorf("%s is not implemented for %s %s / %s", command, id.Model, id.Hardware, id.Firmware)
+}
+
+func (c *console) showCapabilities(includeProfile, all bool) error {
+	if includeProfile {
+		id := c.device.Identity()
+		if _, err := fmt.Fprintf(c.out, "%s %s — hardware %s / firmware %s — %s\n\n",
+			id.Brand, id.Model, id.Hardware, id.Firmware, c.device.Family); err != nil {
+			return err
+		}
+	}
+	groups := c.commandGroups()
+	if c.configuring {
+		session := commandGroup{title: "Current Session"}
+		for _, command := range c.configurationCommands() {
+			session.features = append(session.features, capabilityItem{command, true})
+		}
+		groups = append(groups, session)
+	}
+	const availability = "Availability"
+	// A 60-column command field fits the longest session command and keeps
+	// the full frame within 80 columns, even outside configuration mode.
+	nameWidth := 60
+	for _, group := range groups {
+		nameWidth = max(nameWidth, len(group.title))
+		for _, entry := range group.commands {
+			nameWidth = max(nameWidth, len(entry.capabilityLabel()))
+		}
+		for _, feature := range group.features {
+			nameWidth = max(nameWidth, len(feature.name))
+		}
+	}
+	widths := []int{nameWidth, len(availability)}
+	if !all {
+		// Fold the status column, including its separator and padding,
+		// into the single column so the short view has the same frame.
+		widths = []int{nameWidth + len(availability) + 3}
+	}
+	wroteGroup := false
+	for _, group := range groups {
+		var rows [][]string
+		add := func(name string, available bool) {
+			switch {
+			case !all && available:
+				rows = append(rows, []string{name})
+			case all && available:
+				rows = append(rows, []string{name, "Available"})
+			case all:
+				rows = append(rows, []string{name, "Unavailable"})
+			}
+		}
+		for _, entry := range group.commands {
+			add(entry.capabilityLabel(), entry.run != nil)
+		}
+		for _, feature := range group.features {
+			add(feature.name, feature.available)
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		if wroteGroup {
+			if _, err := fmt.Fprintln(c.out); err != nil {
+				return err
+			}
+		}
+		headers := []string{group.title}
+		if all {
+			headers = append(headers, availability)
+		}
+		table := shellio.NewTableWithWidths(c.out, widths, headers...)
+		for _, row := range rows {
+			table.Row(row...)
+		}
+		if err := table.Flush(); err != nil {
+			return err
+		}
+		wroteGroup = true
+	}
+	if !all {
+		_, err := fmt.Fprintln(c.out, "\nUse show capabilities all to include unavailable features.")
+		return err
+	}
+	return nil
+}
+
+func showVLANs(out io.Writer, vlans []switches.VLAN) error {
+	table := shellio.NewTable(out, "VLAN", "Name", "Tagged", "Untagged")
+	table.Column(0, shellio.Number)
+	table.Column(2, shellio.Interface)
+	table.Column(3, shellio.Interface)
+	for _, vlan := range vlans {
+		table.Row(strconv.Itoa(vlan.ID), vlan.Name,
+			strings.Join(vlan.Tagged, ","), strings.Join(vlan.Untagged, ","))
+	}
+	return table.Flush()
+}
+
+func showPortVLANs(out io.Writer, ports []switches.PortVLAN) error {
+	headers := []string{"Port", "PVID", "Accepted frames"}
+	showIsolation := slices.ContainsFunc(ports, func(port switches.PortVLAN) bool { return port.Isolated != nil })
+	if showIsolation {
+		headers = append(headers, "Isolated")
+	}
+	table := shellio.NewTable(out, headers...)
+	table.Column(0, shellio.Interface)
+	table.Column(1, shellio.Number)
+	for _, port := range ports {
+		pvid := "-"
+		if port.PVID != 0 {
+			pvid = strconv.Itoa(port.PVID)
+		}
+		cells := []string{port.Port, pvid, port.Admission}
+		if showIsolation {
+			isolated := ""
+			if port.Isolated != nil {
+				isolated = strconv.FormatBool(*port.Isolated)
+			}
+			cells = append(cells, isolated)
+		}
+		table.Row(cells...)
+	}
+	return table.Flush()
+}
+
+func showPortStatus(out io.Writer, ports []switches.PortStatus) error {
+	table := shellio.NewTable(out, "Port", "Admin", "Link", "Speed/Duplex", "Negotiated", "Flow control", "Active flow control")
+	table.Column(0, shellio.Interface)
+	for _, port := range ports {
+		link := ""
+		if port.LinkUp != nil {
+			link = "down"
+			if *port.LinkUp {
+				link = "up"
+			}
+		}
+		table.Row(port.Port, port.Admin, link, port.Speed, port.Negotiated, port.FlowControl, port.ActiveFlow)
+		if strings.EqualFold(port.Admin, "err-disabled") {
+			table.MarkCell(1, shellio.Fault)
+		}
+	}
+	return table.Flush()
+}
+
+func showPortCounters(out io.Writer, ports []switches.PortCounters) error {
+	table := shellio.NewTable(out, "Port", "Link", "TX good packets", "TX bad packets", "RX good packets", "RX bad packets")
+	table.Column(0, shellio.Interface)
+	table.Column(2, shellio.Number)
+	table.Column(3, shellio.Number)
+	table.Column(4, shellio.Number)
+	table.Column(5, shellio.Number)
+	for _, port := range ports {
+		table.Row(port.Port, port.Link,
+			strconv.FormatUint(port.TXGood, 10), strconv.FormatUint(port.TXBad, 10),
+			strconv.FormatUint(port.RXGood, 10), strconv.FormatUint(port.RXBad, 10))
+	}
+	return table.Flush()
+}
+
+func showMAC(out io.Writer, entries []switches.MACEntry) error {
+	table := shellio.NewTable(out, "VLAN", "MAC address", "Type", "Port")
+	table.Column(0, shellio.Number)
+	table.Column(1, shellio.MACAddress)
+	table.Column(3, shellio.Interface)
+	for _, entry := range entries {
+		vlan := "-"
+		if entry.VLAN != 0 {
+			vlan = strconv.Itoa(entry.VLAN)
+		}
+		table.Row(vlan, entry.Address, entry.Type, entry.Port)
+	}
+	return table.Flush()
+}
+
+func showSTP(out io.Writer, status switches.STPStatus) error {
+	fmt.Fprintf(out, "Spanning tree: %s; version %s, priority %s\n",
+		stateLabel(status.Enabled), sessionDisplayValue(status.Version), sessionDisplayValue(status.Priority))
+	if status.Hello != "" || status.MaxAge != "" || status.Forward != "" {
+		fmt.Fprintf(out, "Timers (seconds): hello %s, max age %s, forward delay %s\n",
+			sessionDisplayValue(status.Hello), sessionDisplayValue(status.MaxAge), sessionDisplayValue(status.Forward))
+	}
+	if status.BridgeID != "" {
+		fmt.Fprintf(out, "Bridge ID: %s\n", sessionDisplayValue(status.BridgeID))
+	}
+	if status.RootBridgeID != "" {
+		fmt.Fprintf(out, "Root bridge ID: %s", sessionDisplayValue(status.RootBridgeID))
+		if status.RootPort != "" {
+			fmt.Fprintf(out, "; root port %s", sessionDisplayValue(status.RootPort))
+		}
+		if status.RootPathCost != nil {
+			fmt.Fprintf(out, "; root path cost %d", *status.RootPathCost)
+		}
+		fmt.Fprintln(out)
+	}
+	table := shellio.NewTable(out, "Port", "State", "Role", "Path cost", "Priority", "P2P", "Edge")
+	table.Column(0, shellio.Interface)
+	table.Column(3, shellio.Number)
+	table.Column(4, shellio.Number)
+	for _, port := range status.Ports {
+		table.Row(port.Port, port.State, port.Role, port.PathCost, port.Priority, port.P2P, port.Edge)
+		if strings.EqualFold(port.State, "blocking") {
+			table.MarkCell(1, shellio.Warning)
+		}
+	}
+	return table.Flush()
+}
+
+func showLAG(out io.Writer, groups []switches.LAG) error {
+	if len(groups) == 0 {
+		_, err := fmt.Fprintln(out, "No link aggregation groups configured.")
+		return err
+	}
+	table := shellio.NewTable(out, "Group", "Mode", "Members", "Aggregated ports")
+	table.Column(2, shellio.Interface)
+	table.Column(3, shellio.Interface)
+	for _, group := range groups {
+		table.Row(group.ID, group.Mode,
+			strings.Join(group.Members, ","), strings.Join(group.ActiveMembers, ","))
+	}
+	return table.Flush()
+}
+
+func showIGMP(out io.Writer, status switches.IGMPStatus) error {
+	fmt.Fprintf(out, "IGMP snooping: %s\n", stateLabel(status.Enabled))
+	if status.GroupsUnavailable {
+		_, err := fmt.Fprintln(out, "Multicast group membership is unavailable.")
+		return err
+	}
+	return showMulticastGroups(out, status.Groups)
+}
+
+func showLoop(out io.Writer, status switches.LoopStatus) error {
+	if status.Mode != "" {
+		if _, err := fmt.Fprintf(out, "Loop protection: %s\nDetection interval: %s\nRecovery time: %s\n",
+			sessionDisplayValue(status.Mode), sessionDisplayValue(status.Interval), sessionDisplayValue(status.Recovery)); err != nil {
+			return err
+		}
+	}
+	if len(status.Ports) == 0 {
+		return nil
+	}
+	table := shellio.NewTable(out, "Port", "Loop protection state")
+	table.Column(0, shellio.Interface)
+	for _, port := range status.Ports {
+		table.Row(port.Port, port.State)
+	}
+	return table.Flush()
+}
+
+func stateLabel(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
+}

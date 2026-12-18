@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# < 2 || $# > 3 )); then
+  printf 'Usage: %s BINARY ARCHIVE [switchctl|wifictl]\n' "$0" >&2
+  exit 1
+fi
+
 binary=$1
 archive=$2
+name=${3-switchctl}
+case "$name" in
+  switchctl|wifictl) ;;
+  *)
+    printf 'Invalid executable name: %s (expected switchctl or wifictl)\n' "$name" >&2
+    exit 1
+    ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-cp "$binary" "$work/switchctl"
+cp "$binary" "$work/$name"
 cp LICENSE "$work/"
 go mod vendor -o "$work/vendor"
 (
@@ -21,9 +34,9 @@ go mod vendor -o "$work/vendor"
     done > THIRD-PARTY-NOTICES.txt
   test -s THIRD-PARTY-NOTICES.txt
   if command -v sha256sum >/dev/null; then
-    sha256sum switchctl LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
+    sha256sum "$name" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
   else
-    shasum -a 256 switchctl LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
+    shasum -a 256 "$name" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
   fi
 )
-tar -C "$work" -czf "$archive" switchctl LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS
+tar -C "$work" -czf "$archive" "$name" LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS

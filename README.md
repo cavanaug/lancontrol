@@ -31,6 +31,12 @@ The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
 - **Driver contributors:** See the [device support wishlist](docs/candidate-devices.md) for research leads, then start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md) and the [driver development checklist](docs/driver-development.md).
+- **Standalone access points:** [wifictl](docs/wifictl/README.md) uses the same
+  `shell`, `command`, and `api` workflows for WLANs, radios, and RF observations.
+
+Switch drivers live in [`internal/drivers/switching/`](internal/drivers/switching/);
+AP drivers live in [`internal/drivers/wireless/`](internal/drivers/wireless/).
+Shared HTTP and OpenWrt SSH code live in [`internal/transport/`](internal/transport/).
 
 ## Quick start
 
@@ -52,9 +58,13 @@ above. Run these commands from the directory containing `go.mod`:
 
 ```sh
 go test ./...
-go build -o switchctl .
+go build -o switchctl ./cmd/switchctl
 ./switchctl --help
 ```
+
+Use `go install ./cmd/switchctl` or `go install ./cmd/wifictl` to install
+either command from the checkout. To build both at once, use `task build`;
+see the [developer task list](CONTRIBUTING.md#local-verification).
 
 Run `./switchctl --version` to check the CLI build. Release binaries report
 their release tag; local builds report `dev` by default.
@@ -99,7 +109,7 @@ exit
 `show capabilities` lists available commands for the connected shell. On the
 SODOLA profile, additional diagnostics include
 `show interfaces status`, `show interfaces counters` (native good/bad packet
-counts), `show mac address-table`, `show spanning-tree`, `show etherchannel summary`,
+ counts), `show mac address-table`, `show spanning-tree`, `show port-channel dense`,
 `show ip igmp snooping`, and `show loop-protection`.
 
 On GS308T web, SODOLA, and TRENDnet REST, the shell renews a recognized expired
@@ -182,8 +192,8 @@ A write command executes when `--dry-run` is omitted. Use
 The shell follows an [Arista EOS configuration-session subset](docs/cli.md).
 
 Qualified write-capable web profiles can stage one VLAN or physical port at a
-time. For example, to preview creating VLAN 120 with a numeric port 7 tagged,
-first confirm the VLAN is unused and port 7 is disconnected. At the prompt:
+time. For example, to preview creating unused VLAN 120 with numeric port 7
+tagged, at the prompt:
 
 ```text
 configure session lab
@@ -198,6 +208,8 @@ commit --dry-run
 Use `abort` to discard pending changes, or enter `commit` in the configuration
 session to apply the draft. If you leave the session with `end`, `configure
 session lab` resumes it.
+Preview and commit warn if an affected port is reported up. A live link
+alone does not prevent the edit.
 
 `tagged ports` and `untagged ports` replace their respective membership lists.
 Use a comma-separated list of native port labels (`g2,g4` on NETGEAR), ranges

@@ -1,0 +1,256 @@
+// Package hrui implements the older HRUI Smart-Web protocol.
+package hrui
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/PuerkitoBio/goquery"
+
+	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+)
+
+const (
+	Family    = "HRUI Smart-Web v1"
+	maxPage   = 2 << 20
+	loginPath = "/login.cgi"
+)
+
+type Identity = switches.Identity
+
+type Device struct {
+	client   *http.Client
+	origin   *url.URL
+	identity Identity
+	mac      string
+	profile  *modelProfile
+}
+
+func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
+	device, err := open(ctx, target, allowHTTP, credentials)
+	if err != nil {
+		return nil, err
+	}
+	return &switches.Connection{Session: device, Family: Family, Services: device.profile.services(device)}, nil
+}
+
+// Open identifies the login page before sending credentials, then checks the
+// authenticated firmware and hardware versions before enabling the read commands.
+func Open(ctx context.Context, target, username, password string, allowHTTP bool) (*Device, error) {
+	return open(ctx, target, allowHTTP, func(bool) (string, string, error) {
+		return username, password, nil
+	})
+}
+
+func open(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*Device, error) {
+	origin, err := webmgmt.Origin(target, allowHTTP)
+	if err != nil {
+		return nil, err
+	}
+	// These switches use an embedded web server that expects short connections.
+	client, err := webmgmt.Client(true)
+	if err != nil {
+		return nil, err
+	}
+	device := &Device{origin: origin, client: client}
+	if err := device.login(ctx, credentials); err != nil {
+		device.Close()
+		return nil, err
+	}
+	return device, nil
+}
+
+func (d *Device) Identity() Identity { return d.identity }
+
+func (d *Device) Close() {
+	d.client.CloseIdleConnections()
+	d.client.Jar = nil
+}
+
+func (d *Device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
+	fresh, err := open(ctx, d.origin.String(), true, credentials)
+	if err != nil {
+		return err
+	}
+	if fresh.identity != d.identity || d.mac == "" || fresh.mac != d.mac {
+		fresh.Close()
+		return fmt.Errorf("%w: could not verify the original SODOLA identity", switches.ErrConflict)
+	}
+	d.Close()
+	d.client = fresh.client
+	return nil
+}
+
+func (d *Device) login(ctx context.Context, credentials switches.Credentials) error {
+	page, err := d.request(ctx, loginPath, "")
+	if err != nil {
+		var status requestStatus
+		if errors.As(err, &status) && (status.code == http.StatusBadRequest || status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed ||
+			status.code == http.StatusUnauthorized || status.code == http.StatusForbidden ||
+			(status.code >= 300 && status.code < 400)) {
+			return switches.ErrNoMatch
+		}
+		return fmt.Errorf("read login page: %w", err)
+	}
+	login := page.Find("form[name='login'][method='post'][action='login.cgi'], form[name='login'][method='post'][action='/login.cgi']")
+	title := strings.TrimSpace(page.Find("title").Text())
+	if !recognizedTitle(title) || login.Length() != 1 ||
+		login.Find("input[name='username']").Length() != 1 ||
+		login.Find("input[name='password']").Length() != 1 ||
+		login.Find("input[name='Response']").Length() != 1 {
+		return switches.ErrNoMatch
+	}
+
+	username, password, err := credentials(true)
+	if err != nil {
+		return err
+	}
+	if username == "" || password == "" {
+		return errors.New("a username and password are required")
+	}
+
+	// Match the stock login form. The device expects this digest and field order.
+	digest := md5.Sum([]byte(username + password))
+	response := hex.EncodeToString(digest[:])
+	d.client.Jar.SetCookies(d.origin, []*http.Cookie{{Name: "admin", Value: response, Path: "/"}})
+	form := "username=" + url.QueryEscape(username) + "&password=" + url.QueryEscape(password) +
+		"&language=EN&Response=" + response
+	result, err := d.request(ctx, loginPath, form)
+	if err != nil {
+		return fmt.Errorf("switch login: %w", err)
+	}
+	if showsLogin(result) {
+		return errors.New("switch rejected the login")
+	}
+
+	// Reading the root or login page again can reset the session. Verify
+	// authentication using the actual system-info page instead.
+	identity, mac, err := d.readSystemInfo(ctx)
+	if err != nil {
+		return err
+	}
+	d.profile, err = matchProfile(profiles, title, identity)
+	if err != nil {
+		return err
+	}
+	d.identity = d.profile.identity
+	d.mac = mac
+	return nil
+}
+
+func (d *Device) readIdentity(ctx context.Context) (Identity, error) {
+	id, _, err := d.readSystemInfo(ctx)
+	return id, err
+}
+
+func (d *Device) readSystemInfo(ctx context.Context) (Identity, string, error) {
+	info, err := d.readPage(ctx, "/info.cgi")
+	if err != nil {
+		return Identity{}, "", fmt.Errorf("read authenticated system information: %w", err)
+	}
+	return parseIdentity(info)
+}
+
+func (d *Device) readPage(ctx context.Context, path string) (*goquery.Document, error) {
+	page, err := d.request(ctx, path, "")
+	if err != nil {
+		return nil, err
+	}
+	if showsLogin(page) {
+		return nil, switches.ErrSessionExpired
+	}
+	return page, nil
+}
+
+func showsLogin(page *goquery.Document) bool {
+	if page.Find("form[name='login'] input[name='password']").Length() != 0 {
+		return true
+	}
+	for _, script := range page.Find("script").EachIter() {
+		text := script.Text()
+		if strings.Contains(text, `location.replace("/login.cgi")`) ||
+			strings.Contains(text, `location.replace('/login.cgi')`) {
+			return true
+		}
+	}
+	return false
+}
+
+type requestStatus struct {
+	method, path string
+	code         int
+}
+
+func (s requestStatus) Error() string {
+	return fmt.Sprintf("%s %s returned HTTP %d", s.method, s.path, s.code)
+}
+
+func (d *Device) request(ctx context.Context, path, form string) (*goquery.Document, error) {
+	data, err := d.requestBytes(ctx, path, form, maxPage)
+	if err != nil {
+		return nil, err
+	}
+	page, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, errors.New("could not parse switch HTML")
+	}
+	return page, nil
+}
+
+func (d *Device) requestBytes(ctx context.Context, path, form string, limit int64) ([]byte, error) {
+	method := http.MethodGet
+	if form != "" {
+		method = http.MethodPost
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.origin.String()+path, strings.NewReader(form))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Referer", d.origin.String()+"/")
+	if form != "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if path == loginPath && method == http.MethodGet {
+			if d.origin.Scheme == "https" {
+				if webmgmt.IsCertificateError(err) {
+					return nil, webmgmt.ErrHTTPSCertificate
+				}
+				if webmgmt.CanTryHTTP(err) {
+					return nil, webmgmt.ErrHTTPSUnavailable
+				}
+			}
+			if d.origin.Scheme == "http" && errors.Is(err, io.EOF) {
+				return nil, webmgmt.ErrProbeClosed
+			}
+		}
+		// Transport errors can contain remote response headers, including an
+		// invalid redirect target. Never copy those strings to the console.
+		return nil, fmt.Errorf("%s %s failed", method, path)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, requestStatus{method: method, path: path, code: resp.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("could not read response to %s %s", method, path)
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("switch response exceeds size limit")
+	}
+	return data, nil
+}

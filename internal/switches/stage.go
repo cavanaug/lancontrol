@@ -179,8 +179,20 @@ func (p *stagedPort) SetAdmission(mode string) error {
 	return nil
 }
 
+func (p *stagedPort) SetIsolated(isolated bool) error {
+	if !p.conn.PortIsolationWrite || p.before.Isolated == nil {
+		return ErrUnsupported
+	}
+	p.after.Isolated = &isolated
+	return nil
+}
+
+func (p *stagedPort) isolationChanged() bool {
+	return p.before.Isolated != nil && *p.before.Isolated != *p.after.Isolated
+}
+
 func (p *stagedPort) Change() Change {
-	if p.before.PVID == p.after.PVID && NormalizeAdmission(p.before.Admission) == NormalizeAdmission(p.after.Admission) {
+	if p.before.PVID == p.after.PVID && NormalizeAdmission(p.before.Admission) == NormalizeAdmission(p.after.Admission) && !p.isolationChanged() {
 		return Change{}
 	}
 	return Change{BeforePort: &p.before, AfterPort: &p.after}
@@ -193,6 +205,9 @@ func (p *stagedPort) mutation() Mutation {
 	}
 	if NormalizeAdmission(p.before.Admission) != NormalizeAdmission(p.after.Admission) {
 		intent.Admission = &p.after.Admission
+	}
+	if p.isolationChanged() {
+		intent.Isolated = p.after.Isolated
 	}
 	return Mutation{Resource: "interface", Action: "update", Interface: intent}
 }

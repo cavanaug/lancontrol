@@ -22,11 +22,20 @@ A **family** owns connection setup, authentication, native requests, and
 parsing. A **profile** binds a verified device identity and port layout to
 the subset of services supported on that device. Reuse the family for a new
 brand or model if its unauthenticated login fingerprint and native protocol
-match. Otherwise, implement a new family and register its web opener in
-[`internal/drivers/registry.go`](internal/drivers/registry.go).
+match. Keep each implementation and its fixtures under
+[`internal/drivers/switching/`](internal/drivers/switching/) for switches
+or [`internal/drivers/wireless/`](internal/drivers/wireless/) for APs.
+Register new switch web openers in
+[`internal/drivers/switching/registry.go`](internal/drivers/switching/registry.go).
+Multiple models can share a driver family; the family's profiles record which
+models it supports. Discovery selects the native protocol from the transport and
+login fingerprint, then qualifies the authenticated model. The per-model
+[front-panel drawings](docs/front-panel.md) and the
+[model/revision firmware catalog](internal/firmware/catalog.v1.json) are separate
+from driver selection.
 
 1. Use the shared origin and HTTP client policy in
-   [`internal/webmgmt/http.go`](internal/webmgmt/http.go). Keep public probes
+   [`internal/transport/webmgmt/http.go`](internal/transport/webmgmt/http.go). Keep public probes
    bounded and use them to identify the login surface before asking for
    credentials. Return `ErrNoMatch` only when that surface does not identify
    the family. A bare target can retry over HTTP when the initial public HTTPS
@@ -35,11 +44,12 @@ match. Otherwise, implement a new family and register its web opener in
    mismatched authenticated identity must stop dispatch. Arrange session
    cleanup on errors and on close. NETGEAR Telnet takes a separate
    explicit-origin path and qualifies the device after login.
-2. Match on the authenticated model and applicable firmware, hardware, and
-   bootloader identifiers. Refuse unknown revisions and overlapping profile
-   matches. Record the actual port count and mapping instead of guessing
-   from table position when the device supplies a port identifier. If the
-   format depends on another UI revision or fingerprint, qualify that too.
+2. Match on the authenticated model, firmware, and hardware revision where
+   reported. Report the bootloader as inventory. Refuse unknown revisions and
+   overlapping profile matches. Record the actual port count and mapping
+   instead of guessing from table position when the device supplies a port
+   identifier. If the format depends on a UI revision or fingerprint,
+   qualify that too.
 3. Return a typed `Connection` from
    [`internal/switches/switch.go`](internal/switches/switch.go) with only the
    services qualified for that profile. Check that native tables are complete
@@ -48,9 +58,9 @@ match. Otherwise, implement a new family and register its web opener in
    non-nil empty slices where the JSON contract promises arrays; if an
    optional value is unknown, leave it absent instead of inventing a value.
 4. Test through the public entry point the profile uses. The console
-   binds services to help and dispatch in [`show.go`](show.go).
-   [`switches/client.go`](switches/client.go) builds API capabilities from
-   `Services` and normalizes inventory for [`api.go`](api.go). If providing
+   binds services to help and dispatch in [`show.go`](internal/switchcli/show.go).
+   [`internal/switchclient/client.go`](internal/switchclient/client.go) builds API capabilities from
+   `Services` and normalizes inventory for [`api.go`](internal/switchcli/api.go). If providing
    the aggregate `Inventory` service, keep it consistent with the
    individual reader services and verify both direct reads and `snapshot`.
 
@@ -58,20 +68,20 @@ Existing implementations to follow:
 
 | Case | Code to read |
 | --- | --- |
-| Add a profile to an HTML-based web family | [`internal/hrui/profiles.go`](internal/hrui/profiles.go), [`internal/hrui/client.go`](internal/hrui/client.go), [`internal/hrui/read.go`](internal/hrui/read.go) |
-| Model, firmware, and bootloader qualification with a password-only login | [`internal/netgear/client.go`](internal/netgear/client.go), [`internal/netgear/read.go`](internal/netgear/read.go) |
-| Map a device CLI to typed, read-only operations | [`internal/netgear/cli.go`](internal/netgear/cli.go), [`internal/netgear/cli_read.go`](internal/netgear/cli_read.go) |
-| Adapt a shared native client to the generic API | [`internal/drivers/trendnet.go`](internal/drivers/trendnet.go), [`trendnet/client.go`](trendnet/client.go), [`trendnet/state.go`](trendnet/state.go) |
+| Add a profile to an HTML-based web family | [HRUI profiles](internal/drivers/switching/hrui/profiles.go), [client](internal/drivers/switching/hrui/client.go), and [reads](internal/drivers/switching/hrui/read.go) |
+| Model and firmware qualification with a password-only login | [NETGEAR client](internal/drivers/switching/netgear/client.go) and [reads](internal/drivers/switching/netgear/read.go) |
+| Map a device CLI to typed, read-only operations | [NETGEAR CLI](internal/drivers/switching/netgear/cli.go) and [CLI reads](internal/drivers/switching/netgear/cli_read.go) |
+| Adapt a native client to the generic API | [TRENDnet adapter](internal/drivers/switching/trendnet.go) and [RPC driver](internal/drivers/switching/trendnetrpc/) |
 
 Backup support is qualified by format separately from live support. See the
-backup registry in `internal/drivers/registry.go`,
-[`internal/hrui/backup.go`](internal/hrui/backup.go), and
-[`internal/sodola/backup.go`](internal/sodola/backup.go). Preserve the native
+backup registry in `internal/drivers/switching/registry.go` and the
+[HRUI](internal/drivers/switching/hrui/backup.go) and
+[SODOLA](internal/drivers/switching/sodola/backup.go) backup code. Preserve the native
 bytes on export and decode only fields verified for that format.
 
 For new native CLI drivers, use **Scrapligo** — https://github.com/scrapli/scrapligo.
 Define the prompts, modes, and transitions in a profile as in
-[`internal/netgear/gs308t_cli.yaml`](internal/netgear/gs308t_cli.yaml). Use
+[the GS308T CLI profile](internal/drivers/switching/netgear/gs308t_cli.yaml). Use
 verified SSH host keys for SSH and an explicit plaintext origin for Telnet.
 Return typed inventory after parsing complete command results, including
 handling paging, command rejection, and incomplete responses.
@@ -88,9 +98,9 @@ fields, native write behavior, and verification rules. An explicit write
 command cannot enable a service a profile does not expose.
 
 - **Console:** `VLANEdit` and `PortEdit` create local, typed candidates.
-  [`configure.go`](configure.go) controls staging, `commit --dry-run`, and
-  `commit`. Follow [`internal/hrui/write.go`](internal/hrui/write.go) and
-  [`internal/hrui/protection.go`](internal/hrui/protection.go) for the
+  [`configure.go`](internal/switchcli/configure.go) controls staging, `commit --dry-run`, and
+  `commit`. Follow the HRUI [write](internal/drivers/switching/hrui/write.go) and
+  [protection](internal/drivers/switching/hrui/protection.go) code for the
   driver's side of this flow, including stale baseline rejection.
 - **JSON API:** `VLANWrite` and `InterfaceWrite` implement the mutator in
   [`internal/switches/automation.go`](internal/switches/automation.go).
@@ -110,43 +120,59 @@ effects. An acknowledgement alone does not prove that the write succeeded.
 If a write was attempted and anything later fails, use the typed uncertain
 result/error instead of a pre-write conflict or a generic read failure.
 Do not retry or roll back blindly. Follow
-[`trendnet/write.go`](trendnet/write.go) for multi-step writes, local lock
+[the TRENDnet RPC writer](internal/drivers/switching/trendnetrpc/write.go)
+for multi-step writes, local lock
 coordination, and readback that accounts for known VLAN/PVID side effects.
-Changes through this shared client also affect its direct Go callers.
 
 ## 3. Exercise the profile with fixtures and update the docs
 
 - Use the loopback HTTP fixtures in
-  [`internal/hrui/client_test.go`](internal/hrui/client_test.go),
-  [`internal/netgear/client_test.go`](internal/netgear/client_test.go), or
-  [`api_test.go`](api_test.go). For command transports, see the local
-  diagnostics simulator in [`internal/netgear/cli_test.go`](internal/netgear/cli_test.go).
+  the [HRUI](internal/drivers/switching/hrui/client_test.go) or
+  [NETGEAR](internal/drivers/switching/netgear/client_test.go) client tests, or
+  [`api_test.go`](internal/switchcli/api_test.go). For command transports, see the local
+  diagnostics simulator in [the NETGEAR CLI tests](internal/drivers/switching/netgear/cli_test.go).
   Use synthetic or sanitized data with secrets, tokens, and device-specific
   private information removed.
 - Cover unauthenticated probe misses, no credential submission on
   unrecognized surfaces, terminal login/profile failures, and malformed or
-  incomplete reads. [`internal/drivers/registry_test.go`](internal/drivers/registry_test.go)
+  incomplete reads. [The switch registry test](internal/drivers/switching/registry_test.go)
   covers dispatch fallthrough. [`switches/client_test.go`](switches/client_test.go)
-  and [`main_test.go`](main_test.go) exercise missing capabilities and the
+  and [`cli_test.go`](internal/switchcli/cli_test.go) exercise missing capabilities and the
   consumer-facing behavior.
 - For writes, assert request counts as well as results: plan and no-op apply
   send no writes; unsafe and stale states fail before a write; success
   requires verified readback. Test timeouts or errors after a write,
   acknowledgement without change, and failure between steps, where
-  applicable. See [`internal/hrui/write_test.go`](internal/hrui/write_test.go)
-  and [`api_test.go`](api_test.go).
+  applicable. See [the HRUI write tests](internal/drivers/switching/hrui/write_test.go)
+  and [`api_test.go`](internal/switchcli/api_test.go).
 - Update the [support matrix](docs/supported-devices.md) for the
   specific revision, transport, services, and limitations. Check
-  `go run . --help` for changes to invocation. Use documentation
+  `go run ./cmd/switchctl --help` for changes to invocation. Use documentation
   addresses in examples.
 
 ## Local verification
+
+Use [Go Task](https://taskfile.dev/docs/installation) from the module root.
+Run `task --list` to discover the available tasks:
+
+| Task | What it does |
+| --- | --- |
+| `task build` | Builds `switchctl` and `wifictl` into `dist/`. |
+| `task test` | Runs the full Go test suite with the race detector. |
+| `task schemas` | Builds both commands, validates the OpenAPI definitions, and checks JSON from offline CLI runs. |
+| `task check` | Checks Go formatting, runs `go vet`, and runs `task test` and `task schemas`. |
+
+`task schemas` and `task check` require `python3` with `venv` and pip. The
+schema check installs its dependencies from `scripts/requirements-api-schemas.txt`
+into a virtual environment under `dist/`.
+
+You can also run the Go checks directly:
 
 ```sh
 gofmt -l .                         # Expect no output
 go vet -mod=readonly ./...
 go test -race -mod=readonly ./...
-go build -mod=readonly -o switchctl .
+go build -mod=readonly -o switchctl ./cmd/switchctl
 ./switchctl --help
 ```
 
@@ -156,10 +182,13 @@ SHA-256 of the matching pinned `libscrapli` asset for the loopback Telnet
 fixture. For offline testing, see the
 [native CLI dependency instructions](README.md#netgear-gs308t).
 
+CI uses the same schema checker and dependency file.
+
 ## Releases
 
 The first release tag is `v0.2.0`. Use `vMAJOR.MINOR.PATCH` for later
-releases. Update `baseVersion` in `main.go` to match the release tag.
+releases. Update `baseVersion` in `internal/switchcli/cli.go` to match the
+release tag.
 Development builds report that base version with `+dev`; tagged builds
 report the tag. A pushed version tag runs the same native test matrix and
 creates a draft GitHub release only if all three jobs pass. Review the
@@ -171,5 +200,5 @@ file, and `switchctl-source.tar.gz` with the corresponding source and
 vendored Go dependencies from that revision. Each platform archive contains
 the binary, project license, and third-party notices. The separately
 downloaded `libscrapli` asset is not included. To build from the source
-archive without fetching Go dependencies, run `go build -mod=vendor .`
+archive without fetching Go dependencies, run `go build -mod=vendor ./cmd/switchctl`
 from the extracted source directory.

@@ -1,0 +1,11 @@
+---
+- name: Read standalone AP WLANs from the control host
+  hosts: access_points
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Read WLAN inventory
+      wifictl_operation:
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        read: wlans
+      register: wireless_inventory
