@@ -20,7 +20,7 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.3.3"
+const baseVersion = "v0.4.0"
 
 // DevVersion is the version used by local switchctl builds.
 const DevVersion = baseVersion + "+dev"

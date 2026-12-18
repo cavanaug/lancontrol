@@ -120,9 +120,9 @@ jobs:
             "$RUNNER_TEMP/wifictl-response.json"
           "$binary" api wlans --replay "$replay" |
             jq -se 'length == 1 and .[0].api_version == 1 and (.[0].data | length == 3)'
-          "$binary" command --replay "$replay" show wlans | grep -F '"fixture-5g"'
+          "$binary" command --replay "$replay" show wlans | grep -E '^fixture-5g[[:space:]]'
           printf 'show wlans\nexit\n' |
-            "$binary" shell connect --replay "$replay" | grep -F '"fixture-5g"'
+            "$binary" shell connect --replay "$replay" | grep -E '^fixture-5g[[:space:]]'
           bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/wifictl-$TARGET.tar.gz" wifictl
       - name: Validate OpenAPI and JSON contracts
         if: matrix.target == 'linux-amd64'
