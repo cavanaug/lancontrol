@@ -54,7 +54,7 @@ func TestFrontPanelLAGUsesDescriptionRatherThanGroupName(t *testing.T) {
 	var out bytes.Buffer
 	dev := testLAGDescriptions{}
 	c := console{out: &out, device: &switches.Connection{
-		Session: testPanelTelnet{}, Services: switches.Services{
+		Session: testPanelGS308T{}, Services: switches.Services{
 			Status: testPortDescriptions{{Port: "g1"}, {Port: "g2"}},
 			LAG:    dev, InterfaceDescRead: dev,
 		},

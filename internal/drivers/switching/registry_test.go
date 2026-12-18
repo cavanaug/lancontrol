@@ -16,6 +16,17 @@ import (
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
+func TestRejectsTelnetTargetWithoutRequestingCredentials(t *testing.T) {
+	called := false
+	conn, err := Open(t.Context(), "telnet://192.0.2.10", Options{}, func(bool) (string, string, error) {
+		called = true
+		return "", "", errors.New("unexpected credential request")
+	})
+	if conn != nil || !errors.Is(err, switches.ErrInvalidRequest) || called {
+		t.Fatalf("Telnet target: conn=%v, err=%v, credentials requested=%t", conn, err, called)
+	}
+}
+
 func TestDiscoveryCacheOnlyRemembersSuccessfulHTTPFallback(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", dir)

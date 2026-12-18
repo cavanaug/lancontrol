@@ -22,7 +22,7 @@
   `internal/transport/openwrtssh/`. Probe the family before invoking
   `switches.Credentials`. Return `ErrNoMatch` only for a pre-login
   family miss. An authentication failure or unsupported authenticated
-  identity must stop dispatch. Telnet has a separate explicit-origin route.
+  identity must stop dispatch.
 - Distinguish demo, stock firmware, fixture, and hardware evidence. Use
   `Connection.Draft` for hardware-unverified network profiles and respect
   `--verified-only`. Keep fixture-only replay off the network dispatch path.
@@ -49,7 +49,7 @@
   adapter in `internal/drivers/switching/trendnet.go`.
 - Develop against local protocol fixtures. See
   `internal/drivers/switching/hrui/client_test.go`,
-  `internal/drivers/switching/netgear/cli_test.go`, and
+  `internal/drivers/switching/netgear/client_test.go`, and
   `internal/switchcli/api_test.go`. Add fixture coverage
   for the supported profile and rejection paths. Keep real credentials,
   tokens, addresses, and native backups out of fixtures and documentation.

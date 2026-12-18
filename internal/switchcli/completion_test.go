@@ -35,17 +35,17 @@ func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {
 		},
 		{
 			name: "visual command", line: "show vi",
-			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+			console: console{device: &switches.Connection{Session: testPanelGS308T{}}},
 			want:    []string{"sual "},
 		},
 		{
 			name: "no visual uplink override", line: "show visual u",
-			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+			console: console{device: &switches.Connection{Session: testPanelGS308T{}}},
 		},
 		{
 			name: "VLAN visual when readable", line: "show visual v",
-			console: console{device: &switches.Connection{Session: testPanelTelnet{},
-				Services: switches.Services{VLAN: testPanelTelnet{}, PortVLAN: testPanelTelnet{}}}},
+			console: console{device: &switches.Connection{Session: testPanelGS308T{},
+				Services: switches.Services{VLAN: testPanelGS308T{}, PortVLAN: testPanelGS308T{}}}},
 			want: []string{"lan "},
 		},
 		{
@@ -55,7 +55,7 @@ func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {
 		},
 		{
 			name: "LAG visual hidden without membership", line: "show visual la",
-			console: console{device: &switches.Connection{Session: testPanelTelnet{}}},
+			console: console{device: &switches.Connection{Session: testPanelGS308T{}}},
 		},
 		{
 			name: "commit option", line: "commit --d",

@@ -99,7 +99,6 @@ VLAN names use the first nonempty `alias` from the selected bridge's UCI
 | Model | Firmware | Connection | Features |
 | --- | --- | --- | --- |
 | GS308T | `1.0.5.12` | Web, password only | [VLAN and port changes](automation.md#netgear-vlan-and-interface-writes), SSH/Telnet listener settings, IPv4 read/preview, and diagnostics |
-| GS308T | `1.0.5.12` | Remote Diagnostics Telnet, username and password | Read VLANs, port status, membership, PVID, frame admission, MAC table, spanning tree, LAGs, and LLDP |
 | GS324T | `1.0.0.43` | Web, password only | [VLAN and port changes](automation.md#netgear-gs324t-vlan-and-interface-writes), IPv4 and DNS reads, and diagnostics |
 
 Web diagnostics on both models include link state, negotiated speed, counters,

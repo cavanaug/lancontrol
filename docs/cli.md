@@ -63,7 +63,7 @@ to that IP, the initial public HTTPS TCP probe gets a shorter timeout.
 The CLI still checks the live login surface, authenticates and checks the
 device profile. The cache contains empty, private timestamp markers; it
 stores no credentials or session data. Entries expire after seven days.
-Explicit HTTP(S), SSH, Telnet, and replay targets do not use this cache.
+Explicit HTTP(S), SSH, and replay targets do not use this cache.
 
 For bare-host shell and one-shot connections, a public LuCI landing page can
 identify an OpenWrt target before web authentication. The CLI switches to SSH

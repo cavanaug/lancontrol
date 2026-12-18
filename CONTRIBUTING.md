@@ -42,8 +42,7 @@ from driver selection.
    probe gets a refused or timed-out TCP connection, or a plain HTTP response.
    After recognition, failed authentication, a transport failure, and a
    mismatched authenticated identity must stop dispatch. Arrange session
-   cleanup on errors and on close. NETGEAR Telnet takes a separate
-   explicit-origin path and qualifies the device after login.
+   cleanup on errors and on close.
 2. Match on the authenticated model, firmware, and hardware revision where
    reported. Report the bootloader as inventory. Refuse unknown revisions and
    overlapping profile matches. Record the actual port count and mapping
@@ -70,7 +69,7 @@ Existing implementations to follow:
 | --- | --- |
 | Add a profile to an HTML-based web family | [HRUI profiles](internal/drivers/switching/hrui/profiles.go), [client](internal/drivers/switching/hrui/client.go), and [reads](internal/drivers/switching/hrui/read.go) |
 | Model and firmware qualification with a password-only login | [NETGEAR client](internal/drivers/switching/netgear/client.go) and [reads](internal/drivers/switching/netgear/read.go) |
-| Map a device CLI to typed, read-only operations | [NETGEAR CLI](internal/drivers/switching/netgear/cli.go) and [CLI reads](internal/drivers/switching/netgear/cli_read.go) |
+| Map a device CLI to typed, read-only operations | [OpenWrt SSH](internal/drivers/switching/openwrt/ssh.go) and [DSA reads](internal/drivers/switching/openwrt/dsa.go) |
 | Adapt a native client to the generic API | [TRENDnet adapter](internal/drivers/switching/trendnet.go) and [RPC driver](internal/drivers/switching/trendnetrpc/) |
 
 Backup support is qualified by format separately from live support. See the
@@ -80,8 +79,8 @@ backup registry in `internal/drivers/switching/registry.go` and the
 bytes on export and decode only fields verified for that format.
 
 For new native CLI drivers, use **Scrapligo** — https://github.com/scrapli/scrapligo.
-Define the prompts, modes, and transitions in a profile as in
-[the GS308T CLI profile](internal/drivers/switching/netgear/gs308t_cli.yaml). Use
+Define the prompts, modes, and transitions in a profile. See the
+[OpenWrt shell profile](internal/transport/openwrtssh/shell.yaml) for an example. Use
 verified SSH host keys for SSH and an explicit plaintext origin for Telnet.
 Return typed inventory after parsing complete command results, including
 handling paging, command rejection, and incomplete responses.
@@ -129,8 +128,8 @@ coordination, and readback that accounts for known VLAN/PVID side effects.
 - Use the loopback HTTP fixtures in
   the [HRUI](internal/drivers/switching/hrui/client_test.go) or
   [NETGEAR](internal/drivers/switching/netgear/client_test.go) client tests, or
-  [`api_test.go`](internal/switchcli/api_test.go). For command transports, see the local
-  diagnostics simulator in [the NETGEAR CLI tests](internal/drivers/switching/netgear/cli_test.go).
+  [`api_test.go`](internal/switchcli/api_test.go). For command transports, see
+  the [OpenWrt SSH fixtures](internal/drivers/switching/openwrt/stock_reads_test.go).
   Use synthetic or sanitized data with secrets, tokens, and device-specific
   private information removed.
 - Cover unauthenticated probe misses, no credential submission on
@@ -178,9 +177,9 @@ go build -mod=readonly -o switchctl ./cmd/switchctl
 
 GitHub Actions runs these checks natively on Linux amd64, Linux arm64, and
 macOS arm64 and uploads a platform archive for each. Each job verifies the
-SHA-256 of the matching pinned `libscrapli` asset for the loopback Telnet
-fixture. For offline testing, see the
-[native CLI dependency instructions](README.md#netgear-gs308t).
+SHA-256 of the matching pinned `libscrapli` asset for the OpenWrt SSH
+tests. For offline testing, see the
+[native CLI dependency instructions](README.md#openwrt-dsa).
 
 CI uses the same schema checker and dependency file.
 

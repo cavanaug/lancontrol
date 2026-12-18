@@ -188,8 +188,8 @@ jobs:
           ssh.exe -V
           go vet -mod=readonly ./...
           go test -mod=readonly -count=1 ./cmd/switchctl ./internal/transport/openwrtssh
-          go test -mod=readonly -count=1 -run 'TestRemoteDiagnosticsReads|TestCancelTelnetLoginClosesSocket|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
-            ./internal/drivers/switching ./internal/drivers/switching/netgear ./internal/drivers/switching/trendnetrpc
+          go test -mod=readonly -count=1 -run 'TestRejectsTelnetTargetWithoutRequestingCredentials|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
+            ./internal/drivers/switching ./internal/drivers/switching/trendnetrpc
       - name: Build and smoke test both executables
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

@@ -57,9 +57,6 @@ func Open(ctx context.Context, target string, options Options, credentials switc
 	if IsSSH(target) {
 		return openwrt.Connect(ctx, target, credentials)
 	}
-	if strings.HasPrefix(target, "telnet://") {
-		return netgear.ConnectCLI(ctx, target, credentials)
-	}
 	if options.OpenWrtSSH == nil || options.AllowHTTP || strings.Contains(target, "://") {
 		return families.openWeb(ctx, target, options, credentials)
 	}

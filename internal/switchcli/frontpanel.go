@@ -50,7 +50,7 @@ func (c *console) frontPanelPortReader() func(context.Context) ([]switches.PortS
 		}
 	case c.device.Session != nil && len(panelTemplate(c.device.Identity()).Banks) > 0:
 		// A qualified template already supplies the sockets. PortVLAN can
-		// include logical ports (e.g., NETGEAR Telnet LAGs).
+		// include logical ports as well as physical ports.
 		return func(context.Context) ([]switches.PortStatus, error) { return nil, nil }
 	case s.PortVLAN != nil:
 		return func(ctx context.Context) ([]switches.PortStatus, error) {

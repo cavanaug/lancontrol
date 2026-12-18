@@ -297,7 +297,7 @@ func TestFrontPanelVLANLegendBelowNarrowChassis(t *testing.T) {
 }
 
 func TestFrontPanelVLANUsesMembershipAndPhysicalLayout(t *testing.T) {
-	device := testPanelTelnet{}
+	device := testPanelGS308T{}
 	var out bytes.Buffer
 	c := console{out: &out, device: &switches.Connection{
 		Session: device, Services: switches.Services{VLAN: device, PortVLAN: device},
@@ -971,11 +971,11 @@ func TestFrontPanel48PortLegendBelowChassis(t *testing.T) {
 	}
 }
 
-func TestFrontPanelDoesNotDrawNETGEARTelnetLAGs(t *testing.T) {
-	device := testPanelTelnet{}
+func TestFrontPanelDoesNotDrawLogicalPortsAsJacks(t *testing.T) {
+	device := testPanelGS308T{}
 	var out bytes.Buffer
 	c := console{out: &out, promptHost: "rack-switch:2323", device: &switches.Connection{
-		Session: device, Family: "NETGEAR GS308T Remote Diagnostics CLI", Services: switches.Services{PortVLAN: device},
+		Session: device, Services: switches.Services{PortVLAN: device},
 	}}
 	if err := c.execute(t.Context(), []string{"show", "visual"}); err != nil {
 		t.Fatal(err)
@@ -1006,25 +1006,25 @@ func TestFrontPanelFlintRearLabels(t *testing.T) {
 	}
 }
 
-type testPanelTelnet struct{}
+type testPanelGS308T struct{}
 
-type testPanelUnavailableInventory struct{ testPanelTelnet }
+type testPanelUnavailableInventory struct{ testPanelGS308T }
 
 func (testPanelUnavailableInventory) Inventory(context.Context) (switches.Inventory, error) {
 	return switches.Inventory{}, errors.New("LAG inventory unavailable")
 }
 
-func (testPanelTelnet) Identity() switches.Identity {
+func (testPanelGS308T) Identity() switches.Identity {
 	return switches.Identity{Brand: "NETGEAR", Model: "GS308T", Firmware: "1.0.5.12", Boot: "1.0.0.1"}
 }
 
-func (testPanelTelnet) Close() {}
+func (testPanelGS308T) Close() {}
 
-func (testPanelTelnet) PortVLANs(_ context.Context) ([]switches.PortVLAN, error) {
+func (testPanelGS308T) PortVLANs(_ context.Context) ([]switches.PortVLAN, error) {
 	return []switches.PortVLAN{{Port: "g1", PVID: 1}, {Port: "g2", PVID: 20}, {Port: "l1", PVID: 10}}, nil
 }
 
-func (testPanelTelnet) VLANs(context.Context) ([]switches.VLAN, error) {
+func (testPanelGS308T) VLANs(context.Context) ([]switches.VLAN, error) {
 	return []switches.VLAN{
 		{ID: 10, Untagged: []string{"l1"}},
 		{ID: 20, Tagged: []string{"g2"}},

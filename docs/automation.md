@@ -51,10 +51,6 @@ switchctl api RESOURCE --host HOST -X METHOD --input - --apply < mutation.json
   authentication and does not apply to TLS certificate errors. Use an
   explicit `http://` or `https://` origin to force the scheme.
   `--allow-http` still forces HTTP for bare hosts for compatibility.
-- Only the NETGEAR Remote Diagnostics profile uses `telnet://HOST[:PORT]`.
-  Telnet defaults to port `60000`, requires a username, and sends
-  credentials in plaintext. Use plaintext transports only when authorized
-  on a trusted management network.
 - OpenWrt DSA uses `ssh://[USER@]HOST[:PORT][/BRIDGE]`. The local `ssh` executable
   must be able to log in with a key and verify the server against a known host
   key. The user defaults to `root`; `--username` can also set it. Bridge

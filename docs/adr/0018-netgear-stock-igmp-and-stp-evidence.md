@@ -65,14 +65,13 @@ protected-port isolation reads. The GS324T XUI reader now exposes global
 IGMP configuration and observed groups by multicast MAC. Both models keep
 protected-port isolation read and write qualification independent.
 
-The GS308T Remote Diagnostics Telnet profile uses its own command responses
+The former GS308T Remote Diagnostics Telnet profile used its own command responses
 for port status, configured and active LAG membership, LLDP identity and
-neighbors, and spanning tree. The last reader accepts the documented
-disabled-STP status with its BPDU suffix. Telnet remains read-only. The web
-profile's SSH listener setting does not qualify NETGEAR SSH login or
-diagnostics. GS324T loop settings still need exact XUI fixtures.
-LLDP system names may contain pipes; the Telnet reader uses the stock
-columns and rejects a row whose field boundaries cannot be resolved.
+neighbors, and spanning tree. It accepted the documented disabled-STP status
+with its BPDU suffix and parsed LLDP rows using the stock columns, since
+system names can contain pipes. Web management now covers these operations.
+The web profile's SSH listener setting does not qualify NETGEAR SSH login
+or diagnostics. GS324T loop settings still need exact XUI fixtures.
 
 ## GS324T LAG inventory and tagged VLAN membership
 

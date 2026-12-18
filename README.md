@@ -143,26 +143,10 @@ Its [JSON API write path](docs/automation.md#netgear-vlan-and-interface-writes)
 supports VLANs and physical port settings. VLAN and PVID output can include
 the native `g1`–`g8` and `l1`–`l8` interfaces.
 
-If **Maintenance → Troubleshooting → Remote Diagnostics** is already enabled,
-an explicit Telnet origin selects the separate read-only diagnostics profile
-(default port `60000`):
-
-```sh
-./switchctl connect telnet://192.0.2.20 admin
-```
-
-Telnet sends credentials in plaintext. Its typed commands include
-`show mac address-table` along with the identity, VLAN and switchport reads.
+All `switchctl` diagnostics use web management on this model. Replace any
+existing `telnet://` targets with the switch's HTTP(S) management origin.
 Use the [JSON API over web management](docs/automation.md#netgear-cli-access-settings)
 to enable or disable the Telnet and SSH listeners on the qualified firmware.
-
-**Scrapligo** — https://github.com/scrapli/scrapligo — handles Telnet sessions,
-prompts, and mode transitions. On Linux and macOS it loads
-**libscrapli 0.0.8** — https://github.com/scrapli/libscrapli — and normally
-downloads the host's shared library to the user cache on first use.
-For an offline host, provision the matching release asset and set
-`LIBSCRAPLI_PATH` to its absolute path. Windows uses Scrapligo v1 with a Go
-Telnet transport and needs no libscrapli DLL. Web connections do not load it.
 
 ### OpenWrt DSA
 
@@ -171,6 +155,12 @@ landing page and use SSH for OpenWrt DSA. Use an explicit SSH target if LuCI
 is unavailable, to select a bridge or a non-default SSH port, or with `api`.
 The local `ssh` executable uses your existing public-key credentials and
 requires a verified known host key.
+
+On Linux and macOS, the OpenWrt read session uses **Scrapligo** — https://github.com/scrapli/scrapligo.
+It normally downloads the matching **libscrapli 0.0.8** library —
+https://github.com/scrapli/libscrapli — to the user cache on first use.
+For an offline host, provision that release asset and set `LIBSCRAPLI_PATH`
+to its absolute path. Windows runs `ssh.exe` directly.
 
 ```sh
 ./switchctl connect ssh://root@192.0.2.30
