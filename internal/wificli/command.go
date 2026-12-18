@@ -70,7 +70,7 @@ func readCommand(words []string) (operation, radio string, err error) {
 			return "device", "", nil
 		case "pending":
 			return "pending", "", nil
-		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey":
+		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "visual":
 			return words[1], "", nil
 		}
 	}
@@ -83,6 +83,8 @@ func (s *console) read(ctx context.Context, words []string) error {
 		return err
 	}
 	switch operation {
+	case "visual":
+		return s.showVisual(ctx)
 	case "device":
 		_, err = fmt.Fprintf(s.out, "%s %s\nFirmware: %s\n",
 			display.Value(s.device.Vendor), display.Value(s.device.Model), display.Value(s.device.Firmware))

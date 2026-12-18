@@ -78,6 +78,17 @@ type Instance struct {
 	WidthMHz     *int     `json:"width_mhz,omitempty"`
 	Networks     []string `json:"networks"`
 	VLAN         *int     `json:"vlan,omitempty"`
+
+	// Per-BSS display details are optional and do not change the v1 wire contract.
+	Security         Security          `json:"-"`
+	NativeSecurity   string            `json:"-"`
+	CredentialCount  *int              `json:"-"`
+	VLANDestinations []VLANDestination `json:"-"`
+}
+
+type VLANDestination struct {
+	ID   int
+	Name string
 }
 
 type Radio struct {

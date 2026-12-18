@@ -259,7 +259,7 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 		title += " · draft"
 	}
 	header := []string{title}
-	subtitle := "Device View"
+	subtitle := "At-A-Glance"
 	if vlanView {
 		subtitle = "VLAN untagged View"
 	}

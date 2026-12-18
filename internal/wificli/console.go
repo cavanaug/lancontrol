@@ -25,6 +25,7 @@ type console struct {
 	out         io.Writer
 	backend     wireless.Backend
 	device      wireless.Device
+	host        string
 	caps        wireless.Capabilities
 	configuring bool
 	interactive bool
@@ -232,6 +233,7 @@ func (s *console) connect(ctx context.Context, target Target) error {
 		}
 	}
 	s.backend, s.device, s.caps = backend, device, caps
+	s.host = visualEndpointHost(target.Host)
 	return nil
 }
 
@@ -241,6 +243,7 @@ func (s *console) disconnect() {
 		s.backend = nil
 	}
 	s.device, s.caps = wireless.Device{}, wireless.Capabilities{}
+	s.host = ""
 	s.draft, s.configuring = nil, false
 	s.passphrases = nil
 }
@@ -263,6 +266,11 @@ func (s *console) execute(ctx context.Context, words []string) error {
 		}
 		if err := s.connect(ctx, target); err != nil {
 			return err
+		}
+		if s.hasVisual() {
+			if err := s.showVisual(ctx); err != nil {
+				fmt.Fprintln(s.out, "Visual unavailable:", humanError(err))
+			}
 		}
 		fmt.Fprintf(s.out, "Connected to %s. Enter ? for commands.\n", display.Value(s.device.Model))
 		return nil
@@ -304,6 +312,9 @@ func (s *console) commands() []string {
 		return commands
 	}
 	commands = append(commands, "disconnect", "show version", "show device", "show capabilities")
+	if s.hasVisual() {
+		commands = append(commands, "show visual")
+	}
 	if s.passphrases != nil {
 		commands = append(commands, "show wlan SSID passphrase")
 	}

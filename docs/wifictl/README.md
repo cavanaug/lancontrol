@@ -70,6 +70,7 @@ SSID. Writes depend on the connected profile's qualified capabilities.
 ```sh
 go install ./cmd/wifictl
 wifictl command --host ssh://root@ap.example show wlans
+wifictl command --host ssh://root@ap.example show visual
 wifictl api device --host ssh://root@ap.example
 wifictl api capabilities --host ssh://root@ap.example
 wifictl api wlans --host ssh://root@ap.example
@@ -77,6 +78,19 @@ wifictl api wlans --host ssh://root@ap.example
 
 Use `command` for a human-readable observation or explicit scan. Use the
 JSON API for automation and noninteractive writes.
+
+The shell displays the visual automatically after connecting to an AP
+that reports radio or WLAN inventory. Run `show visual` to refresh it.
+Each radio's reported state, channel and width appear above SSID cards
+with security, station totals and nested VLAN destinations, formatted as
+`VLAN 8 - admin` when a name is known and fits. Radios also show transmit
+power and airtime busy when reported. Busy is the percentage of the AP's
+current-channel survey time spent busy, as measured by its counters.
+A `?` means the profile did not report that value. PPSK cards list known destination VLANs without
+showing passphrases; the current profiles do not attribute stations to
+individual PPSK VLANs. The bays run from 6 GHz to 5 GHz to 2.4 GHz. They
+share one width sized for the widest card. When the terminal is too narrow,
+whole bays move to the next row.
 
 Install from the repository checkout with Go 1.26 or later. Candidate CI
 archives follow `wifictl-<os>-<arch>.tar.gz`; verify the extracted package
@@ -88,6 +102,7 @@ when needed. For an offline Omada example, run from the checkout:
 
 ```sh
 wifictl api wlans --replay internal/drivers/wireless/omada/testdata/eap773-v2
+wifictl command --replay internal/drivers/wireless/omada/testdata/eap773-v2 show visual
 ```
 
 - [API v1](api-v1.md): machine commands, input, errors and verification

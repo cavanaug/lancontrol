@@ -50,15 +50,15 @@ func TestOpenReplayEAP773V2(t *testing.T) {
 	wantWLANs := []wireless.WLANState{
 		{
 			SSID: "fixture-2g", NativeSecurity: "WPA-Personal", Bands: []wireless.Band{wireless.Band2GHz},
-			Instances: []wireless.Instance{{RadioID: "0", Band: wireless.Band2GHz, Networks: []string{}}},
+			Instances: []wireless.Instance{{RadioID: "0", Band: wireless.Band2GHz, Networks: []string{}, NativeSecurity: "WPA-Personal"}},
 		},
 		{
 			SSID: "fixture-5g", NativeSecurity: "WPA-Personal", Bands: []wireless.Band{wireless.Band5GHz}, VLAN: &vlan,
-			Instances: []wireless.Instance{{RadioID: "1", Band: wireless.Band5GHz, VLAN: &vlan, Networks: []string{}}},
+			Instances: []wireless.Instance{{RadioID: "1", Band: wireless.Band5GHz, VLAN: &vlan, Networks: []string{}, NativeSecurity: "WPA-Personal"}},
 		},
 		{
 			SSID: "fixture-6g", NativeSecurity: "WPA3-Personal", Security: wireless.WPA3, Bands: []wireless.Band{wireless.Band6GHz},
-			Instances: []wireless.Instance{{RadioID: "3", Band: wireless.Band6GHz, Networks: []string{}}},
+			Instances: []wireless.Instance{{RadioID: "3", Band: wireless.Band6GHz, Networks: []string{}, NativeSecurity: "WPA3-Personal", Security: wireless.WPA3}},
 		},
 	}
 	if !reflect.DeepEqual(wlans, wantWLANs) {

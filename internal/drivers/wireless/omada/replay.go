@@ -186,6 +186,7 @@ func replayWLANs(native []nativeWLAN) ([]wireless.WLANState, error) {
 		if row.Security != nil {
 			nativeSecurity, security = securityObservation(*row.Security)
 		}
+		instance.NativeSecurity, instance.Security = nativeSecurity, security
 		wlan := groups[row.SSID]
 		if wlan == nil {
 			wlan = &wireless.WLANState{SSID: row.SSID, VLAN: instance.VLAN, NativeSecurity: nativeSecurity, Security: security}

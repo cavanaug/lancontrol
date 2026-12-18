@@ -33,7 +33,7 @@ keep their glyph on a black background when the link is down. In
 plain text, `down` is shown underneath instead. Active SFP links with
 unknown media also use `○○` as a visual default.
 
-The chassis heading shows the device at the left and **Device View** or
+The chassis heading shows the device at the left and **At-A-Glance** or
 **VLAN untagged View** at the right, with a blank line before the panel
 details.
 

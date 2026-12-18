@@ -21,11 +21,11 @@ let config = bus.call("uci", "get", {config: "wireless"});
 let status = bus.call("network.wireless", "status", {});
 if (type(config?.values) != "object" || type(status) != "object") exit(1);
 let configured = {}, running = {};
-function credential_count(id, iface) {
+function credential_summary(id, iface) {
 	if (!match(id, /^wifictl_[0-9a-f]{24}_radio1$/) || iface.mode != "ap" ||
 	    iface.encryption != "psk2" || iface.wpa_psk_file || iface.ppsk)
 		return null;
-	let count = 0, keys = {};
+	let count = 0, keys = {}, vlans = [];
 	let split = iface.dynamic_vlan == "2";
 	for (let name, row in config.values) {
 		if (row[".type"] != "wifi-station") continue;
@@ -39,17 +39,21 @@ function credential_count(id, iface) {
 			return null;
 		keys[row.key] = true;
 		count++;
+		if (split) push(vlans, +row.vid);
 	}
-	if (count) return !iface.key && count >= 2 ? count : null;
-	return type(iface.key) == "string" && length(iface.key) >= 8 && length(iface.key) <= 63 ? 1 : null;
+	if (count) return !iface.key && count >= 2 ? {count, vlans} : null;
+	return type(iface.key) == "string" && length(iface.key) >= 8 && length(iface.key) <= 63 ? {count: 1} : null;
 }
 for (let id, r in config.values) {
 	let kind = r[".type"];
 	if (kind == "wifi-device") configured[id] = {type: kind, band: r.band, channel: r.channel,
 		htmode: r.htmode, txpower: r.txpower, country: r.country, disabled: r.disabled};
-	if (kind == "wifi-iface") configured[id] = {type: kind, device: r.device, mode: r.mode, ssid: r.ssid,
-		encryption: r.encryption, network: type(r.network) == "string" ? [r.network] : r.network,
-		credential_count: credential_count(id, r)};
+	if (kind == "wifi-iface") {
+		let credentials = credential_summary(id, r);
+		configured[id] = {type: kind, device: r.device, mode: r.mode, ssid: r.ssid,
+			encryption: r.encryption, network: type(r.network) == "string" ? [r.network] : r.network,
+			credential_count: credentials?.count, credential_vlans: credentials?.vlans};
+	}
 }
 for (let id, r in status) {
 	let interfaces = [];
@@ -79,6 +83,7 @@ type configuredSection struct {
 	Encryption      string   `json:"encryption"`
 	Networks        []string `json:"network"`
 	CredentialCount *int     `json:"credential_count"`
+	CredentialVLANs []int    `json:"credential_vlans"`
 }
 
 type runningRadio struct {
@@ -225,6 +230,7 @@ func (d *Device) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
 		if count != nil && (*count < 1 || security != wireless.WPA2) {
 			count = nil
 		}
+		instance.Security, instance.NativeSecurity, instance.CredentialCount = security, native, count
 		if state == nil {
 			state = &aggregate{
 				state: wireless.WLANState{
@@ -281,6 +287,7 @@ func (d *Device) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
 			}
 			break
 		}
+		instance.VLANDestinations = wlanVLANDestinations(instance, iface.CredentialVLANs, vlans)
 		state.state.Instances = append(state.state.Instances, instance)
 	}
 	wlans := make([]wireless.WLANState, 0, len(groups))

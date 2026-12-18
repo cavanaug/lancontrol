@@ -89,12 +89,18 @@ func TestWLANInventoryReportsConfiguredCredentialCount(t *testing.T) {
 	f := newReadFixture(t)
 	f.outputs[snapshotCommand] = `{"config":{
 		"radio1":{"type":"wifi-device","band":"5g"},
-		"wlan":{"type":"wifi-iface","device":"radio1","mode":"ap","ssid":"Fixture PPSK","encryption":"psk2","credential_count":2}
+		"wlan":{"type":"wifi-iface","device":"radio1","mode":"ap","ssid":"Fixture PPSK","encryption":"psk2","credential_count":3,"credential_vlans":[1005,70,70]}
 	},"status":{}}`
+	f.outputs[vlanObservationCommand] = "lab.70 | 70 | lab\n" + vlanObservationSeparator +
+		`{"interface":[{"interface":"Lab","up":true,"device":"lab.70"}]}`
 	d := Device{session: f}
 	wlans, err := d.WLANs(t.Context())
-	if err != nil || len(wlans) != 1 || wlans[0].CredentialCount == nil || *wlans[0].CredentialCount != 2 {
+	if err != nil || len(wlans) != 1 || wlans[0].CredentialCount == nil || *wlans[0].CredentialCount != 3 {
 		t.Fatalf("WLAN inventory did not report the configured credential count: %v", err)
+	}
+	want := []wireless.VLANDestination{{ID: 70, Name: "Lab"}, {ID: 1005}}
+	if got := wlans[0].Instances[0].VLANDestinations; !reflect.DeepEqual(got, want) {
+		t.Fatalf("PPSK destinations = %+v; want %+v", got, want)
 	}
 }
 

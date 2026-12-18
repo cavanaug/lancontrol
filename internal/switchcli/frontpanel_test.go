@@ -30,7 +30,7 @@ func TestFrontPanelOneShotReplay(t *testing.T) {
 			t.Errorf("front panel missing %q:\n%s", text, out.String())
 		}
 	}
-	assertPanelHeading(t, out.String(), "Device View")
+	assertPanelHeading(t, out.String(), "At-A-Glance")
 	if strings.Contains(out.String(), "\x1b") {
 		t.Errorf("redirected front panel contains terminal escapes: %q", out.String())
 	}

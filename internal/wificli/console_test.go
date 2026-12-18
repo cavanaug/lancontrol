@@ -62,7 +62,15 @@ func TestHumanCommandsUseConnectedProfile(t *testing.T) {
 				return ap, nil
 			}}
 			exit := cli.Run(t.Context(), tc.args, strings.NewReader(tc.input), &out, &errOut)
-			if exit != 0 || out.String() != tc.want || ap.closed != 1 || errOut.Len() != 0 {
+			got := out.String()
+			if strings.HasPrefix(tc.want, connected) {
+				panel, after, found := strings.Cut(got, connected)
+				if !found || !strings.HasPrefix(panel, "╔") || !strings.Contains(panel, "Fixture WLAN") {
+					t.Fatalf("missing connection visual in %q", got)
+				}
+				got = connected + after
+			}
+			if exit != 0 || got != tc.want || ap.closed != 1 || errOut.Len() != 0 {
 				t.Fatalf("exit %d, closes %d, stdout %q, stderr %q", exit, ap.closed, &out, &errOut)
 			}
 		})
