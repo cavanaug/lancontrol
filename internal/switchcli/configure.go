@@ -24,7 +24,7 @@ func (c *console) canConfigure() bool {
 func (c *console) canWrite() bool {
 	s := c.device.Services
 	return s.VLANEdit != nil || s.PortEdit != nil || s.LLDPWrite != nil || s.RSTPConfigWrite != nil ||
-		s.SystemSettingsWrite != nil || s.LogicalDescEdit != nil ||
+		s.SystemSettingsWrite != nil || s.LogicalDescEdit != nil || s.SNMPWrite != nil ||
 		s.RSTPPortWrite != nil || s.BPDUPassthroughWrite != nil || s.LoopConfigWrite != nil || s.LAGConfigWrite != nil || s.LACPWrite != nil ||
 		s.LACPPortWrite != nil || s.StormControlWrite != nil || s.IGMPConfigWrite != nil || s.MLDConfigWrite != nil ||
 		s.IGMPFastLeaveWrite != nil || s.MLDFastLeaveWrite != nil ||
@@ -141,6 +141,9 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 		return true, err
 	}
 	if handled, err := c.configureSystem(ctx, words); handled {
+		return true, err
+	}
+	if handled, err := c.configureSNMP(ctx, words); handled {
 		return true, err
 	}
 	if handled, err := c.configureLLDP(ctx, words); handled {

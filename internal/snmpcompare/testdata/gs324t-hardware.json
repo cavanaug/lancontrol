@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "device": {"brand":"NETGEAR","model":"GS324T","firmware":"1.0.0.43","boot":"B1.0.0.5"},
+  "driver_revision":"b9448163abc90c3d918eaeb0da26e343908a91ee-dirty",
+  "maximum_skew_ns":45000000000,
+  "port_map":{"g3":{"native_if_index":3,"native_name":"g3"}},
+  "driver":{
+    "ports":[{"port":"g3","enabled":true,"link_up":true,"negotiated":"1000 Mbps","description":"Sanitized test port alias"}],
+    "final_ports":[{"port":"g3","enabled":true,"link_up":true,"negotiated":"1000 Mbps","description":"Sanitized test port alias"}]
+  },
+  "native":{
+    ".1.3.6.1.2.1.2":{"at":"2026-12-18T19:36:01.703850291-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.3","asn1":"INTEGER","value":"3"},
+      {"oid":".1.3.6.1.2.1.2.2.1.2.3","asn1":"OCTET STRING","value":"506f7274206733"},
+      {"oid":".1.3.6.1.2.1.2.2.1.3.3","asn1":"INTEGER","value":"6"},
+      {"oid":".1.3.6.1.2.1.2.2.1.4.3","asn1":"INTEGER","value":"1500"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.3","asn1":"Gauge32","value":"1000000000"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.3","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.3","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2026-12-18T19:36:01.997436906-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.3","asn1":"OCTET STRING","value":"6733"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.3","asn1":"Gauge32","value":"1000"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.18.3","asn1":"OCTET STRING","value":"53616e6974697a6564207465737420706f727420616c696173"}
+    ]},
+    ".1.3.6.1.2.1.17.1":{"at":"2026-12-18T19:36:02.031720469-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.17.1.4.1.1.3","asn1":"INTEGER","value":"3"},
+      {"oid":".1.3.6.1.2.1.17.1.4.1.2.3","asn1":"INTEGER","value":"3"}
+    ]}
+  },
+  "adapter":{
+    ".1.3.6.1.2.1.2":{"at":"2026-12-18T19:36:01.291932192-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.20","asn1":"INTEGER","value":"20"},
+      {"oid":".1.3.6.1.2.1.2.2.1.2.20","asn1":"OCTET STRING","value":"6733"},
+      {"oid":".1.3.6.1.2.1.2.2.1.3.20","asn1":"INTEGER","value":"6"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.20","asn1":"Gauge32","value":"1000000000"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.20","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.20","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2026-12-18T19:36:01.327049928-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.20","asn1":"OCTET STRING","value":"6733"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.20","asn1":"Gauge32","value":"1000"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.18.20","asn1":"OCTET STRING","value":"53616e6974697a6564207465737420706f727420616c696173"}
+    ]},
+    ".1.3.6.1.2.1.17.1":{"at":"2026-12-18T19:36:01.358595065-08:00","error":"agent_error","rows":[
+      {"oid":".1.3.6.1.2.1.17.1.4.1.1.20","asn1":"INTEGER","value":"20"},
+      {"oid":".1.3.6.1.2.1.17.1.4.1.2.20","asn1":"INTEGER","value":"20"}
+    ]}
+  }
+}

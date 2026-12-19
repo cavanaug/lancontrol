@@ -132,7 +132,7 @@ or require acknowledgement and can accompany `apply_uncertain`.
 | `jumbo_frames` | `{frame_size_bytes}`; switch-wide Ethernet frame limit |
 | `mac_table` | Array of `{address, port, vlan_id?, type?}` |
 | `interface_status` | Per-port administrative and link state, speed and duplex, flow control, and SFP module media where reported; `sfp_module: "empty"` indicates a confirmed empty cage |
-| `interface_counters` | Array of `{port, link?, tx_good, tx_bad, rx_good, rx_bad}`; counters are packets |
+| `interface_counters` | Array of `{port, link?, tx_good, tx_bad, rx_good, rx_bad, traffic?}`. Legacy totals are packets. Optional `traffic.in` and `traffic.out` contain qualified counters: `octets` (32-bit), `hc_octets` (64-bit), `unicast_packets`, `non_unicast_packets`, `multicast_packets`, `broadcast_packets`, `discards`, and `errors`. Missing fields are unreported; zero is a measurement. |
 | `storm_control` | Array of `{port, broadcast_kbps, unknown_multicast_kbps, unknown_unicast_kbps}` |
 | `qos_ports` | Array of `{port, cos, trust_enabled}` |
 | `rstp`, `rstp_ports` | Configured bridge and interface settings, separate from operational `spanning_tree` |

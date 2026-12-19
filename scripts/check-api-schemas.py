@@ -134,7 +134,10 @@ def check_switchctl(binary):
         "jumbo_frames": {"frame_size_bytes": 1522},
         "mac_table": [{"address": "02:00:00:00:00:20", "port": "4", "vlan_id": 42}],
         "interface_status": [{"port": "4", "enabled": True, "link_up": False, "sfp_module": "empty"}],
-        "interface_counters": [{"port": "4", "tx_good": 1, "tx_bad": 0, "rx_good": 0, "rx_bad": 0}],
+        "interface_counters": [{
+            "port": "4", "tx_good": 1, "tx_bad": 0, "rx_good": 0, "rx_bad": 0,
+            "traffic": {"in": {"octets": 7, "hc_octets": 4294967303, "discards": 0}, "out": {}},
+        }],
         "storm_control": [{"port": "4", "broadcast_kbps": 16, "unknown_multicast_kbps": 0, "unknown_unicast_kbps": 0}],
         "qos_ports": [{"port": "4", "cos": 0, "trust_enabled": False}],
     }.items():

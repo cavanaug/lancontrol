@@ -105,6 +105,11 @@ func (c *Client) SystemInfo(ctx context.Context) (SystemInfo, error) {
 	return SystemInfo{Device: c.Device(), SystemInfo: info}, err
 }
 
+// SNMPConfig reads the native agent's access metadata on supported profiles.
+func (c *Client) SNMPConfig(ctx context.Context) (model.SNMPConfig, error) {
+	return readService(ctx, c.connection.SNMPRead, model.SNMPReader.SNMPConfig)
+}
+
 func (c *Client) ManagementIPv6(ctx context.Context) (model.ManagementIPv6, error) {
 	data, err := readService(ctx, c.connection.ManagementIPv6Read, model.ManagementIPv6Reader.ManagementIPv6)
 	data.Addresses = nonNil(data.Addresses)

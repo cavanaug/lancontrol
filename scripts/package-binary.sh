@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )); then
-  printf 'Usage: %s BINARY ARCHIVE [switchctl|wifictl]\n' "$0" >&2
+  printf 'Usage: %s BINARY ARCHIVE [switchctl|wifictl|switchctl-snmpd]\n' "$0" >&2
   exit 1
 fi
 
@@ -10,22 +10,38 @@ binary=$1
 archive=$2
 name=${3-switchctl}
 case "$name" in
-  switchctl|wifictl) ;;
+  switchctl|wifictl|switchctl-snmpd) ;;
   *)
-    printf 'Invalid executable name: %s (expected switchctl or wifictl)\n' "$name" >&2
+    printf 'Invalid executable name: %s (expected switchctl, wifictl, or switchctl-snmpd)\n' "$name" >&2
     exit 1
     ;;
 esac
+
+snmpd_license=third_party/gosnmpserver/LICENSE
+if [[ $name == switchctl-snmpd && ! -s $snmpd_license ]]; then
+  printf 'Missing GoSNMPServer license: %s\n' "$snmpd_license" >&2
+  exit 1
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 cp "$binary" "$work/$name"
 cp LICENSE "$work/"
+if [[ $name == switchctl-snmpd ]]; then
+  mkdir -p "$work/third_party/gosnmpserver"
+  cp "$snmpd_license" "$work/$snmpd_license"
+fi
 go mod vendor -o "$work/vendor"
 (
   cd "$work"
-  find vendor -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' \
-    -o -iname 'notice*' -o -iname 'patents*' \) -print |
+  {
+    find vendor -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' \
+      -o -iname 'notice*' -o -iname 'patents*' \) -print
+    if [[ $name == switchctl-snmpd ]]; then
+      printf '%s\n' "$snmpd_license"
+    fi
+  } |
     LC_ALL=C sort |
     while IFS= read -r notice; do
       printf '\n--- %s ---\n\n' "$notice"

@@ -132,6 +132,11 @@ func newReadline(config *readline.Config) (*readline.Instance, error) {
 }
 
 func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
+	return e.ReadLineFiltered(ctx, prompt, nil)
+}
+
+// ReadLineFiltered excludes rejected lines from both interactive and persisted history.
+func (e *Editor) ReadLineFiltered(ctx context.Context, prompt string, remember func(string) bool) (string, error) {
 	if e.separatePrompt {
 		fmt.Fprintln(e.out)
 	}
@@ -144,7 +149,7 @@ func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
 		// after Enter. Reset it without recording the submitted text.
 		_ = e.line.SaveHistory("")
 	}
-	if err == nil && line != "" && line[0] != ' ' {
+	if err == nil && line != "" && line[0] != ' ' && (remember == nil || remember(line)) {
 		e.record(line)
 	}
 	if ctx.Err() != nil {

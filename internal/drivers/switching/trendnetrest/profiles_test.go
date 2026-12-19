@@ -2,6 +2,7 @@ package trendnetrest
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -119,7 +120,8 @@ func TestDraftProfilesRead(t *testing.T) {
 				t.Fatalf("inventory = %+v, %v", inventory, err)
 			}
 			checkFixtureManagement(t, conn)
-			checkFixtureDiagnostics(t, conn, m.total)
+			// The fixtures with a protocol version represent matched stock builds.
+			checkFixtureDiagnostics(t, conn, m.total, m.protocol != "")
 		})
 	}
 }
@@ -167,13 +169,63 @@ func counterRow(id int) map[string]any {
 	}
 }
 
-func checkFixtureDiagnostics(t *testing.T, conn *switches.Connection, total int) {
+func TestStockTrafficCountersRetainHighCapacityAndDiscards(t *testing.T) {
+	var rows []map[string]any
+	for port := 10; port >= 1; port-- {
+		rows = append(rows, counterRow(port))
+	}
+	rows[0]["rx_octets"], rows[0]["rx_64_octets"] = "7", "4294967303"
+	rows[0]["tx_octets"], rows[0]["tx_64_octets"] = "4", "unavailable"
+	rows[0]["rx_discard_frames"], rows[0]["tx_discard_frames"] = "0", "6"
+	rows[0]["rx_multicast_frames"], rows[0]["rx_broadcast_frames"] = "1", "2"
+	reply := tableReply(t, "portStats", rows)
+	target, _ := newFixture(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/ports/statistics/" {
+			return false
+		}
+		_, _ = w.Write([]byte(reply))
+		return true
+	})
+	conn, err := Connect(t.Context(), target, true, credentials(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	counters, err := conn.Counters.PortCounters(t.Context())
+	if err != nil || len(counters) != 10 || counters[9].RXGood != 5 {
+		t.Fatalf("legacy counters = %+v, %v", counters, err)
+	}
+	raw, err := json.Marshal(counters[9])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"hc_octets":4294967303`, `"octets":4`, `"discards":0`, `"discards":6`, `"multicast_packets":1`, `"broadcast_packets":2`} {
+		if !strings.Contains(string(raw), field) {
+			t.Errorf("counter %s missing from %s", field, raw)
+		}
+	}
+}
+
+func checkFixtureDiagnostics(t *testing.T, conn *switches.Connection, total int, wantTraffic bool) {
 	t.Helper()
 	last := strconv.Itoa(total)
 	counters, err := conn.Counters.PortCounters(t.Context())
-	if err != nil || len(counters) != total ||
-		counters[total-1] != (switches.PortCounters{Port: last, Link: "Down", RXGood: 5, RXBad: 1, TXGood: 18}) {
-		t.Fatalf("counters = %+v, %v", counters, err)
+	if err != nil || len(counters) != total {
+		t.Fatalf("got %d counter rows, want %d: %v", len(counters), total, err)
+	}
+	want := switches.PortCounters{Port: last, Link: "Down", RXGood: 5, RXBad: 1, TXGood: 18}
+	if wantTraffic {
+		want.Traffic = &switches.TrafficCounters{
+			In:  switches.TrafficDirection{Unicast: new(uint32(2)), NonUnicast: new(uint32(3)), Errors: new(uint32(1))},
+			Out: switches.TrafficDirection{Unicast: new(uint32(7)), NonUnicast: new(uint32(11)), Errors: new(uint32(0))},
+		}
+	}
+	if !reflect.DeepEqual(counters[total-1], want) {
+		t.Errorf("last counter row = %+v, want %+v", counters[total-1], want)
+	}
+	if (conn.TrafficCounters != nil) != wantTraffic || conn.CounterDiscards != wantTraffic {
+		t.Errorf("traffic reader enabled = %t, discard command enabled = %t, want both %t",
+			conn.TrafficCounters != nil, conn.CounterDiscards, wantTraffic)
 	}
 	macs, err := conn.MAC.MACTable(t.Context())
 	if err != nil || len(macs) != 1 || macs[0].Port != last {

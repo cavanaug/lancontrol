@@ -78,6 +78,9 @@ func (c *console) configurationCommands() []string {
 			"no spanning-tree bpdu-passthrough", "no spanning-tree bpdu-passthrough expected-live-ports PORTS")
 	}
 	if c.configMode == "" {
+		if c.configSession != "" && c.device.SNMPWrite != nil {
+			commands = append(commands, snmpGroupUsage, snmpUserUsage)
+		}
 		if writer := c.device.SystemSettingsWrite; writer != nil {
 			fields := writer.WritableSystemSettings()
 			if fields&switches.SystemName != 0 {

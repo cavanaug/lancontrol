@@ -41,6 +41,7 @@ An explicit URL forces its scheme.
   show interfaces status
   show system
   show inventory
+  show snmp
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
   show visual

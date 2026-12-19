@@ -74,6 +74,17 @@ without the per-port administrative `enable` field. Reads preserve the
 remaining fields and omit `enabled`; per-port writes still require a
 complete native baseline.
 
+The TEG-3102WS v1.0R `v1.00.16` stock bundle
+(`main.3a004a2c.chunk.js`, SHA-256
+`f68d4e5ce170688cea6bd13757fb9ce47747b342c058a7395ffa1a20761156e0`)
+describes native SNMP at `/api/system/settings/snmp`. The global form
+PATCHes `enable` and `engineID`. The user, group, and access create forms
+each POST a one-row array to `/users`, `/groups`, and `/accesses`.
+The UI uses `Priv`, `SHA` (SHA-1), and `AES_CFB128`; read-only access
+uses empty `writeView` and `notifyView`. Local fixtures cover those shapes,
+fresh readback, and enablement order. This evidence does not establish
+live SNMP credentials, packet interoperability, or persistence.
+
 ## RPC and older-web evidence
 
 The stock TEG-3284WS `1.00.003`, boot `2.00.001`, system object ID

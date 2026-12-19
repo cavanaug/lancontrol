@@ -1,0 +1,22 @@
+[Unit]
+Description=Switchctl SNMP proxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=switchctl-snmpd
+Group=switchctl-snmpd
+StateDirectory=switchctl-snmpd
+StateDirectoryMode=0700
+EnvironmentFile=/etc/switchctl-snmpd/snmpd.env
+ExecStartPre=/usr/local/bin/switchctl-snmpd --config /etc/switchctl-snmpd/snmpd.json --check-config
+ExecStart=/usr/local/bin/switchctl-snmpd --config /etc/switchctl-snmpd/snmpd.json
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

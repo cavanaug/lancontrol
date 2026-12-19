@@ -39,9 +39,10 @@ func readDiagnostics[T any](ctx context.Context, c *Client, read func(*session) 
 func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
 	return readDiagnostics(ctx, c, func(s *session) ([]switches.PortCounters, error) {
 		var rows []struct {
-			Index                                                    number `json:"statisIndex"`
-			StatisInUcastPkts, StatisInNUcastPkts, StatisInErrors    string
-			StatisOutUcastPkts, StatisOutNUcastPkts, StatisOutErrors string
+			Index                                                                number `json:"statisIndex"`
+			StatisInUcastPkts, StatisInNUcastPkts, StatisInErrors                string
+			StatisOutUcastPkts, StatisOutNUcastPkts, StatisOutErrors             string
+			StatisInOctets, StatisOutOctets, StatisInDiscards, StatisOutDiscards string
 		}
 		if err := s.get(ctx, "statisticsChartEntry", &rows); err != nil {
 			return nil, err
@@ -49,7 +50,7 @@ func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		if len(rows) != s.profile.ports {
 			return nil, errors.New("TRENDnet physical port counters are incomplete")
 		}
-		state, err := s.read(ctx)
+		ports, err := s.physicalInterfaces(ctx, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +66,7 @@ func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 				return nil, errors.New("TRENDnet returned invalid packet counters")
 			}
 			link := "Unknown"
-			port := state.Interfaces[index]
+			port := ports[index]
 			if port.LinkKnown {
 				link = "Down"
 				if port.LinkUp {
@@ -73,6 +74,23 @@ func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 				}
 			}
 			out[index-1] = switches.PortCounters{Port: strconv.Itoa(index), Link: link, RXGood: rx, RXBad: rxBad, TXGood: tx, TXBad: txBad}
+			if s.hasMultiGigLayer2() {
+				// The 1.00.003 vendor MIB defines these table fields as
+				// cumulative Counter32 values. The traffic page can also
+				// display rates, which are separate from these fields.
+				out[index-1].Traffic = &switches.TrafficCounters{
+					In: switches.TrafficDirection{
+						Octets: switches.ParseCounter32(row.StatisInOctets), Unicast: switches.ParseCounter32(row.StatisInUcastPkts),
+						NonUnicast: switches.ParseCounter32(row.StatisInNUcastPkts), Discards: switches.ParseCounter32(row.StatisInDiscards),
+						Errors: switches.ParseCounter32(row.StatisInErrors),
+					},
+					Out: switches.TrafficDirection{
+						Octets: switches.ParseCounter32(row.StatisOutOctets), Unicast: switches.ParseCounter32(row.StatisOutUcastPkts),
+						NonUnicast: switches.ParseCounter32(row.StatisOutNUcastPkts), Discards: switches.ParseCounter32(row.StatisOutDiscards),
+						Errors: switches.ParseCounter32(row.StatisOutErrors),
+					},
+				}
+			}
 		}
 		return out, nil
 	})

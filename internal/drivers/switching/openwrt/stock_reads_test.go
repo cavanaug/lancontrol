@@ -49,7 +49,10 @@ ${FIXTURE_SYSTEM_INFO:-"{\"uptime\":321,\"load\":[1234,5678,9012],\"memory\":{\"
     *'multicast_snooping'*) data="${FIXTURE_MULTICAST:-1}";;
     *'root_path_cost'*'hello_time'*)
       data="bridge ${FIXTURE_STP_MODE:-1} 32768 8000.020000000001 7000.020000000002 7 19 ${FIXTURE_STP_HELLO:-225} 2000 1500
-port lan1 0x7 3 19 32";;
+ port lan1 0x7 3 19 32";;
+    *'tx_packets tx_errors rx_packets rx_errors'*)
+      data='lan1 1 19 4294967298 35 8 0 4
+lan2 0 0 0 0 0 - 0';;
     *'brport/isolated'*'/flags"'*)
       data="lan1 br-lan 0 - - 0 ${FIXTURE_NETDEV_FLAGS:-0x1003}
 lan2 br-lan - - - 1 0x1002
@@ -135,6 +138,19 @@ done`
 		if err == nil {
 			conn.Close()
 			t.Fatal("accepted malformed netdevice flags")
+		}
+	})
+	t.Run("netdevice errors and discards are distinct", func(t *testing.T) {
+		conn := connect(t)
+		rows, err := conn.Counters.PortCounters(t.Context())
+		if err != nil || len(rows) != 2 || rows[0].Traffic == nil || rows[1].Traffic == nil {
+			t.Fatalf("counter sample: %+v, %v", rows, err)
+		}
+		in, out := rows[0].Traffic.In, rows[0].Traffic.Out
+		if rows[0].TXBad != 4294967298 || in.Errors == nil || *in.Errors != 8 || out.Errors == nil || *out.Errors != 2 ||
+			in.Discards == nil || *in.Discards != 0 || out.Discards == nil || *out.Discards != 4 ||
+			rows[1].Traffic.In.Discards != nil {
+			t.Fatalf("unqualified measurements or incorrect counter widths: %+v", rows)
 		}
 	})
 	t.Run("STP timers are measured in seconds", func(t *testing.T) {

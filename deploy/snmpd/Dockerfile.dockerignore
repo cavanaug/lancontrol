@@ -1,0 +1,13 @@
+**
+!go.mod
+!go.sum
+!LICENSE
+!cmd/
+!cmd/switchctl-snmpd/
+!cmd/switchctl-snmpd/**
+!internal/
+!internal/**
+!third_party/
+!third_party/**
+!scripts/
+!scripts/package-binary.sh

@@ -49,7 +49,7 @@ var profiles = []profile{{
 		return switches.Services{
 			Status: d, LLDP: d, LLDPLocal: d, VLAN: d, PortVLAN: d, LAG: d,
 			InterfaceDescRead: d,
-			MAC:               d, Counters: d, STP: d, RSTPConfigRead: d, MSTPRead: d, IGMP: d,
+			MAC:               d, Counters: d, TrafficCounters: d, STP: d, RSTPConfigRead: d, MSTPRead: d, IGMP: d,
 			IGMPGroupsRead: d, IGMPFastLeaveRead: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			VLANWrite: d, InterfaceWrite: d, TelnetCLIWrite: d, SSHCLIWrite: d,
 			ManagementIPv4Read: d, ManagementIPv4Plan: d,

@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "device": {"brand":"NETGEAR","model":"GS308T","firmware":"1.0.5.12","boot":"1.0.0.1"},
+  "driver_revision":"b9448163abc90c3d918eaeb0da26e343908a91ee-dirty",
+  "started":"2026-12-18T21:33:53.060259216-08:00",
+  "finished":"2026-12-18T21:34:09.095563988-08:00",
+  "maximum_skew_ns":45000000000,
+  "port_map":{"g4":{"native_if_index":4,"native_name":"GigabitEthernet4"}},
+  "driver":{
+    "ports":[{"port":"g4","enabled":true,"link_up":true,"negotiated":"100 Mbps Full Duplex","description":""}],
+    "final_ports":[{"port":"g4","enabled":true,"link_up":true,"negotiated":"100 Mbps Full Duplex","description":""}]
+  },
+  "native":{
+    ".1.3.6.1.2.1.2":{"at":"2026-12-18T21:34:03.269163978-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.4","asn1":"INTEGER","value":"4"},
+      {"oid":".1.3.6.1.2.1.2.2.1.2.4","asn1":"OCTET STRING","value":"4769676162697445746865726e657434"},
+      {"oid":".1.3.6.1.2.1.2.2.1.3.4","asn1":"INTEGER","value":"6"},
+      {"oid":".1.3.6.1.2.1.2.2.1.4.4","asn1":"INTEGER","value":"1522"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.4","asn1":"Gauge32","value":"100000000"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.4","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.4","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2026-12-18T21:34:03.587316145-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.4","asn1":"OCTET STRING","value":"4769676162697445746865726e657434"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.4","asn1":"Gauge32","value":"100"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.18.4","asn1":"OCTET STRING","value":""}
+    ]}
+  },
+  "adapter":{
+    ".1.3.6.1.2.1.2":{"at":"2026-12-18T21:34:02.593317942-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.4","asn1":"INTEGER","value":"4"},
+      {"oid":".1.3.6.1.2.1.2.2.1.2.4","asn1":"OCTET STRING","value":"6734"},
+      {"oid":".1.3.6.1.2.1.2.2.1.3.4","asn1":"INTEGER","value":"6"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.4","asn1":"Gauge32","value":"100000000"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.4","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.4","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2026-12-18T21:34:02.609110095-08:00","error":"sanitized_excerpt","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.4","asn1":"OCTET STRING","value":"6734"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.4","asn1":"Gauge32","value":"100"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.18.4","asn1":"OCTET STRING","value":""}
+    ]}
+  }
+}

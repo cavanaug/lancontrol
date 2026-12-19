@@ -195,6 +195,43 @@ commit
 
 Use `show capabilities` for the settings available on the connected profile.
 
+### Native SNMPv3 on TRENDnet TEG-3102WS
+
+`show snmp` reports the native agent's state, engine ID, users, group
+memberships, access rules, views, and community and notification-target counts.
+It omits passphrases and community strings.
+
+On the TEG-3102WS v1.0R stock web profile (`v1.00.16`, protocol `v3.01.347`),
+provision a new read-only SNMPv3 account over verified HTTPS using an existing
+read view. Supply
+the two distinct alphanumeric passphrases through the switchctl process
+environment: 8–32 characters for authentication and 8–40 for privacy.
+
+```text
+show snmp
+configure session monitoring
+snmp-server group monitor v3 priv read iso
+snmp-server user labpoll monitor v3 auth sha env:NATIVE_SNMP_AUTH priv aes env:NATIVE_SNMP_PRIV
+show session-config diffs
+commit --dry-run
+abort
+```
+
+Use `commit` in place of `abort` to apply an approved change to running
+configuration. The driver verifies the user, group membership, and read-only
+access through the native web interface. If the agent is disabled, the driver
+enables it last and only when there is no existing user, group, access rule,
+community, or notification target to activate. The view must already exist
+with an included subtree; `iso` is an example, not a built-in assumption.
+The stock REST API has no conditional SNMP write in the qualified protocol;
+avoid editing SNMP through another management session during commit.
+
+This provisioning path is fixture-qualified and excluded by `--verified-only`.
+The switch uses native SHA-1 authentication and AES-128 privacy. This is
+separate from `switchctl-snmpd`, which uses SHA-256/AES-128. A native web
+readback verifies configuration, not SNMP packet interoperability or startup
+persistence.
+
 ### Port descriptions
 
 On the matched TRENDnet TEG/TPE-3102WS web profile, stage a description under
@@ -306,6 +343,17 @@ list in one candidate. A new mirror session requires a source and destination
 in the same session. QoS scheduling, MSTP region and instance edits, and PoE
 settings retain their native scope and hardware limits. See
 [driver coverage and evidence](adr/0013-layer2-cross-driver-qualification.md).
+
+## Interface traffic counters
+
+`show interfaces counters` displays the device's original good/bad packet
+totals and, where reported, a breakdown of octets and packet classes.
+`show interfaces counters errors` displays separate inbound and outbound
+errors, or the native bad-packet totals under their own labels on profiles
+with only those counters. `show interfaces counters discards` is available
+where the driver supplies separate discard totals. A dash means the driver
+did not report that counter. These commands fetch one snapshot on demand.
+Throughput, packet rates, and utilization require successive samples.
 
 ## Existing switchctl commands
 

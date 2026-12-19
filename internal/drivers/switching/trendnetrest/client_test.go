@@ -46,8 +46,16 @@ func fixtureDeviceMAC(kind byte) string {
 
 func newFixture(t *testing.T, overrides map[string]string, routes ...func(http.ResponseWriter, *http.Request) bool) (string, *fixture) {
 	t.Helper()
+	handler, f := newFixtureHandler(t, overrides, routes...)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return server.URL, f
+}
+
+func newFixtureHandler(t *testing.T, overrides map[string]string, routes ...func(http.ResponseWriter, *http.Request) bool) (http.Handler, *fixture) {
+	t.Helper()
 	f := &fixture{overrides: overrides}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, route := range routes {
 			if route(w, r) {
 				return
@@ -107,9 +115,7 @@ func newFixture(t *testing.T, overrides map[string]string, routes ...func(http.R
 			reply = override
 		}
 		_, _ = w.Write([]byte(reply))
-	}))
-	t.Cleanup(server.Close)
-	return server.URL, f
+	}), f
 }
 
 func portProfileReply(t *testing.T) string {
@@ -280,7 +286,7 @@ func TestConnectAndRead(t *testing.T) {
 	services := conn.Services
 	if services != (switches.Services{
 		VLAN: services.VLAN, PortVLAN: services.PortVLAN, Status: services.Status, Inventory: services.Inventory,
-		Counters: services.Counters, MAC: services.MAC, LLDP: services.LLDP,
+		Counters: services.Counters, TrafficCounters: services.Counters, CounterDiscards: true, MAC: services.MAC, LLDP: services.LLDP,
 		STP: services.STP, IGMP: services.IGMP, Loop: services.Loop, ManagementIPv4Read: services.ManagementIPv4Read,
 		ManagementUplink: services.ManagementUplink,
 	}) || services.VLAN == nil || services.PortVLAN == nil || services.Status == nil || services.Inventory == nil {

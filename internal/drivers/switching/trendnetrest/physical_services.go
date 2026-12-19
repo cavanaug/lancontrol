@@ -92,6 +92,10 @@ func (d *device) physicalWriteState(ctx context.Context, affected []string) (wri
 }
 
 func (d *device) patchConfig(ctx context.Context, path string, payload any) error {
+	return d.writeConfig(ctx, http.MethodPatch, path, payload)
+}
+
+func (d *device) writeConfig(ctx context.Context, method, path string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -104,8 +108,8 @@ func (d *device) patchConfig(ctx context.Context, path string, payload any) erro
 	if d.token == "" {
 		return errors.New("TRENDnet session is closed")
 	}
-	if err := d.rest(ctx, http.MethodPatch, path, d.token, body, nil); err != nil {
-		return fmt.Errorf("%w: TRENDnet PATCH %s: %v", switches.ErrApplyUncertain, path, err)
+	if err := d.rest(ctx, method, path, d.token, body, nil); err != nil {
+		return fmt.Errorf("%w: TRENDnet %s %s: %v", switches.ErrApplyUncertain, method, path, err)
 	}
 	return nil
 }

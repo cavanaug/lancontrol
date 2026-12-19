@@ -1,0 +1,21 @@
+services:
+  snmpd:
+    build:
+      context: ../..
+      dockerfile: deploy/snmpd/Dockerfile
+    restart: unless-stopped
+    env_file: snmpd.env
+    ports:
+      - "${SNMP_BIND_ADDRESS:-127.0.0.1}:1161:1161/udp"
+      - "${SNMP_BIND_ADDRESS:-127.0.0.1}:1162:1162/udp"
+    volumes:
+      - type: bind
+        source: ./snmpd.json
+        target: /etc/switchctl-snmpd/snmpd.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - state:/var/lib/switchctl-snmpd
+
+volumes:
+  state:

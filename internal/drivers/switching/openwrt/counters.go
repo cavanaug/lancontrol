@@ -17,7 +17,7 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 	// this session. The scan checks live DSA membership and VLAN filtering.
 	command := dsaPortScan + `    [ "$b" = "` + d.bridge + `" ] || break
     printf '%s %s' "${n##*/}" "$link"
-    for f in tx_packets tx_errors rx_packets rx_errors; do
+    for f in tx_packets tx_errors rx_packets rx_errors rx_dropped tx_dropped; do
       value=$(cat "$n/statistics/$f" 2>/dev/null) || value=-
       printf ' %s' "$value"
     done
@@ -36,7 +36,7 @@ done`
 	seen := make(map[string]bool)
 	for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 6 || !interfaceName.MatchString(fields[0]) || seen[fields[0]] {
+		if len(fields) != 8 || !interfaceName.MatchString(fields[0]) || seen[fields[0]] {
 			return nil, errors.New("invalid OpenWrt port counter row")
 		}
 		row := switches.PortCounters{Port: fields[0]}
@@ -55,6 +55,18 @@ done`
 			if err != nil {
 				return nil, errors.New("OpenWrt port packet counters are unavailable or invalid")
 			}
+		}
+		row.Traffic = switches.TrafficErrorTotals(row.RXBad, row.TXBad)
+		for i, dropped := range []**uint32{&row.Traffic.In.Discards, &row.Traffic.Out.Discards} {
+			text := fields[6+i]
+			if text == "-" {
+				continue
+			}
+			count, err := strconv.ParseUint(text, 10, 64)
+			if err != nil {
+				return nil, errors.New("invalid OpenWrt port discard counter")
+			}
+			*dropped = new(uint32(count))
 		}
 		rows = append(rows, row)
 	}

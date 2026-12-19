@@ -156,9 +156,9 @@ Run `task --list` to discover the available tasks:
 
 | Task | What it does |
 | --- | --- |
-| `task build` | Builds `switchctl` and `wifictl` into `dist/`. |
+| `task build` | Builds `switchctl`, `wifictl`, and `switchctl-snmpd` into `dist/`. |
 | `task test` | Runs the full Go test suite with the race detector. |
-| `task schemas` | Builds both commands, validates the OpenAPI definitions, and checks JSON from offline CLI runs. |
+| `task schemas` | Builds `switchctl` and `wifictl`, validates their OpenAPI definitions, and checks JSON from offline CLI runs. |
 | `task check` | Checks Go formatting, runs `go vet`, and runs `task test` and `task schemas`. |
 
 `task schemas` and `task check` require `python3` with `venv` and pip. The

@@ -1,13 +1,16 @@
 version: '3'
 
+vars:
+  CLI_PACKAGES: ./cmd/switchctl ./cmd/wifictl
+
 tasks:
   build:
-    desc: Build switchctl and wifictl into dist/
+    desc: Build switchctl, wifictl, and switchctl-snmpd into dist/
     env:
       CGO_ENABLED: '0'
     cmds:
       - mkdir -p dist
-      - go build -mod=readonly -trimpath -o dist/ ./cmd/switchctl ./cmd/wifictl
+      - go build -mod=readonly -trimpath -o dist/ {{.CLI_PACKAGES}} ./cmd/switchctl-snmpd
 
   test:
     desc: Run the full Go test suite with the race detector
@@ -17,7 +20,8 @@ tasks:
   schemas:
     desc: Validate both OpenAPI specs and offline CLI JSON responses
     cmds:
-      - task: build
+      - mkdir -p dist
+      - CGO_ENABLED=0 go build -mod=readonly -trimpath -o dist/ {{.CLI_PACKAGES}}
       - python3 -m venv dist/.api-schema-venv
       - dist/.api-schema-venv/bin/python -m pip install --quiet -r scripts/requirements-api-schemas.txt
       - dist/.api-schema-venv/bin/python scripts/check-api-schemas.py dist/switchctl dist/wifictl

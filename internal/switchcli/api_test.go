@@ -208,7 +208,7 @@ while IFS= read -r input; do
    {\"target\":\"0.0.0.0\",\"mask\":0,\"nexthop\":\"192.0.2.1\",\"source\":\"192.0.2.10/32\"}],
   \"dns-server\":[\"2001:db8::53\",\"192.0.2.53\"]}
 ]}";;
-    *'tx_packets'*) data="port3 1 131 2 670 ${FIXTURE_RX_ERRORS:-4}";;
+    *'tx_packets'*) data="port3 1 131 2 670 ${FIXTURE_RX_ERRORS:-4} 0 3";;
     *'root_path_cost'*) data="bridge ${FIXTURE_STP_MODE:-1} 32768 8000.020000000011 7000.020000000012 7 19
 port port3 0x7 3 19 32";;
     *'vlan_filtering'*)
@@ -268,6 +268,10 @@ done`
 			"interface_counters": {
 				"port": "port3", "link": "up", "tx_good": float64(131), "tx_bad": float64(2),
 				"rx_good": float64(670), "rx_bad": float64(4),
+				"traffic": map[string]any{
+					"in":  map[string]any{"errors": float64(4), "discards": float64(0)},
+					"out": map[string]any{"errors": float64(2), "discards": float64(3)},
+				},
 			},
 		} {
 			response, _, err := callAPI(t, operation, "", "--host", "ssh://root@192.0.2.10/br-test")

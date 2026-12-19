@@ -66,6 +66,24 @@ func parseTarget(target, username string) (host, user, bridge string, port uint1
 	return host, username, bridge, port, nil
 }
 
+// SSHAddress validates an OpenWrt target without connecting and returns the
+// normalized transport endpoint for callers that detect duplicate targets.
+func SSHAddress(target, username string) (string, error) {
+	host, _, _, port, err := parseTarget(target, username)
+	if err != nil {
+		return "", err
+	}
+	if port == 0 {
+		port = 22
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	} else {
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
+}
+
 func Connect(ctx context.Context, target string, credentials switches.Credentials) (*switches.Connection, error) {
 	if _, _, _, _, err := parseTarget(target, ""); err != nil {
 		return nil, err
@@ -101,7 +119,8 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		d.Close()
 		return nil, err
 	}
-	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d, MAC: d, STP: d}
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d,
+		TrafficCounters: d, CounterDiscards: true, MAC: d, STP: d}
 	if matchesGLMT6000Stock(d.identity) {
 		services.IGMP = d
 		services.SystemInfoRead = d

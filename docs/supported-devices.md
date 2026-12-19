@@ -164,8 +164,7 @@ status. For ZX-SWTGW218AS, the
 supplies the native pages; a standalone update image boots with a generic
 `RTL8373` identity, which the driver does not accept. The
 [web manual](https://manuals.plus/m/eaca22a6a0a1d39bea9c9ccb86a0d7377de7294c2456629516e984a070e8a675)
-shows the reported model and hardware revision, and the [exporter report](https://github.com/pvelati/cheap-switch-exporter/issues/19)
-corroborates classic login and counter behavior without recording a firmware version.
+shows the reported model and hardware revision.
 The ZX-SWTGW218AS V1.9.1 login title and authenticated identity are inferred
 from these sources and exercised by a synthetic fixture; a matching hardware
 capture is still needed.
@@ -307,6 +306,12 @@ gateway when present. The exact TEG-3284WS and TEG-3182WS `1.00.003` report
 the system object ID, description, base MAC, and configured system metadata.
 Name, location, and contact writes are fixture-tested with the matching
 stock UI and excluded by `--verified-only`.
+
+The TEG-3102WS stock web profile also has fixture-qualified
+[native SNMPv3 reads and staged provisioning](cli.md#native-snmpv3-on-trendnet-teg-3102ws).
+Provisioning is excluded by `--verified-only`. The [live SNMP qualification
+results](snmpd.md#reference-results) record core passes for both NETGEAR
+models and the TEG-3284WS, plus the TEG-3102WS direct-GET results.
 
 [Firmware and emulator references](adr/0002-trendnet-rest-and-rpc-families.md)
 

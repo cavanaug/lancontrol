@@ -188,6 +188,29 @@ func TestTRENDnet3284ReportsNegotiatedSpeed(t *testing.T) {
 	}
 }
 
+func TestTRENDnet3284UsesNative32BitTrafficCounters(t *testing.T) {
+	f := newDraftRPCFixture(t)
+	f.model, f.ports, f.copper, f.bitmap = "TEG-3284WS", 28, 24, "ff:ff:ff:f0:00:00:00:00"
+	f.oid = "1.3.6.1.4.1.28866.3.8"
+	server := httptest.NewServer(f)
+	defer server.Close()
+	conn, err := connectTRENDnet(t.Context(), server.URL, true, draftRPCCredentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	counters, err := conn.Counters.PortCounters(t.Context())
+	if err != nil || len(counters) != 28 || counters[27].Traffic == nil {
+		t.Fatalf("unexpected counter read: %v, %v", counters, err)
+	}
+	in, out := counters[27].Traffic.In, counters[27].Traffic.Out
+	if in.Octets == nil || *in.Octets != 4294967295 || in.HCOctets != nil ||
+		out.Octets != nil || out.HCOctets != nil || in.Discards == nil || *in.Discards != 0 ||
+		out.Discards == nil || *out.Discards != 8 {
+		t.Fatalf("mismatched traffic counters: %+v, %+v", in, out)
+	}
+}
+
 func TestTRENDnet3182ManagementIPv4WithoutQualifiedStartupImage(t *testing.T) {
 	f := newDraftRPCFixture(t)
 	f.ipv4Mode = "1"
@@ -614,7 +637,9 @@ func (f *draftRPCFixture) read(raw json.RawMessage) any {
 		rows := make([]map[string]string, 0, f.ports)
 		for i := 1; i <= f.ports; i++ {
 			rows = append(rows, map[string]string{"statisIndex": strconv.Itoa(i), "statisInUcastPkts": "5", "statisInNUcastPkts": "3",
-				"statisInErrors": "1", "statisOutUcastPkts": "4", "statisOutNUcastPkts": "0", "statisOutErrors": "2"})
+				"statisInErrors": "1", "statisOutUcastPkts": "4", "statisOutNUcastPkts": "0", "statisOutErrors": "2",
+				"statisInOctets": "4294967295", "statisOutOctets": "4294967296",
+				"statisInDiscards": "0", "statisOutDiscards": "8"})
 		}
 		return rows
 	case "lldpRemEntry":

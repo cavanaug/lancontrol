@@ -29,6 +29,59 @@ func (testReadOnlySwitch) VLANs(context.Context) ([]switches.VLAN, error) {
 	return []switches.VLAN{{ID: 42, Name: "Fixture"}}, nil
 }
 
+type testCounterSwitch struct{ testReadOnlySwitch }
+
+func (testCounterSwitch) PortCounters(context.Context) ([]switches.PortCounters, error) {
+	return []switches.PortCounters{{
+		Port: "port3", RXGood: 5, RXBad: 2,
+		Traffic: &switches.TrafficCounters{
+			In:  switches.TrafficDirection{HCOctets: new(uint64(4294967303)), Errors: new(uint32(2))},
+			Out: switches.TrafficDirection{Octets: new(uint32(80)), Discards: new(uint32(0))},
+		},
+	}}, nil
+}
+
+func TestCounterCommandsExposeQualifiedTraffic(t *testing.T) {
+	var out bytes.Buffer
+	driver := testCounterSwitch{}
+	c := console{out: &out, device: &switches.Connection{Session: driver,
+		Services: switches.Services{Counters: driver, TrafficCounters: driver, CounterDiscards: true}}}
+	for _, tc := range []struct{ command, text string }{
+		{"show interfaces counters", "4294967303"},
+		{"show interfaces counters errors", "port3 2 -"},
+		{"show interfaces counters discards", "port3 - 0"},
+	} {
+		out.Reset()
+		if err := c.execute(t.Context(), strings.Fields(tc.command)); err != nil {
+			t.Errorf("%s: %v", tc.command, err)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), tc.text) {
+			t.Errorf("%s omitted %q: %s", tc.command, tc.text, &out)
+		}
+	}
+}
+
+type testLegacyCounterSwitch struct{ testReadOnlySwitch }
+
+func (testLegacyCounterSwitch) PortCounters(context.Context) ([]switches.PortCounters, error) {
+	return []switches.PortCounters{{Port: "port3", RXBad: 17, TXBad: 2}}, nil
+}
+
+func TestCounterErrorsShowsLegacyBadPacketsWithoutClaimingDiscards(t *testing.T) {
+	var out bytes.Buffer
+	driver := testLegacyCounterSwitch{}
+	c := console{out: &out, device: &switches.Connection{Session: driver, Services: switches.Services{Counters: driver}}}
+	if err := c.execute(t.Context(), strings.Fields("show interfaces counters errors")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Fields(out.String()), " "); got != "Port RX bad packets TX bad packets port3 17 2" {
+		t.Fatalf("legacy error display = %q", got)
+	}
+	if err := c.execute(t.Context(), strings.Fields("show interfaces counters discards")); err == nil {
+		t.Fatal("legacy packet totals enabled discard reporting")
+	}
+}
+
 func TestShowVLANLeavesMissingNameBlank(t *testing.T) {
 	var out bytes.Buffer
 	err := showVLANs(&out, []switches.VLAN{

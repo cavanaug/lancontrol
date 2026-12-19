@@ -495,10 +495,34 @@
           "tx_good": {"type": "integer", "minimum": 0},
           "tx_bad": {"type": "integer", "minimum": 0},
           "rx_good": {"type": "integer", "minimum": 0},
-          "rx_bad": {"type": "integer", "minimum": 0}
+          "rx_bad": {"type": "integer", "minimum": 0},
+          "traffic": {
+            "type": "object",
+            "required": ["in", "out"],
+            "properties": {
+              "in": {"$ref": "#/$defs/traffic_counter_direction"},
+              "out": {"$ref": "#/$defs/traffic_counter_direction"}
+            },
+            "additionalProperties": false
+          }
         }
       }
     },
+    "traffic_counter_direction": {
+      "type": "object",
+      "properties": {
+        "octets": {"$ref": "#/$defs/counter32"},
+        "hc_octets": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "unicast_packets": {"$ref": "#/$defs/counter32"},
+        "non_unicast_packets": {"$ref": "#/$defs/counter32"},
+        "multicast_packets": {"$ref": "#/$defs/counter32"},
+        "broadcast_packets": {"$ref": "#/$defs/counter32"},
+        "discards": {"$ref": "#/$defs/counter32"},
+        "errors": {"$ref": "#/$defs/counter32"}
+      },
+      "additionalProperties": false
+    },
+    "counter32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
     "storm_port": {
       "type": "object",
       "required": ["port", "broadcast_kbps", "unknown_multicast_kbps", "unknown_unicast_kbps"],

@@ -27,6 +27,10 @@ const writeBundle = "/static/js/main.3a004a2c.chunk.js"
 
 var stock3102Bundle = uiBundle{writeBundle, "f68d4e5ce170688cea6bd13757fb9ce47747b342c058a7395ffa1a20761156e0"}
 
+func (p profile) hasTrafficCounters() bool {
+	return p.isPhysicalServicesStock() || p.is3524Stock() || p.is7124Stock()
+}
+
 // https://downloads.trendnet.com/teg-3524s/firmware/teg-3524s_tpe-3524s_sf_fw_v1.00.08.zip
 var stock3524Bundle = uiBundle{"/static/js/main.1efc273b.chunk.js", "ae4cbcf229557d12c8a541ab960bcd2dc95f14d19ecc4ec49a472197c5c18b2f"}
 

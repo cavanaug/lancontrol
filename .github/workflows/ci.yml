@@ -124,6 +124,25 @@ jobs:
           printf 'show wlans\nexit\n' |
             "$binary" shell connect --replay "$replay" | grep -E '^fixture-5g[[:space:]]'
           bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/wifictl-$TARGET.tar.gz" wifictl
+      - name: Build and smoke test switchctl-snmpd
+        env:
+          TARGET: ${{ matrix.target }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version_flags=()
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
+            version_flags=(-ldflags "-X main.version=$REF_NAME")
+          fi
+          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl-snmpd ./cmd/switchctl-snmpd
+          dist/switchctl-snmpd --help </dev/null
+          version_output=$(dist/switchctl-snmpd --version </dev/null)
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
+            test "$version_output" = "switchctl-snmpd $REF_NAME"
+          else
+            [[ "$version_output" =~ ^switchctl-snmpd\ v[0-9]+\.[0-9]+\.[0-9]+\+dev$ ]]
+          fi
+          bash scripts/package-binary.sh dist/switchctl-snmpd "$RUNNER_TEMP/switchctl-snmpd-$TARGET.tar.gz" switchctl-snmpd
       - name: Validate OpenAPI and JSON contracts
         if: matrix.target == 'linux-amd64'
         run: |
@@ -140,7 +159,7 @@ jobs:
           else
             checksum=(shasum -a 256)
           fi
-          for name in switchctl wifictl; do
+          for name in switchctl wifictl switchctl-snmpd; do
             archive="$RUNNER_TEMP/$name-$TARGET.tar.gz"
             members=$(tar -tzf "$archive")
             test "$members" = "$(printf '%s\n' "$name" LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS)"
@@ -156,6 +175,11 @@ jobs:
         with:
           name: switchctl-${{ matrix.target }}
           path: ${{ runner.temp }}/switchctl-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: switchctl-snmpd-${{ matrix.target }}
+          path: ${{ runner.temp }}/switchctl-snmpd-${{ matrix.target }}.tar.gz
           if-no-files-found: error
       # Keep wireless candidates out of tagged runs until hardware qualification.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -188,13 +212,19 @@ jobs:
           ssh.exe -V
           go vet -mod=readonly ./...
           go test -mod=readonly -count=1 ./cmd/switchctl ./internal/transport/openwrtssh
+          go test -mod=readonly -count=1 ./cmd/switchctl-snmpd ./internal/snmpadapter/... ./internal/snmpdaemon
           go test -mod=readonly -count=1 -run 'TestRejectsTelnetTargetWithoutRequestingCredentials|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
             ./internal/drivers/switching ./internal/drivers/switching/trendnetrpc
-      - name: Build and smoke test both executables
+      - name: Build and smoke test all executables
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           go build -mod=readonly -trimpath -o switchctl.exe ./cmd/switchctl
           go build -mod=readonly -trimpath -o wifictl.exe ./cmd/wifictl
+          go build -mod=readonly -trimpath -o switchctl-snmpd.exe ./cmd/switchctl-snmpd
+          .\switchctl-snmpd.exe --help
+          if ((.\switchctl-snmpd.exe --version) -notmatch '^switchctl-snmpd v\d+\.\d+\.\d+\+dev$') {
+            throw 'Unexpected switchctl-snmpd version'
+          }
           if ((.\switchctl.exe --version) -notmatch '^switchctl v\d+\.\d+\.\d+\+dev$') {
             throw 'Unexpected switchctl version'
           }
@@ -254,7 +284,9 @@ jobs:
           (
             cd dist
             sha256sum switchctl-linux-amd64.tar.gz switchctl-linux-arm64.tar.gz \
-              switchctl-darwin-arm64.tar.gz switchctl-source.tar.gz > SHA256SUMS
+              switchctl-darwin-arm64.tar.gz switchctl-snmpd-linux-amd64.tar.gz \
+              switchctl-snmpd-linux-arm64.tar.gz switchctl-snmpd-darwin-arm64.tar.gz \
+              switchctl-source.tar.gz > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - name: Create the draft
@@ -265,4 +297,6 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "switchctl $TAG" --generate-notes \
             dist/switchctl-linux-amd64.tar.gz dist/switchctl-linux-arm64.tar.gz \
-            dist/switchctl-darwin-arm64.tar.gz dist/switchctl-source.tar.gz dist/SHA256SUMS
+            dist/switchctl-darwin-arm64.tar.gz dist/switchctl-snmpd-linux-amd64.tar.gz \
+            dist/switchctl-snmpd-linux-arm64.tar.gz dist/switchctl-snmpd-darwin-arm64.tar.gz \
+            dist/switchctl-source.tar.gz dist/SHA256SUMS

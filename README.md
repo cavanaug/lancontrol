@@ -33,6 +33,8 @@ The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 - **Driver contributors:** See the [device support wishlist](docs/candidate-devices.md) for research leads, then start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md) and the [driver development checklist](docs/driver-development.md).
 - **Standalone access points:** [wifictl](docs/wifictl/README.md) uses the same
   `shell`, `command`, and `api` workflows for WLANs, radios, and RF observations.
+- **SNMP monitoring:** [switchctl-snmpd](docs/snmpd.md) exposes supported
+  switches as independent read-only SNMP endpoints.
 
 Switch drivers live in [`internal/drivers/switching/`](internal/drivers/switching/);
 AP drivers live in [`internal/drivers/wireless/`](internal/drivers/wireless/).
@@ -62,8 +64,9 @@ go build -o switchctl ./cmd/switchctl
 ./switchctl --help
 ```
 
-Use `go install ./cmd/switchctl` or `go install ./cmd/wifictl` to install
-either command from the checkout. To build both at once, use `task build`;
+Use `go install ./cmd/switchctl`, `go install ./cmd/wifictl`, or
+`go install ./cmd/switchctl-snmpd` to install a command from the checkout.
+To build all three at once, use `task build`;
 see the [developer task list](CONTRIBUTING.md#local-verification).
 
 On Windows amd64, build from the checkout in PowerShell:

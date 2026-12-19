@@ -62,6 +62,7 @@ type Info struct {
 	PortCount                                   int
 	Draft                                       bool
 	Diagnostics, Backup                         bool
+	TrafficCounters                             bool
 	ManagementIPv4                              bool
 	SystemInfo, SystemSettingsWrite             bool
 	LLDPConfig, LoopPorts, LoopWrite, MLDConfig bool
@@ -105,6 +106,27 @@ func (c *Client) Read(ctx context.Context) (State, error) {
 	return s.read(ctx)
 }
 
+// PhysicalStatus reads the qualified physical interface table without VLAN policy.
+func (c *Client) PhysicalStatus(ctx context.Context) (map[int]Interface, error) {
+	return readQualified(ctx, c, func(s *session) (map[int]Interface, error) {
+		return s.physicalInterfaces(ctx, nil)
+	})
+}
+
+// StaticVLANs reads the configured membership from dot1qVlanStaticEntry.
+func (c *Client) StaticVLANs(ctx context.Context) (map[int]VLAN, error) {
+	return readQualified(ctx, c, func(s *session) (map[int]VLAN, error) {
+		return s.vlans(ctx)
+	})
+}
+
+// PortVLANs reads the native port VLAN policy table independently of inventory.
+func (c *Client) PortVLANs(ctx context.Context) (map[int]Interface, error) {
+	return readQualified(ctx, c, func(s *session) (map[int]Interface, error) {
+		return s.portVLANs(ctx)
+	})
+}
+
 type nativeIdentity struct {
 	Description string `json:"sysInfoDescr"`
 	Firmware    string `json:"sysInfoFirmwareVersion"`
@@ -135,7 +157,8 @@ func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Inf
 	return Info{
 		Model: p.model, Firmware: p.firmware, Hardware: p.hardware, Boot: info.Boot,
 		PortCount: p.ports, Draft: p.draft, Diagnostics: p.diagnostics, Backup: p.backup,
-		RSTPConfig: s.stock3284, SystemInfo: s.hasMultiGigLayer2(),
+		TrafficCounters: s.hasMultiGigLayer2(),
+		RSTPConfig:      s.stock3284, SystemInfo: s.hasMultiGigLayer2(),
 		MemberLAGDescriptions: s.stock3284,
 	}, nil
 }
@@ -145,10 +168,37 @@ func (s *session) read(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	pvids, err := s.pvids(ctx)
+	pvids, err := s.portVLANs(ctx)
 	if err != nil {
 		return State{}, err
 	}
+	var protection *topologyProtection
+	if s.stock3284 {
+		protection = new(topologyProtection)
+	}
+	ports, err := s.physicalInterfaces(ctx, protection)
+	if err != nil {
+		return State{}, err
+	}
+	p := s.profile
+	for index := 1; index <= p.ports; index++ {
+		port := ports[index]
+		policy := pvids[index]
+		if _, present := vlans[policy.PVID]; !present {
+			return State{}, errors.New("TRENDnet PVID refers to an unknown VLAN")
+		}
+		port.PVID, port.Admission, port.ingressFiltering = policy.PVID, policy.Admission, policy.ingressFiltering
+		ports[index] = port
+	}
+	lags, err := s.lags(ctx, protection)
+	if err != nil {
+		return State{}, err
+	}
+	return State{Model: p.model, Firmware: p.firmware, VLANs: vlans, Interfaces: ports,
+		LAGs: lags, topology: protection}, nil
+}
+
+func (s *session) physicalInterfaces(ctx context.Context, protection *topologyProtection) (map[int]Interface, error) {
 	var rows []struct {
 		Port        json.RawMessage `json:"phyInfIndex"`
 		Description *string         `json:"phyInfportDescription"`
@@ -165,7 +215,7 @@ func (s *session) read(ctx context.Context) (State, error) {
 	}
 	// The interface page is a separate authenticated lookup, not an RPC.
 	if err := s.fields(ctx, "/iss/specific/phyInfEntry.js", &rows); err != nil {
-		return State{}, err
+		return nil, err
 	}
 	p := s.profile
 	wantRows := p.ports
@@ -173,58 +223,43 @@ func (s *session) read(ctx context.Context) (State, error) {
 		wantRows += p.ports - p.copper
 	}
 	if len(rows) != wantRows {
-		return State{}, errors.New("incomplete TRENDnet physical interface table")
+		return nil, errors.New("incomplete TRENDnet physical interface table")
 	}
 	ports := make(map[int]Interface, p.ports)
 	comboMedia := make(map[int]uint8)
-	var protection *topologyProtection
-	if s.stock3284 {
-		protection = new(topologyProtection)
-	}
 	for _, row := range rows {
 		var nativeIndex number
 		if err := json.Unmarshal(row.Port, &nativeIndex); err != nil {
-			return State{}, errors.New("invalid TRENDnet physical interface index")
+			return nil, errors.New("invalid TRENDnet physical interface index")
 		}
 		index := int(nativeIndex)
 		combo := p.combo && index > p.copper
-		var id number
 		if !p.validPort(index) || !combo && ports[index].Port != 0 || row.Description == nil ||
-			row.Enabled != 1 && row.Enabled != 2 || json.Unmarshal(pvids[index]["dot1qPvid"], &id) != nil {
-			return State{}, errors.New("invalid TRENDnet physical interface row")
-		}
-		if _, present := vlans[int(id)]; !present {
-			return State{}, errors.New("TRENDnet PVID refers to an unknown VLAN")
+			row.Enabled != 1 && row.Enabled != 2 {
+			return nil, errors.New("invalid TRENDnet physical interface row")
 		}
 		var media number
 		if p.draft && (json.Unmarshal(row.Media, &media) != nil || media != 1 && media != 2) {
-			return State{}, errors.New("unexpected TRENDnet physical port media")
+			return nil, errors.New("unexpected TRENDnet physical port media")
 		}
 		if combo {
 			if comboMedia[index]&uint8(media) != 0 {
-				return State{}, errors.New("duplicate TRENDnet combo port media")
+				return nil, errors.New("duplicate TRENDnet combo port media")
 			}
 			previous := ports[index]
 			linkUp := row.Link == 1 || previous.LinkUp
 			linkKnown := linkUp || row.Link == linkDown && (previous.Port == 0 || previous.LinkKnown)
 			comboMedia[index] |= uint8(media)
-			port := Interface{Port: index, PVID: int(id), LinkUp: linkUp, LinkKnown: linkKnown, Combo: true}
-			if err := port.readVLANPolicy(pvids[index]); err != nil {
-				return State{}, err
-			}
-			ports[index] = port
+			ports[index] = Interface{Port: index, LinkUp: linkUp, LinkKnown: linkKnown, Combo: true}
 			continue
 		}
 		if p.draft && (index <= p.copper && media != 1 || index > p.copper && media != 2) {
-			return State{}, errors.New("unexpected TRENDnet physical port media")
+			return nil, errors.New("unexpected TRENDnet physical port media")
 		}
 		// Unknown link codes must never qualify a port as safe to edit.
 		port := Interface{
-			Port: index, PVID: int(id), Description: *row.Description, Enabled: row.Enabled == 1,
+			Port: index, Description: *row.Description, Enabled: row.Enabled == 1,
 			LinkUp: row.Link != linkDown, LinkKnown: row.Link == 1 || row.Link == linkDown,
-		}
-		if err := port.readVLANPolicy(pvids[index]); err != nil {
-			return State{}, err
 		}
 		if protection != nil {
 			physical := &protection.ports[index-1]
@@ -241,14 +276,9 @@ func (s *session) read(ctx context.Context) (State, error) {
 		ports[index] = port
 	}
 	if len(ports) != p.ports {
-		return State{}, errors.New("incomplete TRENDnet physical interface table")
+		return nil, errors.New("incomplete TRENDnet physical interface table")
 	}
-	lags, err := s.lags(ctx, protection)
-	if err != nil {
-		return State{}, err
-	}
-	return State{Model: p.model, Firmware: p.firmware, VLANs: vlans, Interfaces: ports,
-		LAGs: lags, topology: protection}, nil
+	return ports, nil
 }
 
 var frameAdmission = [...]string{"", "all", "tagged-only", "untagged-only"}
@@ -327,6 +357,26 @@ func (s *session) vlans(ctx context.Context) (map[int]VLAN, error) {
 		}
 	}
 	return nil, errors.New("incomplete TRENDnet VLAN table")
+}
+
+func (s *session) portVLANs(ctx context.Context) (map[int]Interface, error) {
+	rows, err := s.pvids(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ports := make(map[int]Interface, len(rows))
+	for index, row := range rows {
+		var id number
+		if json.Unmarshal(row["dot1qPvid"], &id) != nil || !validVID(int(id)) {
+			return nil, errors.New("invalid TRENDnet PVID")
+		}
+		port := Interface{Port: index, PVID: int(id)}
+		if err := port.readVLANPolicy(row); err != nil {
+			return nil, err
+		}
+		ports[index] = port
+	}
+	return ports, nil
 }
 
 // Retain the native PVID row: BatchPost expects its other fields unchanged.

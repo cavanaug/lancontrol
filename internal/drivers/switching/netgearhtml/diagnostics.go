@@ -168,7 +168,10 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		if *status[i].LinkUp {
 			link = "Up"
 		}
-		out[i] = switches.PortCounters{Port: fields[0], Link: link, RXGood: counts[0], RXBad: counts[1], TXGood: counts[2], TXBad: counts[3]}
+		out[i] = switches.PortCounters{
+			Port: fields[0], Link: link, RXGood: counts[0], RXBad: counts[1], TXGood: counts[2], TXBad: counts[3],
+			Traffic: switches.TrafficErrorTotals(counts[1], counts[3]),
+		}
 	}
 	return out, nil
 }

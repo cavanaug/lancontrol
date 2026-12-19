@@ -1,0 +1,54 @@
+{
+  "state_dir": "/var/lib/switchctl-snmpd",
+  "engine_enterprise": 32473,
+  "allow_native_snmp_targets": false,
+  "poll": {
+    "port_interval": "1m",
+    "port_max_age": "6m",
+    "system_interval": "5m",
+    "system_max_age": "15m",
+    "timeout": "5s"
+  },
+  "targets": [
+    {
+      "id": "access-east",
+      "listen": "0.0.0.0:1161",
+      "switch": {
+        "host": "192.0.2.10",
+        "username": "monitor",
+        "password_env": "EAST_SWITCH_PASSWORD"
+      },
+      "snmp": {
+        "v3": {
+          "users": [
+            {
+              "username": "monitor",
+              "auth_passphrase_env": "EAST_SNMP_AUTH",
+              "privacy_passphrase_env": "EAST_SNMP_PRIVACY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "access-west",
+      "listen": "0.0.0.0:1162",
+      "switch": {
+        "host": "192.0.2.11",
+        "username": "monitor",
+        "password_env": "WEST_SWITCH_PASSWORD"
+      },
+      "snmp": {
+        "v3": {
+          "users": [
+            {
+              "username": "monitor",
+              "auth_passphrase_env": "WEST_SNMP_AUTH",
+              "privacy_passphrase_env": "WEST_SNMP_PRIVACY"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

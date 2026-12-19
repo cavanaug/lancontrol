@@ -71,6 +71,8 @@ type Services struct {
 	InterfaceDescRead    InterfaceDescriptionReader
 	LogicalDescEdit      LogicalPortDescriptionEditor
 	Counters             CounterReader
+	TrafficCounters      CounterReader // Supplies individually qualified traffic fields.
+	CounterDiscards      bool          // The traffic reader can supply separate discards.
 	MAC                  MACReader
 	STP                  STPReader
 	RSTPConfigRead       RSTPReader
@@ -138,6 +140,8 @@ type Services struct {
 	ManagementIPv6Read   ManagementIPv6Reader
 	ManagementUplink     ManagementUplinkReader
 	SystemInfoRead       SystemInfoReader
+	SNMPRead             SNMPReader
+	SNMPWrite            SNMPWriter
 	SystemSettingsWrite  SystemSettingsWriter
 }
 
@@ -243,12 +247,13 @@ type ManagementUplinkReader interface {
 }
 
 type PortCounters struct {
-	Port   string `json:"port"`
-	Link   string `json:"link,omitempty"`
-	TXGood uint64 `json:"tx_good"`
-	TXBad  uint64 `json:"tx_bad"`
-	RXGood uint64 `json:"rx_good"`
-	RXBad  uint64 `json:"rx_bad"`
+	Port    string           `json:"port"`
+	Link    string           `json:"link,omitempty"`
+	TXGood  uint64           `json:"tx_good"`
+	TXBad   uint64           `json:"tx_bad"`
+	RXGood  uint64           `json:"rx_good"`
+	RXBad   uint64           `json:"rx_bad"`
+	Traffic *TrafficCounters `json:"traffic,omitempty"`
 }
 
 type CounterReader interface {

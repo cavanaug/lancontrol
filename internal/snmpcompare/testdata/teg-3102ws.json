@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "device": {"brand":"TRENDnet","model":"TEG-3102WS","hardware":"v1.0R","firmware":"v1.00.16"},
+  "driver_revision":"synthetic",
+  "maximum_skew_ns":45000000000,
+  "port_map": {"9":{"native_if_index":113,"native_name":"FixtureSFP9"}},
+  "driver": {
+    "ports":[{"port":"9","enabled":true,"link_up":true,"negotiated":"10G Full","sfp_module":"fiber"}],
+    "final_ports":[{"port":"9","enabled":true,"link_up":true,"negotiated":"10G Full","sfp_module":"fiber"}]
+  },
+  "native": {
+    ".1.3.6.1.2.1.2":{"at":"2000-01-01T00:00:00Z","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.113","asn1":"INTEGER","value":"113"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.113","asn1":"Gauge32","value":"4294967295"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.113","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.113","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2000-01-01T00:00:00Z","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.113","asn1":"OCTET STRING","value":"4669787475726553465039"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.6.113","asn1":"Counter64","value":"4294967296"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.113","asn1":"Gauge32","value":"10000"}
+    ]}
+  },
+  "adapter": {
+    ".1.3.6.1.2.1.2":{"at":"2000-01-01T00:00:01Z","rows":[
+      {"oid":".1.3.6.1.2.1.2.2.1.1.9","asn1":"INTEGER","value":"9"},
+      {"oid":".1.3.6.1.2.1.2.2.1.2.9","asn1":"OCTET STRING","value":"39"},
+      {"oid":".1.3.6.1.2.1.2.2.1.5.9","asn1":"Gauge32","value":"4294967295"},
+      {"oid":".1.3.6.1.2.1.2.2.1.7.9","asn1":"INTEGER","value":"1"},
+      {"oid":".1.3.6.1.2.1.2.2.1.8.9","asn1":"INTEGER","value":"1"}
+    ]},
+    ".1.3.6.1.2.1.31.1.1":{"at":"2000-01-01T00:00:01Z","rows":[
+      {"oid":".1.3.6.1.2.1.31.1.1.1.1.9","asn1":"OCTET STRING","value":"39"},
+      {"oid":".1.3.6.1.2.1.31.1.1.1.15.9","asn1":"Gauge32","value":"10000"}
+    ]}
+  }
+}

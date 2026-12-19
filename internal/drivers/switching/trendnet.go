@@ -45,6 +45,10 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		services.IGMP, services.Loop = client, client
 		services.IGMPConfigRead, services.LoopConfigRead = client, client
 	}
+	if info.TrafficCounters {
+		services.TrafficCounters = client
+		services.CounterDiscards = true
+	}
 	if info.MACTable {
 		services.MAC = client
 	}
@@ -166,34 +170,42 @@ func (d *trendnetDevice) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	if err != nil {
 		return nil, trendnetError(err)
 	}
-	return trendnetVLANs(state), nil
+	return trendnetVLANs(state.VLANs), nil
 }
 
-func (d *trendnetDevice) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
-	state, err := d.client.Read(ctx)
+func (d *trendnetDevice) StaticVLANs(ctx context.Context) ([]switches.VLAN, error) {
+	vlans, err := d.client.StaticVLANs(ctx)
 	if err != nil {
 		return nil, trendnetError(err)
 	}
-	ports := make([]switches.PortVLAN, 0, len(state.Interfaces))
-	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
-		port := state.Interfaces[id]
+	return trendnetVLANs(vlans), nil
+}
+
+func (d *trendnetDevice) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
+	interfaces, err := d.client.PortVLANs(ctx)
+	if err != nil {
+		return nil, trendnetError(err)
+	}
+	ports := make([]switches.PortVLAN, 0, len(interfaces))
+	for _, id := range slices.Sorted(maps.Keys(interfaces)) {
+		port := interfaces[id]
 		ports = append(ports, switches.PortVLAN{Port: strconv.Itoa(port.Port), PVID: port.PVID, Admission: port.Admission})
 	}
 	return ports, nil
 }
 
 func (d *trendnetDevice) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
-	state, err := d.client.Read(ctx)
+	interfaces, err := d.client.PhysicalStatus(ctx)
 	if err != nil {
 		return nil, trendnetError(err)
 	}
-	return trendnetPortStatus(state), nil
+	return trendnetPortStatus(interfaces), nil
 }
 
-func trendnetPortStatus(state trendnet.State) []switches.PortStatus {
-	ports := make([]switches.PortStatus, 0, len(state.Interfaces))
-	for _, id := range slices.Sorted(maps.Keys(state.Interfaces)) {
-		port := state.Interfaces[id]
+func trendnetPortStatus(interfaces map[int]trendnet.Interface) []switches.PortStatus {
+	ports := make([]switches.PortStatus, 0, len(interfaces))
+	for _, id := range slices.Sorted(maps.Keys(interfaces)) {
+		port := interfaces[id]
 		iface := trendnetInterface(port)
 		ports = append(ports, switches.PortStatus{
 			Port: iface.Port, LinkUp: iface.LinkUp, Enabled: iface.Enabled, Description: iface.Description,
@@ -208,7 +220,7 @@ func (d *trendnetDevice) InterfaceDescriptions(ctx context.Context) ([]switches.
 	if err != nil {
 		return nil, trendnetError(err)
 	}
-	ports := trendnetPortStatus(state)
+	ports := trendnetPortStatus(state.Interfaces)
 	for _, lag := range state.LAGs {
 		description, err := state.LAGDescription(lag.ID)
 		if err != nil {
@@ -274,7 +286,7 @@ func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, err
 	for _, lag := range state.LAGs {
 		lags = append(lags, switches.AggregateFromLAG(trendnetLAG(lag)))
 	}
-	return switches.Inventory{VLANs: trendnetVLANs(state), Interfaces: ports, LAGs: lags}, nil
+	return switches.Inventory{VLANs: trendnetVLANs(state.VLANs), Interfaces: ports, LAGs: lags}, nil
 }
 
 func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
@@ -353,10 +365,10 @@ func normalizeChange[T, U any](change trendnet.Transition[T], normalize func(T) 
 	return result
 }
 
-func trendnetVLANs(state trendnet.State) []switches.VLAN {
-	vlans := make([]switches.VLAN, 0, len(state.VLANs))
-	for _, id := range slices.Sorted(maps.Keys(state.VLANs)) {
-		vlans = append(vlans, trendnetVLAN(state.VLANs[id]))
+func trendnetVLANs(rows map[int]trendnet.VLAN) []switches.VLAN {
+	vlans := make([]switches.VLAN, 0, len(rows))
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		vlans = append(vlans, trendnetVLAN(rows[id]))
 	}
 	return vlans
 }

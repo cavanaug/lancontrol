@@ -91,6 +91,10 @@ func (c *console) commandGroups() []commandGroup {
 	if s.Status != nil || s.LAG != nil {
 		interfaceStatus = bindRead(c, status, c, (*console).interfaceStatus, showPortStatus)
 	}
+	var discards switches.CounterReader
+	if s.CounterDiscards {
+		discards = s.TrafficCounters
+	}
 	return []commandGroup{
 		{
 			title: "Ports & VLANs",
@@ -180,6 +184,11 @@ func (c *console) commandGroups() []commandGroup {
 			title: "Monitoring, QoS & Power",
 			commands: []liveCommand{
 				bindRead(c, "show interfaces counters", s.Counters, switches.CounterReader.PortCounters, showPortCounters),
+				bindRead(c, "show interfaces counters errors", s.Counters, switches.CounterReader.PortCounters, showPortErrors),
+				bindRead(c, "show interfaces counters discards", discards, switches.CounterReader.PortCounters,
+					func(out io.Writer, ports []switches.PortCounters) error {
+						return showCounterPair(out, ports, "discards", func(d switches.TrafficDirection) *uint32 { return d.Discards })
+					}),
 				bindRead(c, "show monitor session", s.MirroringRead, switches.PortMirroringReader.PortMirroring, showMirrorSessions),
 				bindRead(c, "show storm-control", s.StormControlRead, switches.StormControlReader.StormControl, showStormControl),
 				bindRead(c, "show qos configuration", s.QoSGlobalRead, switches.QoSGlobalReader.QoSGlobal, showQoSGlobal),
@@ -206,6 +215,7 @@ func (c *console) commandGroups() []commandGroup {
 					func(out io.Writer, info switches.SystemInfo) error {
 						return showSystemInfo(out, c.device.Identity(), info, true)
 					}),
+				bindRead(c, "show snmp", s.SNMPRead, switches.SNMPReader.SNMPConfig, showSNMPConfig),
 				bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
 				bindRead(c, "show ipv6 interface", s.ManagementIPv6Read, switches.ManagementIPv6Reader.ManagementIPv6, showManagementIPv6),
 				{name: "write memory"},
@@ -214,6 +224,7 @@ func (c *console) commandGroups() []commandGroup {
 				{"Configure system name", systemFields&switches.SystemName != 0},
 				{"Configure system location", systemFields&switches.SystemLocation != 0},
 				{"Configure system contact", systemFields&switches.SystemContact != 0},
+				{"Provision a read-only SNMPv3 account", s.SNMPWrite != nil},
 				{"Preview management IPv4 changes", s.ManagementIPv4Plan != nil},
 				{"export config PATH", s.Backup != nil},
 				{"configure session [NAME]", c.canConfigure()},
@@ -480,7 +491,76 @@ func showPortCounters(out io.Writer, ports []switches.PortCounters) error {
 			strconv.FormatUint(port.TXGood, 10), strconv.FormatUint(port.TXBad, 10),
 			strconv.FormatUint(port.RXGood, 10), strconv.FormatUint(port.RXBad, 10))
 	}
+	if err := table.Flush(); err != nil {
+		return err
+	}
+	hasPackets := func(d switches.TrafficDirection) bool {
+		return d.Octets != nil || d.HCOctets != nil || d.Unicast != nil || d.NonUnicast != nil ||
+			d.Multicast != nil || d.Broadcast != nil
+	}
+	if !slices.ContainsFunc(ports, func(port switches.PortCounters) bool {
+		return port.Traffic != nil && (hasPackets(port.Traffic.In) || hasPackets(port.Traffic.Out))
+	}) {
+		return nil
+	}
+	if _, err := fmt.Fprintln(out); err != nil {
+		return err
+	}
+	details := shellio.NewTable(out, "Port", "Direction", "Octets (32-bit)", "Octets (64-bit)",
+		"Unicast packets", "Non-unicast packets", "Multicast packets", "Broadcast packets")
+	for column := 2; column < 8; column++ {
+		details.Column(column, shellio.Number)
+	}
+	for _, port := range ports {
+		if port.Traffic == nil {
+			continue
+		}
+		for _, direction := range []struct {
+			name string
+			data switches.TrafficDirection
+		}{{"In", port.Traffic.In}, {"Out", port.Traffic.Out}} {
+			data := direction.data
+			details.Row(port.Port, direction.name, formatCounter(data.Octets), formatCounter(data.HCOctets),
+				formatCounter(data.Unicast), formatCounter(data.NonUnicast), formatCounter(data.Multicast), formatCounter(data.Broadcast))
+		}
+	}
+	return details.Flush()
+}
+
+func showPortErrors(out io.Writer, ports []switches.PortCounters) error {
+	if slices.ContainsFunc(ports, func(port switches.PortCounters) bool {
+		return port.Traffic != nil && (port.Traffic.In.Errors != nil || port.Traffic.Out.Errors != nil)
+	}) {
+		return showCounterPair(out, ports, "errors", func(d switches.TrafficDirection) *uint32 { return d.Errors })
+	}
+	table := shellio.NewTable(out, "Port", "RX bad packets", "TX bad packets")
+	table.Column(1, shellio.Number)
+	table.Column(2, shellio.Number)
+	for _, port := range ports {
+		table.Row(port.Port, strconv.FormatUint(port.RXBad, 10), strconv.FormatUint(port.TXBad, 10))
+	}
 	return table.Flush()
+}
+
+func showCounterPair(out io.Writer, ports []switches.PortCounters, name string, field func(switches.TrafficDirection) *uint32) error {
+	table := shellio.NewTable(out, "Port", "In "+name, "Out "+name)
+	table.Column(1, shellio.Number)
+	table.Column(2, shellio.Number)
+	for _, port := range ports {
+		var incoming, outgoing *uint32
+		if port.Traffic != nil {
+			incoming, outgoing = field(port.Traffic.In), field(port.Traffic.Out)
+		}
+		table.Row(port.Port, formatCounter(incoming), formatCounter(outgoing))
+	}
+	return table.Flush()
+}
+
+func formatCounter[T uint32 | uint64](value *T) string {
+	if value == nil {
+		return "-"
+	}
+	return strconv.FormatUint(uint64(*value), 10)
 }
 
 func showMAC(out io.Writer, entries []switches.MACEntry) error {

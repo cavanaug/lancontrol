@@ -52,6 +52,10 @@ func (c *Client) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 	return nonNil(rows), err
 }
 
+func (c *Client) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
+	return readService(ctx, c.connection.PortVLAN, switches.PortVLANReader.PortVLANs)
+}
+
 type InterfaceStatus struct {
 	Port        string  `json:"port"`
 	Admin       string  `json:"admin,omitempty"`
@@ -89,6 +93,11 @@ func (c *Client) InterfaceStatus(ctx context.Context) ([]InterfaceStatus, error)
 
 func (c *Client) InterfaceCounters(ctx context.Context) ([]switches.PortCounters, error) {
 	rows, err := readService(ctx, c.connection.Counters, switches.CounterReader.PortCounters)
+	return nonNil(rows), err
+}
+
+func (c *Client) InterfaceTrafficCounters(ctx context.Context) ([]switches.PortCounters, error) {
+	rows, err := readService(ctx, c.connection.TrafficCounters, switches.CounterReader.PortCounters)
 	return nonNil(rows), err
 }
 

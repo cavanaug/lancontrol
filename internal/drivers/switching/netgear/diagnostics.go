@@ -85,6 +85,7 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		}
 		out[i] = switches.PortCounters{
 			Port: d.portLabels[i], Link: link, TXGood: *row.TXGood, TXBad: *row.TXBad, RXGood: *row.RXGood, RXBad: *row.RXBad,
+			Traffic: switches.TrafficErrorTotals(*row.RXBad, *row.TXBad),
 		}
 	}
 	return out, nil

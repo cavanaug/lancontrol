@@ -35,6 +35,7 @@ type device struct {
 	mu                  sync.RWMutex
 	token               string
 	writeUI             bool
+	trafficCounters     bool
 	layer2DraftWrites   bool
 	systemSettingsWrite bool
 	mac                 string
@@ -56,6 +57,10 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	client.Jar = nil // The browser's REST session uses a bearer token.
 	d := &device{origin: origin, client: client}
+	return d.open(ctx, credentials, candidates)
+}
+
+func (d *device) open(ctx context.Context, credentials switches.Credentials, candidates []profile) (*switches.Connection, error) {
 	connected := false
 	defer func() {
 		if !connected {
@@ -84,6 +89,11 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	var capabilityErr error
 	p := d.profile
+	d.trafficCounters = p.hasTrafficCounters() && exactProtocol
+	if d.trafficCounters {
+		services.TrafficCounters = d
+		services.CounterDiscards = true
+	}
 	if (p.model == "TEG-3102WS" || p.model == "TPE-3102WS") && p.firmware == "v1.00.16" {
 		services.ManagementUplink = d
 	}
@@ -108,6 +118,12 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 				d.systemSettingsWrite = d.mac != "" && !webmgmt.VerifiedOnly(ctx)
 				if d.systemSettingsWrite {
 					services.SystemSettingsWrite = d
+				}
+			}
+			if d.hasStockSystemReads() {
+				services.SNMPRead = d
+				if d.canProvisionSNMP(ctx) {
+					services.SNMPWrite = d
 				}
 			}
 			if d.hasStockLayer2Reads() {

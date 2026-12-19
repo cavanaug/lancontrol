@@ -16,13 +16,23 @@ import (
 func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
 	var reply struct {
 		Rows []struct {
-			ID        int    `json:"portNo"`
-			RXUnicast string `json:"rx_unicast_frames"`
-			RXOther   string `json:"rx_non_unicast_frames"`
-			RXError   string `json:"rx_error_frames"`
-			TXUnicast string `json:"tx_unicast_frames"`
-			TXOther   string `json:"tx_non_unicast_frames"`
-			TXError   string `json:"tx_error_frames"`
+			ID          int    `json:"portNo"`
+			RXOctets    string `json:"rx_octets"`
+			RXHCOctets  string `json:"rx_64_octets"`
+			RXUnicast   string `json:"rx_unicast_frames"`
+			RXOther     string `json:"rx_non_unicast_frames"`
+			RXMulticast string `json:"rx_multicast_frames"`
+			RXBroadcast string `json:"rx_broadcast_frames"`
+			RXDiscard   string `json:"rx_discard_frames"`
+			RXError     string `json:"rx_error_frames"`
+			TXOctets    string `json:"tx_octets"`
+			TXHCOctets  string `json:"tx_64_octets"`
+			TXUnicast   string `json:"tx_unicast_frames"`
+			TXOther     string `json:"tx_non_unicast_frames"`
+			TXMulticast string `json:"tx_multicast_frames"`
+			TXBroadcast string `json:"tx_broadcast_frames"`
+			TXDiscard   string `json:"tx_discard_frames"`
+			TXError     string `json:"tx_error_frames"`
 		} `json:"portStats"`
 	}
 	if err := d.get(ctx, "/api/ports/statistics/", &reply); err != nil {
@@ -51,6 +61,18 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 			link = "Up"
 		}
 		out[row.ID-1] = switches.PortCounters{Port: strconv.Itoa(row.ID), Link: link, RXGood: rx, RXBad: rxBad, TXGood: tx, TXBad: txBad}
+		// The qualified stock UIs distinguish the *_64_octets
+		// fields (HCInCount/HCOutCount) from its ordinary octet counters.
+		if d.trafficCounters {
+			incoming, outgoing := restOctets(row.RXOctets, row.RXHCOctets), restOctets(row.TXOctets, row.TXHCOctets)
+			incoming.Unicast, outgoing.Unicast = switches.ParseCounter32(row.RXUnicast), switches.ParseCounter32(row.TXUnicast)
+			incoming.NonUnicast, outgoing.NonUnicast = switches.ParseCounter32(row.RXOther), switches.ParseCounter32(row.TXOther)
+			incoming.Multicast, outgoing.Multicast = switches.ParseCounter32(row.RXMulticast), switches.ParseCounter32(row.TXMulticast)
+			incoming.Broadcast, outgoing.Broadcast = switches.ParseCounter32(row.RXBroadcast), switches.ParseCounter32(row.TXBroadcast)
+			incoming.Discards, outgoing.Discards = switches.ParseCounter32(row.RXDiscard), switches.ParseCounter32(row.TXDiscard)
+			incoming.Errors, outgoing.Errors = switches.ParseCounter32(row.RXError), switches.ParseCounter32(row.TXError)
+			out[row.ID-1].Traffic = &switches.TrafficCounters{In: incoming, Out: outgoing}
+		}
 	}
 	for _, row := range out {
 		if row.Port == "" {
@@ -58,6 +80,13 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		}
 	}
 	return out, nil
+}
+
+func restOctets(octets, highCapacity string) switches.TrafficDirection {
+	if value, err := strconv.ParseUint(highCapacity, 10, 64); err == nil {
+		return switches.TrafficDirection{HCOctets: &value, Octets: new(uint32(value))}
+	}
+	return switches.TrafficDirection{Octets: switches.ParseCounter32(octets)}
 }
 
 func frameCounts(unicast, other, failures string) (good, bad uint64, ok bool) {

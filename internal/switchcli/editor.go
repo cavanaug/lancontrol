@@ -64,7 +64,7 @@ func (c *console) prompt() string {
 
 func (c *console) readLine(ctx context.Context, prompt string) (string, error) {
 	if c.editor != nil {
-		return c.editor.ReadLine(ctx, prompt)
+		return c.editor.ReadLineFiltered(ctx, prompt, snmpHistoryAllowed)
 	}
 	if prompt != "" {
 		fmt.Fprint(c.out, prompt)
