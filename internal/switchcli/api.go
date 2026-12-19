@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/firmware"
@@ -24,22 +24,20 @@ const (
 var errAPIReported = errors.New("automation request failed")
 
 const apiUsage = `Usage:
-  switchctl api RESOURCE --host HOST [--username USER] [--allow-http] [--verified-only]
-  switchctl api RESOURCE --host HOST -X {POST|PATCH|DELETE} --input - {--dry-run|--apply} < mutation.json
+  switchctl api get /RESOURCE --host HOST [--username USER] [--allow-http] [--verified-only]
+  switchctl api {post|patch|delete} /RESOURCE --host HOST {--dry-run|--apply} [--data JSON | --data-file FILE]
+  switchctl api openapi
 
-Use POST to create, PATCH to update or enable, and DELETE to delete.
--X is short for --method.
-RESOURCE and the method must match the mutation JSON. Reads default to GET.
-The legacy form without RESOURCE or -X still accepts JSON on stdin.
-Bare hosts detect HTTP or HTTPS. An explicit URL forces its scheme.
-Set SWITCHCTL_PASSWORD for password-authenticated targets.
-OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
-JetStream local replay uses jetstream-fixture:///absolute/directory.
-Use --verified-only to exclude draft profiles and local replay.`
+Use -d for --data, or --data-file - to read a request object from stdin.
+Encode slash in an interface ID as %2F, for example /interfaces/1%2F0%2F7.
+Set SWITCHCTL_PASSWORD for password-authenticated targets. Use an ssh://
+target and SSH keys on OpenWrt. See api openapi for paths and payloads.
+`
 
 type apiFailure struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Outcome string `json:"outcome,omitempty"`
 }
 
 func (e *apiFailure) Error() string { return e.Message }
@@ -51,11 +49,25 @@ type apiEnvelope struct {
 	Warnings []portAdvisory `json:"warnings,omitempty"`
 }
 
+type apiChange struct {
+	Changed     bool  `json:"changed"`
+	DryRun      bool  `json:"dry_run"`
+	WouldChange *bool `json:"would_change,omitempty"`
+	Before      any   `json:"before"`
+	After       any   `json:"after"`
+}
+
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	if asksForHelp(args) || len(args) == 2 && !strings.HasPrefix(args[0], "-") && asksForHelp(args[1:]) {
-		help := apiUsage + "\n\nReadable resources: " + strings.Join(slices.Sorted(maps.Keys(apiReads)), ", ") +
-			"\nWritable resources: " + strings.Join(slices.Sorted(maps.Keys(apiWrites)), ", ") + "\n"
-		_, err := io.WriteString(out, help)
+	if asksForHelp(args) {
+		_, err := io.WriteString(out, apiUsage)
+		return err
+	}
+	if len(args) == 1 && args[0] == "openapi" {
+		spec, err := apiOpenAPI(apiOperations())
+		if err != nil {
+			return writeAPIResponse(out, nil, err)
+		}
+		_, err = out.Write(spec)
 		return err
 	}
 	var warnings []portAdvisory
@@ -81,45 +93,46 @@ func writeAPIResponse(out io.Writer, data any, err error, warnings ...portAdviso
 }
 
 func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(portAdvisory)) (any, error) {
-	var operation string
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		operation, args = args[0], args[1:]
+	if len(args) < 2 {
+		return nil, invalidAPI("provide a method and resource path; see api --help")
 	}
-	config, dryRun, method, err := parseAPIFlags(operation, args)
+	route, id, err := findAPIRoute(args[0], args[1])
+	if err != nil {
+		return nil, err
+	}
+	options, err := parseAPIFlags(route, args[2:])
 	if err != nil {
 		return nil, err
 	}
 	var request switchclient.Mutation
-	routedWrite := method != "" && method != "GET"
-	if routedWrite || isAPIMutation(operation) {
-		request, err = readAPIInput(in)
+	if route.WriteResource != "" {
+		if route.PreviewOnly && !options.dryRun {
+			return nil, switchclient.ErrUnsupported
+		}
+		request, err = readAPIMutation(route, id, options, in)
 		if err != nil {
 			return nil, err
 		}
-		if routedWrite && !matchesSwitchRoute(operation, method, request) {
-			return nil, invalidAPI("resource and method must match the mutation document")
-		}
-		operation = ""
 	}
-	config.Password = os.Getenv("SWITCHCTL_PASSWORD")
-	if config.Password == "" && switching.RequiresPassword(config.Host) {
+	options.config.Password = os.Getenv("SWITCHCTL_PASSWORD")
+	if options.config.Password == "" && switching.RequiresPassword(options.config.Host) {
 		return nil, invalidAPI("set SWITCHCTL_PASSWORD in the environment")
 	}
-	client, err := switchclient.Connect(ctx, config)
+	client, err := switchclient.Connect(ctx, options.config)
 	if err != nil {
 		return nil, err
 	}
 	defer client.Close()
-	if read := apiReads[operation]; read != nil {
-		return read(client, ctx)
+	if route.read != nil {
+		return route.read(client, ctx, id)
 	}
 	ports := client.LiveMutationPorts(ctx, request)
 	run := client.Apply
-	if dryRun {
+	if options.dryRun {
 		run = client.Plan
 	}
 	result, err := run(ctx, request)
-	if result.Changed || !dryRun && errors.Is(err, switchclient.ErrApplyUncertain) {
+	if result.Changed || !options.dryRun && errors.Is(err, switchclient.ErrApplyUncertain) {
 		if len(ports) != 0 {
 			warn(portWarning(ports))
 		}
@@ -127,153 +140,144 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 			warn(forcePortAdvisory(request.Interface.Port))
 		}
 	}
-	return result, err
-}
-
-func isAPIMutation(operation string) bool {
-	return operation == "" || operation == "plan" || operation == "apply"
-}
-
-func matchesSwitchRoute(resource, method string, request switchclient.Mutation) bool {
-	route, ok := apiWrites[resource]
-	if !ok || route.bodyKey != request.Resource {
-		return false
+	change := apiChange{Changed: result.Changed, Before: result.Before, After: result.After, DryRun: options.dryRun}
+	if options.dryRun {
+		change.Changed, change.WouldChange = false, &result.Changed
 	}
-	switch request.Action {
-	case "create":
-		return method == "POST"
-	case "delete":
-		return method == "DELETE"
-	default:
-		return method == "PATCH"
-	}
+	return change, err
 }
 
-func parseAPIFlags(operation string, args []string) (switchclient.Config, bool, string, error) {
-	var config switchclient.Config
-	var input, method string
+type apiOptions struct {
+	config   switchclient.Config
+	dryRun   bool
+	data     string
+	dataFile string
+}
+
+func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
+	var options apiOptions
 	seen := make(map[string]bool)
 	for len(args) > 0 {
 		key, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
-		if key == "-X" {
-			key = "--method"
+		if key == "-d" {
+			key = "--data"
 		}
 		if seen[key] {
-			return config, false, "", invalidAPI("each automation flag can be supplied only once")
+			return options, invalidAPI("each automation flag can be supplied only once")
 		}
 		seen[key] = true
 		switch key {
-		case "--host", "--username", "--input", "--method":
+		case "--host", "--username", "--data", "--data-file":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-					return config, false, "", invalidAPI("expected a value for the automation flag")
+					return options, invalidAPI("expected a value for the automation flag")
 				}
 				value, args = args[0], args[1:]
 			}
+			if strings.TrimSpace(value) == "" {
+				return options, invalidAPI("automation flag values cannot be empty")
+			}
 			switch key {
 			case "--host":
-				config.Host = value
+				options.config.Host = value
 			case "--username":
-				config.Username = value
-			case "--input":
-				input = value
-			case "--method":
-				method = value
+				options.config.Username = value
+			case "--data":
+				options.data = value
+			case "--data-file":
+				options.dataFile = value
 			}
-		case "--allow-http", "--apply", "--dry-run", "--verified-only":
+		case "--allow-http", "--verified-only", "--dry-run", "--apply":
 			if inline {
-				return config, false, "", invalidAPI("automation toggle flags do not take values")
+				return options, invalidAPI("automation toggle flags do not take values")
 			}
 		default:
-			return config, false, "", invalidAPI("unrecognized automation flag or argument")
+			return options, invalidAPI("unrecognized automation flag or argument")
 		}
 	}
-	config.AllowHTTP = seen["--allow-http"]
-	config.VerifiedOnly = seen["--verified-only"]
-	if strings.TrimSpace(config.Host) == "" {
-		return config, false, "", invalidAPI("--host is required")
+	options.config.AllowHTTP = seen["--allow-http"]
+	options.config.VerifiedOnly = seen["--verified-only"]
+	options.dryRun = seen["--dry-run"]
+	if !seen["--host"] {
+		return options, invalidAPI("--host is required")
 	}
-	if seen["--method"] {
-		switch method {
-		case "GET":
-			if isAPIMutation(operation) {
-				return config, false, "", invalidAPI("GET requires a readable resource")
-			}
-		case "POST", "PATCH", "DELETE":
-			if _, ok := apiWrites[operation]; !ok || input != "-" || seen["--dry-run"] == seen["--apply"] {
-				return config, false, "", invalidAPI("writes require a writable resource, --input -, and exactly one of --dry-run or --apply")
-			}
-			return config, seen["--dry-run"], method, nil
-		default:
-			return config, false, "", invalidAPI("method must be GET, POST, PATCH, or DELETE")
+	if route.WriteResource == "" {
+		if seen["--data"] || seen["--data-file"] || options.dryRun || seen["--apply"] {
+			return options, invalidAPI("GET does not accept request data or mutation flags")
 		}
+		return options, nil
 	}
-	switch operation {
-	case "plan", "apply":
-		if input != "-" {
-			return config, false, "", invalidAPI("plan and apply require --input -")
-		}
-		if seen["--dry-run"] || (operation == "apply") != seen["--apply"] {
-			return config, false, "", invalidAPI("legacy mutations require plan or apply --apply; use api --dry-run for previews")
-		}
-	case "":
-		if (seen["--input"] && input != "-") || seen["--apply"] {
-			return config, false, "", invalidAPI("send the mutation on stdin; use --dry-run to preview")
-		}
-	default:
-		if apiReads[operation] == nil {
-			return config, false, "", invalidAPI("unknown resource; see api --help")
-		}
-		if seen["--input"] || seen["--apply"] || seen["--dry-run"] {
-			return config, false, "", invalidAPI("mutation flags require a mutation request")
-		}
+	if options.dryRun == seen["--apply"] {
+		return options, invalidAPI("mutations require exactly one of --dry-run or --apply")
 	}
-	return config, operation == "plan" || seen["--dry-run"], method, nil
+	if route.BodyRequired && seen["--data"] == seen["--data-file"] {
+		return options, invalidAPI("provide one JSON object with --data or --data-file")
+	}
+	if !route.BodyRequired && (seen["--data"] || seen["--data-file"]) {
+		return options, invalidAPI("this operation does not accept request data")
+	}
+	return options, nil
 }
 
-func readAPIInput(in io.Reader) (switchclient.Mutation, error) {
-	var wire struct {
-		Version int `json:"api_version"`
-		switchclient.Mutation
-	}
-	data, err := io.ReadAll(io.LimitReader(in, maxAPIInput+1))
-	if err != nil || len(data) > maxAPIInput {
-		return wire.Mutation, invalidAPI("could not read the request or its size exceeds 64 KiB")
-	}
-	keys := []string{"api_version", "resource", "action"}
-	for _, route := range apiWrites {
-		keys = append(keys, route.bodyKey)
-	}
-	fields, err := apiObject(data, keys...)
-	if err != nil {
-		return wire.Mutation, err
-	}
-	for _, route := range apiWrites {
-		if setting, ok := fields[route.bodyKey]; ok {
-			nested, err := apiObject(setting, route.fields...)
+func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader) (switchclient.Mutation, error) {
+	var request switchclient.Mutation
+	fields := make(map[string]json.RawMessage)
+	if route.BodyRequired {
+		switch options.dataFile {
+		case "":
+			in = strings.NewReader(options.data)
+		case "-":
+		default:
+			file, err := os.Open(options.dataFile)
 			if err != nil {
-				return wire.Mutation, err
+				return request, invalidAPI("could not open the JSON data file")
 			}
-			for scope, scopeFields := range nestedWriteFields[route.bodyKey] {
-				if value, exists := nested[scope]; exists {
-					if _, err := apiObject(value, scopeFields...); err != nil {
-						return wire.Mutation, err
-					}
+			defer file.Close()
+			in = file
+		}
+		data, err := io.ReadAll(io.LimitReader(in, maxAPIInput+1))
+		if err != nil || len(data) > maxAPIInput {
+			return request, invalidAPI("could not read the request or its size exceeds 64 KiB")
+		}
+		if !utf8.Valid(data) {
+			return request, invalidAPI("request data must be UTF-8 JSON")
+		}
+		allowed := slices.DeleteFunc(slices.Clone(apiWriteFields[route.WriteResource]), func(key string) bool {
+			return key == route.IDField
+		})
+		fields, err = apiObject(data, allowed...)
+		if err != nil {
+			return request, err
+		}
+		if len(fields) == 0 {
+			return request, invalidAPI("provide at least one writable resource field")
+		}
+		for scope, scopeFields := range nestedWriteFields[route.WriteResource] {
+			if value, exists := fields[scope]; exists {
+				if _, err := apiObject(value, scopeFields...); err != nil {
+					return request, err
 				}
 			}
 		}
 	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return wire.Mutation, invalidAPI("invalid automation request field types")
+	if route.IDField != "" {
+		value := json.RawMessage(id) // Numeric IDs have already been validated.
+		if route.IDType != "integer" {
+			value, _ = json.Marshal(id)
+		}
+		fields[route.IDField] = value
 	}
-	if wire.Version != apiVersion {
-		return wire.Mutation, invalidAPI("request must specify api_version 1")
+	// Route data supplies the internal typed intent envelope; callers cannot
+	// supply or override the resource, action, or ID inferred from the path.
+	wire, err := json.Marshal(map[string]any{"resource": route.WriteResource, "action": route.Action, route.WriteResource: fields})
+	if err != nil || json.Unmarshal(wire, &request) != nil {
+		return request, invalidAPI("invalid automation request field types")
 	}
-	if err := switchclient.ValidateMutation(wire.Mutation); err != nil {
-		return wire.Mutation, invalidAPI("expected one valid resource change")
+	if err := switchclient.ValidateMutation(request); err != nil {
+		return request, invalidAPI("expected one valid resource change")
 	}
-	return wire.Mutation, nil
+	return request, nil
 }
 
 // Reject duplicate keys, unknown fields, and null instead of letting the JSON
@@ -326,7 +330,7 @@ func reportAPIError(err error) *apiFailure {
 	case errors.As(err, &outdated):
 		return &apiFailure{Code: "unsupported", Message: outdated.Error()}
 	case errors.Is(err, switchclient.ErrApplyUncertain):
-		return &apiFailure{Code: "apply_uncertain", Message: "A switch write was attempted. Reread running state before retrying."}
+		return &apiFailure{Code: "apply_uncertain", Outcome: "unknown", Message: "A switch write was attempted. Reread running state before retrying."}
 	case errors.Is(err, switchclient.ErrInvalidRequest):
 		return invalidAPI("invalid host, credentials configuration, or resource fields")
 	case errors.Is(err, switchclient.ErrNotFound):

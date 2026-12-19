@@ -1,0 +1,97 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "switchctl Automation API",
+    "version": "1.0.0",
+    "description": "Local process API for one selected switch. There is no HTTP listener; OpenAPI's implicit relative server is not a usable endpoint. GET /capabilities reports device-specific support for operations described here."
+  },
+  "x-switchctl-transport": {
+    "type": "process",
+    "executable": "switchctl",
+    "argv": ["api", "{method-lowercase}", "{resource-path}"],
+    "target": {
+      "required": ["--host", "{host}"],
+      "optional": [["--username", "{username}"], ["--allow-http"], ["--verified-only"]],
+      "description": "Append these flags after the resource path. Use one host or explicit transport URL per invocation."
+    },
+    "credentials": {
+      "passwordEnvironmentVariable": "SWITCHCTL_PASSWORD",
+      "ssh": "Use the configured SSH key and host key verification for SSH targets.",
+      "description": "Pass passwords in the child process environment, never in argv or resource paths. Some profiles require --username."
+    },
+    "pathEncoding": {
+      "description": "Percent-encode each identifier as one UTF-8 path segment. Use %2F for a slash within an identifier; the CLI splits at literal slash separators and decodes each segment exactly once. Use %25 for a literal percent sign. Integer IDs use positive decimal digits without a sign or leading zeros. Do not use empty segments, dot segments, query strings, or fragments.",
+      "example": "/interfaces/Gi1%2F0%2F9/counters"
+    },
+    "requestBody": {
+      "mediaType": "application/json",
+      "flags": {
+        "inline": [["--data", "{json}"], ["-d", "{json}"]],
+        "file": ["--data-file", "{file-path}"],
+        "stdin": ["--data-file", "-"]
+      },
+      "description": "Append exactly one input source for a required request body. Pass the inline JSON as one argument or write it to the supplied file or stdin. Use one UTF-8 JSON object up to 64 KiB. Omit input flags for an operation without a request body. Reject duplicate or unknown fields and use non-null values unless a field explicitly allows null."
+    },
+    "mutation": {
+      "apply": ["--apply"],
+      "preview": ["--dry-run"],
+      "description": "Append exactly one of these flags for a write. Operations marked x-switchctl-preview-only accept only --dry-run. PATCH changes only supplied fields; a supplied membership list replaces that list, including clearing it with an empty list where supported."
+    },
+    "status": {
+      "stdout": "One JSON envelope per completed API invocation.",
+      "stderr": "Diagnostics only; do not parse stderr to determine the result.",
+      "exitCodes": {"success": 0, "failure": 1},
+      "description": "OpenAPI response keys are logical status labels. They are neither HTTP responses nor numeric fields in the envelope. Use the exit code and error.code. A launch failure, interruption, or stdout failure can prevent delivery of the envelope."
+    },
+    "examples": [
+      {"argv": ["api", "get", "/interfaces/Gi1%2F0%2F9/counters", "--host", "{host}"]},
+      {"argv": ["api", "post", "/vlans", "--host", "{host}", "--dry-run", "--data-file", "-"], "stdin": {"vlan_id": 50, "name": "GUEST"}}
+    ]
+  },
+  "components": {
+    "schemas": {
+      "change": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["changed", "dry_run", "before", "after"],
+        "properties": {
+          "changed": {"type": "boolean", "description": "Whether an applied, verified change altered the device."},
+          "dry_run": {"type": "boolean"},
+          "would_change": {"type": "boolean", "description": "Whether a preview found a change to make."},
+          "before": {"description": "State before the operation; null when no prior resource exists."},
+          "after": {"description": "Verified resulting state, or planned state for a preview; null when the resulting resource is absent."}
+        },
+        "if": {"properties": {"dry_run": {"const": true}}},
+        "then": {"required": ["would_change"], "properties": {"changed": {"const": false}}},
+        "else": {"not": {"required": ["would_change"]}}
+      },
+      "error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": {"type": "string", "enum": ["invalid_request", "not_found", "method_not_allowed", "unsupported", "unavailable", "conflict", "apply_uncertain"]},
+          "message": {"type": "string"},
+          "outcome": {"const": "unknown"}
+        },
+        "if": {"properties": {"code": {"const": "apply_uncertain"}}},
+        "then": {"required": ["outcome"]},
+        "else": {"not": {"required": ["outcome"]}}
+      },
+      "warnings": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message", "ports"],
+          "properties": {
+            "code": {"enum": ["live_port_change", "management_uplink_override"]},
+            "message": {"type": "string"},
+            "ports": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}
+          }
+        }
+      }
+    }
+  }
+}

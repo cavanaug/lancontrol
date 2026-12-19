@@ -194,9 +194,9 @@ creates a draft GitHub release only if all three jobs pass. Review the
 draft and publish it manually. Review the release notes before publishing,
 including any changes to the supported firmware or JSON API.
 
-The draft includes all three platform archives, a release `SHA256SUMS`
-file, and `switchctl-source.tar.gz` with the corresponding source and
-vendored Go dependencies from that revision. Each platform archive contains
+The draft includes the platform archives, the generated `switchctl-openapi.json`
+contract, a release `SHA256SUMS` file, and `switchctl-source.tar.gz` with the
+corresponding source and vendored Go dependencies. Each platform archive contains
 the binary, project license, and third-party notices. The separately
 downloaded `libscrapli` asset is not included. To build from the source
 archive without fetching Go dependencies, run `go build -mod=vendor ./cmd/switchctl`

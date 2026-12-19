@@ -44,8 +44,7 @@ func TestSystemSettingsCommandsMatchAPIIntents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wire := `{"api_version":1,"resource":"system_settings","action":"update","system_settings":` + tc.fields + `}`
-			api, err := readAPIInput(strings.NewReader(wire))
+			api, err := decodeTestIntent("patch", "/system", tc.fields)
 			if err != nil || !reflect.DeepEqual(command, api) {
 				t.Fatalf("command=%+v, API=%+v, err=%v", command, api, err)
 			}

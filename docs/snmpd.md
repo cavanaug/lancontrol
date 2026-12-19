@@ -233,8 +233,8 @@ when its negotiated status explicitly includes half or full duplex.
 
 ### Interface traffic measurements
 
-The daemon reads the same typed `interface_counters` data exposed by the JSON
-API and `show interfaces counters`. The shell also has `show interfaces
+The daemon reads the same typed counter data exposed by `api get
+/interface-counters` and `show interfaces counters`. The shell also has `show interfaces
 counters errors` and `show interfaces counters discards`. An SNMP GET for
 interface status alone does not trigger a counter read.
 

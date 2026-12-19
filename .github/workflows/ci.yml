@@ -98,7 +98,7 @@ jobs:
             [[ "$version_output" =~ ^switchctl\ v[0-9]+\.[0-9]+\.[0-9]+\+dev$ ]]
           fi
           status=0
-          env -u SWITCHCTL_PASSWORD dist/switchctl api device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
+          env -u SWITCHCTL_PASSWORD dist/switchctl api get /device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
           test "$status" = 1
           jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
             "$RUNNER_TEMP/switchctl-response.json"
@@ -162,13 +162,20 @@ jobs:
           for name in switchctl wifictl switchctl-snmpd; do
             archive="$RUNNER_TEMP/$name-$TARGET.tar.gz"
             members=$(tar -tzf "$archive")
-            test "$members" = "$(printf '%s\n' "$name" LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS)"
+            files=("$name" LICENSE THIRD-PARTY-NOTICES.txt)
+            if [[ "$name" == switchctl ]]; then
+              files+=(switchctl-openapi.json)
+            fi
+            test "$members" = "$(printf '%s\n' "${files[@]}" SHA256SUMS)"
             unpacked=$(mktemp -d "$RUNNER_TEMP/$name.XXXXXX")
             tar -xzf "$archive" -C "$unpacked"
             (
               cd "$unpacked"
               test -x "$name"
-              "${checksum[@]}" "$name" LICENSE THIRD-PARTY-NOTICES.txt | diff - SHA256SUMS
+              "${checksum[@]}" "${files[@]}" | diff - SHA256SUMS
+              if [[ "$name" == switchctl ]]; then
+                "./$name" api openapi | diff - switchctl-openapi.json
+              fi
             )
           done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -281,12 +288,13 @@ jobs:
           git archive HEAD | tar -xf - -C "$src"
           go mod vendor -o "$src/vendor"
           tar -C "$RUNNER_TEMP" -czf dist/switchctl-source.tar.gz "switchctl-$TAG"
+          tar -xOf dist/switchctl-linux-amd64.tar.gz switchctl-openapi.json > dist/switchctl-openapi.json
           (
             cd dist
             sha256sum switchctl-linux-amd64.tar.gz switchctl-linux-arm64.tar.gz \
               switchctl-darwin-arm64.tar.gz switchctl-snmpd-linux-amd64.tar.gz \
               switchctl-snmpd-linux-arm64.tar.gz switchctl-snmpd-darwin-arm64.tar.gz \
-              switchctl-source.tar.gz > SHA256SUMS
+              switchctl-source.tar.gz switchctl-openapi.json > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - name: Create the draft
@@ -299,4 +307,4 @@ jobs:
             dist/switchctl-linux-amd64.tar.gz dist/switchctl-linux-arm64.tar.gz \
             dist/switchctl-darwin-arm64.tar.gz dist/switchctl-snmpd-linux-amd64.tar.gz \
             dist/switchctl-snmpd-linux-arm64.tar.gz dist/switchctl-snmpd-darwin-arm64.tar.gz \
-            dist/switchctl-source.tar.gz dist/SHA256SUMS
+            dist/switchctl-source.tar.gz dist/switchctl-openapi.json dist/SHA256SUMS

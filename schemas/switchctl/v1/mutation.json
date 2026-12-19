@@ -1,13 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "switchctl API v1 mutation",
-  "description": "One resource intent. The CLI also checks device support, live state, and address validity.",
+  "title": "switchctl internal mutation intents",
+  "description": "Internal intent fields and action constraints used to project public request schemas. Resource-path callers supply only the projected fields published by switchctl api openapi.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["api_version", "resource", "action"],
-  "maxProperties": 4,
+  "required": ["resource", "action"],
+  "maxProperties": 3,
   "properties": {
-    "api_version": {"const": 1},
     "resource": {"enum": [
       "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4", "lldp", "storm_control", "qos_ports",
       "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "lacp", "lacp_ports", "igmp_config", "mld_config",
@@ -309,7 +308,14 @@
         "tx_source_ports": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/port_id"}}
       },
       "if": {"required": ["enabled"], "properties": {"enabled": {"const": false}}},
-      "then": {"maxProperties": 2}
+      "then": {
+        "properties": {
+          "destination_ingress": false,
+          "destination_port": false,
+          "rx_source_ports": false,
+          "tx_source_ports": false
+        }
+      }
     },
     "poe_port": {
       "type": "object", "required": ["port"], "minProperties": 2, "additionalProperties": false,

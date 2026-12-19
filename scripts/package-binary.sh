@@ -28,6 +28,11 @@ trap 'rm -rf -- "$work"' EXIT
 
 cp "$binary" "$work/$name"
 cp LICENSE "$work/"
+files=("$name" LICENSE THIRD-PARTY-NOTICES.txt)
+if [[ $name == switchctl ]]; then
+  "$work/$name" api openapi > "$work/switchctl-openapi.json"
+  files+=(switchctl-openapi.json)
+fi
 if [[ $name == switchctl-snmpd ]]; then
   mkdir -p "$work/third_party/gosnmpserver"
   cp "$snmpd_license" "$work/$snmpd_license"
@@ -50,9 +55,9 @@ go mod vendor -o "$work/vendor"
     done > THIRD-PARTY-NOTICES.txt
   test -s THIRD-PARTY-NOTICES.txt
   if command -v sha256sum >/dev/null; then
-    sha256sum "$name" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
+    sha256sum "${files[@]}" > SHA256SUMS
   else
-    shasum -a 256 "$name" LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
+    shasum -a 256 "${files[@]}" > SHA256SUMS
   fi
 )
-tar -C "$work" -czf "$archive" "$name" LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS
+tar -C "$work" -czf "$archive" "${files[@]}" SHA256SUMS

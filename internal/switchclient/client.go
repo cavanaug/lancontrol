@@ -132,7 +132,7 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	}
 	capabilities := map[string]bool{
 		"vlans":                 s.VLAN != nil,
-		"interfaces":            s.PortVLAN != nil,
+		"interfaces":            s.PortVLAN != nil || s.InterfaceDescRead != nil,
 		"lags":                  s.LAG != nil,
 		"vlan_write":            s.VLANWrite != nil,
 		"vlan_mode_write":       s.VLANModeWrite != nil,
@@ -265,6 +265,54 @@ func (c *Client) VLANs(ctx context.Context) ([]VLAN, error) {
 		vlans[i].Untagged = nonNil(vlans[i].Untagged)
 	}
 	return nonNil(vlans), nil
+}
+
+// InterfaceDetails includes description-capable interfaces outside the
+// port VLAN inventory used by Interfaces and Snapshot.
+func (c *Client) InterfaceDetails(ctx context.Context) ([]Interface, error) {
+	s := c.connection.Services
+	var interfaces []Interface
+	if s.PortVLAN != nil {
+		var err error
+		interfaces, err = c.Interfaces(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	descriptions, err := readService(ctx, s.InterfaceDescRead, model.InterfaceDescriptionReader.InterfaceDescriptions)
+	if err != nil {
+		if errors.Is(err, ErrUnsupported) && s.PortVLAN != nil {
+			return nonNil(interfaces), nil
+		}
+		return nil, err
+	}
+
+	// Description-capable logical interfaces can exist without a port VLAN
+	// row. Preserve the richer inventory rows and supplement missing evidence.
+	interfaces = append([]Interface{}, interfaces...)
+	index := make(map[string]int, len(interfaces))
+	for i, port := range interfaces {
+		index[port.Port] = i
+	}
+	for _, row := range descriptions {
+		i, found := index[row.Port]
+		if !found {
+			index[row.Port] = len(interfaces)
+			interfaces = append(interfaces, Interface{Port: row.Port})
+			i = len(interfaces) - 1
+		}
+		port := &interfaces[i]
+		if port.Description == nil {
+			port.Description = row.Description
+		}
+		if port.Enabled == nil {
+			port.Enabled = row.Enabled
+		}
+		if port.LinkUp == nil {
+			port.LinkUp = row.LinkUp
+		}
+	}
+	return interfaces, nil
 }
 
 func (c *Client) Interfaces(ctx context.Context) ([]Interface, error) {

@@ -2,7 +2,6 @@ package switchcli
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -19,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +28,7 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
-func callAPI(t *testing.T, operation, input string, flags ...string) (map[string]any, string, error) {
+func callAPI(t *testing.T, method, path, input string, flags ...string) (map[string]any, string, error) {
 	t.Helper()
 	stdin, err := os.CreateTemp(t.TempDir(), "input")
 	if err != nil {
@@ -42,13 +42,16 @@ func callAPI(t *testing.T, operation, input string, flags ...string) (map[string
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
-	err = run(context.Background(), append([]string{"api", operation}, flags...), stdin, &out, &stderr)
+	err = run(t.Context(), append([]string{"api", method, path}, flags...), stdin, &out, &stderr)
 	var envelope map[string]any
 	if parseErr := json.Unmarshal(out.Bytes(), &envelope); parseErr != nil {
 		t.Fatalf("expected one JSON envelope, got stdout %q and stderr %q: %v", out.String(), stderr.String(), err)
 	}
+	_, hasData := envelope["data"]
+	_, hasError := envelope["error"]
 	_, hasWarnings := envelope["warnings"]
-	if envelope["api_version"] != float64(1) || len(envelope) != 2 && !(len(envelope) == 3 && hasWarnings) {
+	if envelope["api_version"] != float64(1) || hasData == hasError ||
+		len(envelope) != 2 && !(len(envelope) == 3 && hasWarnings) {
 		t.Fatalf("invalid envelope: %v", envelope)
 	}
 	return envelope, out.String() + stderr.String() + fmt.Sprint(err), err
@@ -60,13 +63,14 @@ func TestAPILivePortWarningAllowsPreviewAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
-	const input = `{"api_version":1,"resource":"vlan","action":"create","vlan":{"vlan_id":42,"name":"Guest","tagged_ports":["1/0/2","1/0/5"]}}`
+	const input = `{"vlan_id":42,"name":"Guest","tagged_ports":["1/0/2","1/0/5"]}`
 	for _, flag := range []string{"--dry-run", "--apply"} {
 		t.Run(flag, func(t *testing.T) {
-			envelope, _, err := callAPI(t, "vlans", input, "--host", host, "-X", "POST", "--input", "-", flag)
-			if err != nil || envelope["data"] == nil {
+			envelope, _, err := callAPI(t, "post", "/vlans", input, "--host", host, "--data-file", "-", flag)
+			if err != nil {
 				t.Fatalf("%s failed: %v, %v", flag, envelope, err)
 			}
+			expectAPIWrite(t, envelope, flag == "--dry-run", true)
 			warnings, ok := envelope["warnings"].([]any)
 			if !ok || len(warnings) != 1 {
 				t.Fatalf("expected one live-port warning: %v", envelope)
@@ -85,24 +89,41 @@ func TestAPIDescriptionPreviewAndForceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
-	flags := []string{"--host", host, "-X", "PATCH", "--input", "-", "--dry-run"}
-	const description = `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"1/0/2","description":"Core"`
-	envelope, _, err := callAPI(t, "interfaces", description+`}}`, flags...)
+	flags := []string{"--host", host, "--dry-run"}
+	envelope, _, err := callAPI(t, "patch", "/interfaces/1%2F0%2F2", "", append(flags, "-d", `{"description":"Core"}`)...)
 	if err != nil || envelope["data"] == nil || envelope["warnings"] != nil {
 		t.Fatalf("live description edit should have no traffic warning: %v / %v", envelope, err)
 	}
-	envelope, _, err = callAPI(t, "interfaces", description+`,"force":true}}`, flags...)
+	expectAPIWrite(t, envelope, true, true)
+	envelope, _, err = callAPI(t, "patch", "/interfaces/1%2F0%2F2", "", append(flags, "-d", `{"description":"Core","force":true}`)...)
 	expectAPIError(t, "unsupported", envelope, err)
-	envelope, _, err = callAPI(t, "interfaces", description+`,"force":true,"enabled":false}}`, flags...)
+	envelope, _, err = callAPI(t, "patch", "/interfaces/1%2F0%2F2", "", append(flags, "-d", `{"description":"Core","force":true,"enabled":false}`)...)
 	expectAPIError(t, "invalid_request", envelope, err)
 }
 
 func expectAPIError(t *testing.T, want string, envelope map[string]any, err error) {
 	t.Helper()
 	detail, ok := envelope["error"].(map[string]any)
-	if err == nil || !ok || detail["code"] != want || detail["message"] == "" {
+	message, hasMessage := detail["message"].(string)
+	if err == nil || !ok || detail["code"] != want || !hasMessage || message == "" {
 		t.Fatalf("expected %s with nonzero status, got %v / %v", want, envelope, err)
 	}
+	if want == "apply_uncertain" && detail["outcome"] != "unknown" {
+		t.Fatalf("expected unknown apply outcome, got %v", envelope)
+	}
+}
+
+func expectAPIWrite(t *testing.T, envelope map[string]any, dryRun, wouldChange bool) map[string]any {
+	t.Helper()
+	result, ok := envelope["data"].(map[string]any)
+	prediction, hasPrediction := result["would_change"]
+	_, hasBefore := result["before"]
+	_, hasAfter := result["after"]
+	if !ok || result["dry_run"] != dryRun || result["changed"] != (!dryRun && wouldChange) ||
+		hasPrediction != dryRun || (dryRun && prediction != wouldChange) || !hasBefore || !hasAfter {
+		t.Fatalf("expected write result with dry_run=%t and change=%t: %v", dryRun, wouldChange, envelope)
+	}
+	return result
 }
 
 func TestAPIReportsFirmwareUpgradeInUnsupportedEnvelope(t *testing.T) {
@@ -128,10 +149,10 @@ func TestAPIJetStreamFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
-	envelope, _, err := callAPI(t, "snapshot", "", "--host", target, "--verified-only")
+	envelope, _, err := callAPI(t, "get", "/snapshot", "", "--host", target, "--verified-only")
 	expectAPIError(t, "unsupported", envelope, err)
 
-	envelope, _, err = callAPI(t, "snapshot", "", "--host", target)
+	envelope, _, err = callAPI(t, "get", "/snapshot", "", "--host", target)
 	if err != nil {
 		t.Fatalf("snapshot: %v / %v", envelope, err)
 	}
@@ -141,30 +162,38 @@ func TestAPIJetStreamFixture(t *testing.T) {
 		t.Fatalf("incorrect default fixture snapshot: %v", data)
 	}
 
-	const intent = `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"1/0/7","pvid":30}}`
-	envelope, _, err = callAPI(t, "apply", intent, "--host", target, "--apply", "--input", "-", "--verified-only")
+	const intent = `{"pvid":30}`
+	const path = "/interfaces/1%2F0%2F7"
+	envelope, _, err = callAPI(t, "patch", path, "", "--host", target, "--apply", "--data", intent, "--verified-only")
 	expectAPIError(t, "unsupported", envelope, err)
 
-	envelope, _, err = callAPI(t, "apply", intent, "--host", target, "--apply", "--input", "-")
+	envelope, _, err = callAPI(t, "patch", path, "", "--host", target, "--apply", "--data", intent)
 	if err != nil {
 		t.Fatalf("apply: %v / %v", envelope, err)
 	}
-	result := envelope["data"].(map[string]any)
-	if result["changed"] != true || result["before"].(map[string]any)["pvid"] != float64(20) ||
+	result := expectAPIWrite(t, envelope, false, true)
+	if result["before"].(map[string]any)["pvid"] != float64(20) ||
 		result["after"].(map[string]any)["pvid"] != float64(30) {
 		t.Fatalf("incorrect fixture apply result: %v", result)
 	}
-	envelope, _, err = callAPI(t, "plan", intent, "--host", target, "--input", "-")
-	if err != nil || !reflect.DeepEqual(result, envelope["data"]) {
+	envelope, _, err = callAPI(t, "patch", path, "", "--host", target, "--dry-run", "--data", intent)
+	if err != nil {
 		t.Fatalf("reopening did not restore the original state: %v / %v", envelope, err)
+	}
+	preview := expectAPIWrite(t, envelope, true, true)
+	if !reflect.DeepEqual(preview["before"], result["before"]) || !reflect.DeepEqual(preview["after"], result["after"]) {
+		t.Fatalf("reopening did not restore the original state: preview %v, apply %v", preview, result)
 	}
 }
 
 func TestAPIRejectsNegativeRSTPInputBeforeConnect(t *testing.T) {
-	_, err := readAPIInput(strings.NewReader(`{"api_version":1,"resource":"rstp","action":"update","rstp":{"priority":-1}}`))
-	if err == nil {
-		t.Fatal("negative priority passed v1 validation")
-	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid RSTP priority reached the device")
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	envelope, _, err := callAPI(t, "patch", "/spanning-tree/rstp", "", "--host", server.URL, "--dry-run", "-d", `{"priority":-1}`)
+	expectAPIError(t, "invalid_request", envelope, err)
 }
 
 func TestAPIOpenWrtSSHInventoryWithoutPassword(t *testing.T) {
@@ -237,7 +266,7 @@ done`
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(shell+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	envelope, streams, err := callAPI(t, "snapshot", "", "--host", "ssh://root@192.0.2.10/br-test", "--verified-only")
+	envelope, streams, err := callAPI(t, "get", "/snapshot", "", "--host", "ssh://root@192.0.2.10/br-test", "--verified-only")
 	if err != nil {
 		t.Fatalf("SSH inventory failed: %v", envelope)
 	}
@@ -257,15 +286,15 @@ done`
 		t.Fatalf("interfaces = %v, want %v", data["interfaces"], want)
 	}
 	t.Run("direct Layer 2 reads preserve typed rows", func(t *testing.T) {
-		for operation, want := range map[string]map[string]any{
-			"interface_status": {
+		for path, want := range map[string]map[string]any{
+			"/interface-status": {
 				"port": "port3", "link_up": true, "negotiated": "1000 Mbps full",
 			},
-			"mac_table": {
+			"/bridge/fdb": {
 				"vlan_id": float64(42), "address": "02:00:00:00:00:11",
 				"port": "port3", "type": "dynamic",
 			},
-			"interface_counters": {
+			"/interface-counters": {
 				"port": "port3", "link": "up", "tx_good": float64(131), "tx_bad": float64(2),
 				"rx_good": float64(670), "rx_bad": float64(4),
 				"traffic": map[string]any{
@@ -274,14 +303,14 @@ done`
 				},
 			},
 		} {
-			response, _, err := callAPI(t, operation, "", "--host", "ssh://root@192.0.2.10/br-test")
+			response, _, err := callAPI(t, "get", path, "", "--host", "ssh://root@192.0.2.10/br-test")
 			if err != nil || !reflect.DeepEqual(response["data"], []any{want}) {
-				t.Errorf("%s = %v, %v; want %v", operation, response, err, want)
+				t.Errorf("%s = %v, %v; want %v", path, response, err, want)
 			}
 		}
 	})
 	t.Run("kernel bridge spanning tree reports its physical root port", func(t *testing.T) {
-		envelope, _, err := callAPI(t, "spanning_tree", "", "--host", "ssh://root@192.0.2.10/br-test")
+		envelope, _, err := callAPI(t, "get", "/spanning-tree", "", "--host", "ssh://root@192.0.2.10/br-test")
 		want := map[string]any{
 			"enabled": true, "protocol": "stp", "priority": "32768",
 			"bridge_id": "8000.020000000011", "root_bridge_id": "7000.020000000012",
@@ -294,7 +323,7 @@ done`
 	})
 	t.Run("userspace spanning tree does not infer protocol or root", func(t *testing.T) {
 		t.Setenv("FIXTURE_STP_MODE", "2")
-		envelope, _, err := callAPI(t, "spanning_tree", "", "--host", "ssh://root@192.0.2.10/br-test")
+		envelope, _, err := callAPI(t, "get", "/spanning-tree", "", "--host", "ssh://root@192.0.2.10/br-test")
 		want := map[string]any{
 			"enabled": true, "priority": "32768", "bridge_id": "8000.020000000011",
 			"ports": []any{map[string]any{"port": "port3", "state": "forwarding", "path_cost": "19", "priority": "32"}},
@@ -305,13 +334,13 @@ done`
 	})
 	t.Run("bridge changes after login", func(t *testing.T) {
 		t.Setenv("FIXTURE_BRIDGE_DRIFT", "yes")
-		envelope, _, err := callAPI(t, "snapshot", "", "--host", "ssh://root@192.0.2.10")
+		envelope, _, err := callAPI(t, "get", "/snapshot", "", "--host", "ssh://root@192.0.2.10")
 		expectAPIError(t, "unsupported", envelope, err)
 	})
 	t.Run("read management IPv4 for the addressed interface", func(t *testing.T) {
 		for _, mode := range []string{"dhcp", "static"} {
 			t.Setenv("FIXTURE_MANAGEMENT_PROTO", mode)
-			envelope, _, err := callAPI(t, "management_ipv4", "", "--host", "ssh://root@192.0.2.10")
+			envelope, _, err := callAPI(t, "get", "/management/ipv4", "", "--host", "ssh://root@192.0.2.10")
 			want := map[string]any{
 				"interface": "br-test.42", "mode": mode, "dns_enabled": true,
 				"effective":    map[string]any{"address": "192.0.2.10/24", "gateway": "192.0.2.1"},
@@ -325,11 +354,11 @@ done`
 	t.Run("management IPv4 does not guess the interface for an IPv6 session", func(t *testing.T) {
 		t.Setenv("FIXTURE_SSH_ADDRESS", "2001:db8::10")
 		const target = "ssh://root@[2001:db8::10]"
-		snapshot, _, err := callAPI(t, "snapshot", "", "--host", target)
+		snapshot, _, err := callAPI(t, "get", "/snapshot", "", "--host", target)
 		if err != nil || snapshot["data"].(map[string]any)["capabilities"].(map[string]any)["management_ipv4"] != false {
 			t.Fatalf("IPv6 snapshot must allow VLAN reads without advertising management IPv4: %v, %v", snapshot, err)
 		}
-		envelope, _, err := callAPI(t, "management_ipv4", "", "--host", target)
+		envelope, _, err := callAPI(t, "get", "/management/ipv4", "", "--host", target)
 		expectAPIError(t, "unsupported", envelope, err)
 	})
 	t.Run("console link status", func(t *testing.T) {
@@ -395,20 +424,20 @@ func TestAPISelectsManagementScheme(t *testing.T) {
 	host := strings.TrimPrefix(server.URL, "http://")
 
 	t.Run("forced HTTPS keeps its scheme", func(t *testing.T) {
-		envelope, _, err := callAPI(t, "device", "", "--host", "https://"+host, "--username", "admin")
+		envelope, _, err := callAPI(t, "get", "/device", "", "--host", "https://"+host, "--username", "admin")
 		expectAPIError(t, "unavailable", envelope, err)
 		if requests.Load() != 0 {
 			t.Fatal("explicit HTTPS fell back to HTTP")
 		}
 	})
 	t.Run("automatic detection", func(t *testing.T) {
-		envelope, _, err := callAPI(t, "device", "", "--host", host, "--username", "admin")
+		envelope, _, err := callAPI(t, "get", "/device", "", "--host", host, "--username", "admin")
 		if err != nil || envelope["data"] == nil {
 			t.Fatalf("bare host did not find the HTTP switch: %v / %v", envelope, err)
 		}
 	})
 	t.Run("forced HTTP needs no extra flag", func(t *testing.T) {
-		envelope, _, err := callAPI(t, "device", "", "--host", server.URL, "--username", "admin")
+		envelope, _, err := callAPI(t, "get", "/device", "", "--host", server.URL, "--username", "admin")
 		if err != nil || envelope["data"] == nil {
 			t.Fatalf("explicit HTTP did not find the switch: %v / %v", envelope, err)
 		}
@@ -428,51 +457,62 @@ func TestAPIInvalidTLSDoesNotFallBackToHTTP(t *testing.T) {
 	defer server.Close()
 
 	host := strings.TrimPrefix(server.URL, "https://")
-	envelope, _, err := callAPI(t, "device", "", "--host", host)
+	envelope, _, err := callAPI(t, "get", "/device", "", "--host", host)
 	expectAPIError(t, "unavailable", envelope, err)
 	if got := connections.Load(); got != 1 {
 		t.Fatalf("expected one TLS attempt and no HTTP retry, got %d connections", got)
 	}
 }
 
-func TestStatelessCLIExecutesUnlessDryRun(t *testing.T) {
+func TestStatelessCLIWriteModes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()
 	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
-	input := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"name":"API edit"}}`
+	t.Run("explicit API write mode", func(t *testing.T) {
+		const input = `{"name":"API edit"}`
+		envelope, _, err := callAPI(t, "patch", "/vlans/42", "", append(flags, "--data", input)...)
+		expectAPIError(t, "invalid_request", envelope, err)
+		if fixture.writeCount() != 0 {
+			t.Fatal("missing mode sent a native write")
+		}
+		for _, tc := range []struct {
+			mode   string
+			dryRun bool
+			writes int
+		}{
+			{"--dry-run", true, 0},
+			{"--apply", false, 1},
+		} {
+			envelope, _, err := callAPI(t, "patch", "/vlans/42", "", append(flags, "--data", input, tc.mode)...)
+			if err != nil || fixture.writeCount() != tc.writes {
+				t.Fatalf("%s: %v / %v; writes=%d", tc.mode, envelope, err, fixture.writeCount())
+			}
+			result := expectAPIWrite(t, envelope, tc.dryRun, true)
+			if result["after"].(map[string]any)["name"] != "API edit" {
+				t.Fatalf("%s: unexpected VLAN state: %v", tc.mode, result)
+			}
+		}
+	})
 
 	for _, tc := range []struct {
-		name, entry, input string
-		dryRun             bool
-		words              []string
-		want               string
-		writes             int
+		name   string
+		dryRun bool
+		words  []string
+		want   string
+		writes int
 	}{
-		{"api preview", "api", input, true, nil, `"changed":true`, 0},
-		{"api execution", "api", input, false, nil, `"name":"API edit"`, 1},
-		{"command preview", "command", "", true, []string{"vlan", "rename", "42", "Shell edit"}, "Would change", 0},
-		{"trailing dry run", "command", "", false, []string{"vlan", "rename", "42", "Shell edit", "--dry-run"}, "Would change", 0},
-		{"command execution", "command", "", false, []string{"vlan", "rename", "42", "Shell edit"}, "Applied and verified", 1},
-		{"command read", "command", "", false, []string{"show", "vlan"}, "Default", 0},
-		{"EOS session preview", "command", "", true, []string{"configure session lab\nvlan 42\nname EOS edit\nexit\ncommit"}, "EOS edit", 0},
-		{"EOS session execution", "command", "", false, []string{"configure session lab\nvlan 42\nname EOS edit\nexit\ncommit"}, "Committed and verified", 1},
+		{"command preview", true, []string{"vlan", "rename", "42", "Shell edit"}, "Would change", 0},
+		{"trailing dry run", false, []string{"vlan", "rename", "42", "Shell edit", "--dry-run"}, "Would change", 0},
+		{"command execution", false, []string{"vlan", "rename", "42", "Shell edit"}, "Applied and verified", 1},
+		{"command read", false, []string{"show", "vlan"}, "Default", 0},
+		{"EOS session preview", true, []string{"configure session lab\nvlan 42\nname EOS edit\nexit\ncommit"}, "EOS edit", 0},
+		{"EOS session execution", false, []string{"configure session lab\nvlan 42\nname EOS edit\nexit\ncommit"}, "Committed and verified", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in, err := os.CreateTemp(t.TempDir(), "stdin")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer in.Close()
-			if _, err := io.WriteString(in, tc.input); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := in.Seek(0, io.SeekStart); err != nil {
-				t.Fatal(err)
-			}
-			args := []string{tc.entry}
+			args := []string{"command"}
 			if tc.dryRun {
 				args = append(args, "--dry-run")
 			}
@@ -480,7 +520,7 @@ func TestStatelessCLIExecutesUnlessDryRun(t *testing.T) {
 			args = append(args, tc.words...)
 			var out, stderr bytes.Buffer
 			before := fixture.writeCount()
-			if err := run(context.Background(), args, in, &out, &stderr); err != nil ||
+			if err := run(t.Context(), args, nil, &out, &stderr); err != nil ||
 				!strings.Contains(out.String(), tc.want) || fixture.writeCount()-before != tc.writes {
 				t.Fatalf("output %q, stderr %q, writes %d, error %v", out.String(), stderr.String(), fixture.writeCount()-before, err)
 			}
@@ -500,24 +540,30 @@ func TestStatelessCLIExecutesUnlessDryRun(t *testing.T) {
 
 func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid request reached the device")
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
 	for _, tc := range []struct {
-		name, operation, input string
-		flags                  []string
+		name, method, path string
+		args               []string
 	}{
-		{"apply without opt-in", "apply", `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":42}}`, nil},
-		{"duplicate action", "plan", `{"api_version":1,"resource":"vlan","action":"delete","action":"update","vlan":{"vlan_id":42}}`, nil},
-		{"null membership", "plan", `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"tagged_ports":null}}`, nil},
-		{"credential field", "plan", `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":42,"password":"fixture-password"}}`, nil},
-		{"multiple requests", "plan", `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":42}} {}`, nil},
-		{"missing CLI setting", "plan", `{"api_version":1,"resource":"telnet_cli","action":"update","telnet_cli":{}}`, nil},
-		{"extra CLI setting", "plan", `{"api_version":1,"resource":"telnet_cli","action":"update","telnet_cli":{"enabled":true},"ssh_cli":{"enabled":false}}`, nil},
-		{"unknown CLI setting field", "plan", `{"api_version":1,"resource":"ssh_cli","action":"update","ssh_cli":{"enabled":true,"port":22}}`, nil},
-		{"credential flag", "plan", "", []string{"--password", "fixture-password"}},
-		{"unknown operation", "fixture-password", "", nil},
+		{"delete without opt-in", "delete", "/vlans/42", nil},
+		{"both write modes", "delete", "/vlans/42", []string{"--dry-run", "--apply"}},
+		{"duplicate field", "patch", "/vlans/42", []string{"--dry-run", "-d", `{"name":"first","name":"second"}`}},
+		{"null membership", "patch", "/vlans/42", []string{"--dry-run", "-d", `{"tagged_ports":null}`}},
+		{"credential field", "patch", "/vlans/42", []string{"--dry-run", "-d", `{"name":"Guest","password":"fixture-password"}`}},
+		{"multiple requests", "patch", "/vlans/42", []string{"--dry-run", "-d", `{"name":"Guest"} {}`}},
+		{"missing CLI setting", "patch", "/management/telnet-cli", []string{"--dry-run", "-d", `{}`}},
+		{"extra CLI setting", "patch", "/management/telnet-cli", []string{"--dry-run", "-d", `{"enabled":true,"ssh_cli":{"enabled":false}}`}},
+		{"unknown CLI setting field", "patch", "/management/ssh-cli", []string{"--dry-run", "-d", `{"enabled":true,"port":22}`}},
+		{"credential flag", "delete", "/vlans/42", []string{"--dry-run", "--password", "fixture-password"}},
+		{"unknown method", "fixture-password", "/device", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			flags := append([]string{"--host", "http://127.0.0.1:1", "--allow-http", "--input", "-"}, tc.flags...)
-			envelope, printed, err := callAPI(t, tc.operation, tc.input, flags...)
+			flags := append([]string{"--host", server.URL, "--allow-http"}, tc.args...)
+			envelope, printed, err := callAPI(t, tc.method, tc.path, "", flags...)
 			expectAPIError(t, "invalid_request", envelope, err)
 			if strings.Contains(printed, "fixture-password") {
 				t.Fatalf("input was echoed: %s", printed)
@@ -662,20 +708,19 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 	}))
 	defer server.Close()
 
-	flags := []string{"--host", server.URL, "--allow-http", "--input", "-"}
+	flags := []string{"--host", server.URL, "--allow-http"}
+	dryRunFlags := append(append([]string{}, flags...), "--dry-run")
 	applyFlags := append(append([]string{}, flags...), "--apply")
 	t.Run("remote syslog", func(t *testing.T) {
-		const add = `{"api_version":1,"resource":"syslog","action":"create","syslog":{"host":"192.0.2.60"}}`
-		const remove = `{"api_version":1,"resource":"syslog","action":"delete","syslog":{"host":"192.0.2.60"}}`
-		preview := append(append([]string{}, flags...), "-X", "POST", "--dry-run")
-		envelope, _, err := callAPI(t, "syslog", add, preview...)
+		const add = `{"host":"192.0.2.60"}`
+		envelope, _, err := callAPI(t, "post", "/syslog", "", append(dryRunFlags, "-d", add)...)
 		if err != nil || logWrites.Load() != 0 {
 			t.Fatalf("preview: %v, %v, writes=%d", envelope, err, logWrites.Load())
 		}
 		want := map[string]any{"enabled": true, "destinations": []any{map[string]any{
 			"host": "192.0.2.60", "port": float64(514), "transport": "udp", "severity": float64(2),
 		}}}
-		if result := envelope["data"].(map[string]any); result["changed"] != true || !reflect.DeepEqual(result["after"], want) {
+		if result := expectAPIWrite(t, envelope, true, true); !reflect.DeepEqual(result["after"], want) {
 			t.Fatalf("unexpected preview: %v", result)
 		}
 		var out, stderr bytes.Buffer
@@ -684,26 +729,25 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			!strings.Contains(out.String(), "+logging host 192.0.2.60") || logWrites.Load() != 0 {
 			t.Fatalf("console preview: %v, output=%q, stderr=%q, writes=%d", err, &out, &stderr, logWrites.Load())
 		}
-		postFlags := append(append([]string{}, applyFlags...), "-X", "POST")
-		envelope, _, err = callAPI(t, "syslog", add, postFlags...)
+		envelope, _, err = callAPI(t, "post", "/syslog", "", append(applyFlags, "-d", add)...)
 		if err != nil || logWrites.Load() != 1 {
 			t.Fatalf("apply: %v, %v, writes=%d", envelope, err, logWrites.Load())
 		}
-		envelope, _, err = callAPI(t, "syslog", "", flags[:3]...)
+		expectAPIWrite(t, envelope, false, true)
+		envelope, _, err = callAPI(t, "get", "/syslog", "", flags...)
 		if err != nil || !reflect.DeepEqual(envelope["data"], want) {
 			t.Fatalf("readback: %v, %v", envelope, err)
 		}
-		verified := append(append([]string{}, flags[:3]...), "--verified-only")
-		envelope, _, err = callAPI(t, "syslog", "", verified...)
+		envelope, _, err = callAPI(t, "get", "/syslog", "", append(flags, "--verified-only")...)
 		expectAPIError(t, "unsupported", envelope, err)
-		deleteFlags := append(append([]string{}, applyFlags...), "-X", "DELETE")
-		envelope, _, err = callAPI(t, "syslog", remove, deleteFlags...)
+		envelope, _, err = callAPI(t, "delete", "/syslog/192.0.2.60", "", applyFlags...)
 		if err != nil || logWrites.Load() != 2 || logHost.Load() {
 			t.Fatalf("delete: %v, %v, writes=%d", envelope, err, logWrites.Load())
 		}
+		expectAPIWrite(t, envelope, false, true)
 	})
 	t.Run("system metadata", func(t *testing.T) {
-		envelope, _, err := callAPI(t, "system_info", "", flags[:3]...)
+		envelope, _, err := callAPI(t, "get", "/system", "", flags...)
 		if err != nil {
 			t.Fatalf("read: %v (%v)", envelope, err)
 		}
@@ -711,20 +755,19 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 		if info["base_mac"] != "02:00:00:00:00:08" || info["settings"].(map[string]any)["name"] != "fixture" {
 			t.Fatalf("unexpected system information: %v", info)
 		}
-		const input = `{"api_version":1,"resource":"system_settings","action":"update","system_settings":{"location":"Rack 12"}}`
-		preview := append(append([]string{}, flags...), "-X", "PATCH", "--dry-run")
-		envelope, _, err = callAPI(t, "system_settings", input, preview...)
+		const input = `{"location":"Rack 12"}`
+		envelope, _, err = callAPI(t, "patch", "/system", "", append(dryRunFlags, "-d", input)...)
 		if err != nil {
 			t.Fatalf("preview: %v (%v)", envelope, err)
 		}
-		result := envelope["data"].(map[string]any)
+		result := expectAPIWrite(t, envelope, true, true)
 		want := map[string]any{"name": "fixture", "location": "Rack 12", "contact": "NOC"}
-		if result["changed"] != true || !reflect.DeepEqual(result["after"], want) || writes.Load() != 0 {
+		if !reflect.DeepEqual(result["after"], want) || writes.Load() != 0 {
 			t.Fatalf("unexpected preview: %v; writes=%d", result, writes.Load())
 		}
 	})
 	t.Run("management IPv4", func(t *testing.T) {
-		config, _, err := callAPI(t, "management_ipv4", "", flags[:3]...)
+		config, _, err := callAPI(t, "get", "/management/ipv4", "", flags...)
 		if err != nil {
 			t.Fatalf("read: %v (%v)", config, err)
 		}
@@ -734,19 +777,19 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			!reflect.DeepEqual(read["name_servers"], []any{"192.0.2.53"}) {
 			t.Fatalf("DHCP lease was not reported separately: %v", read)
 		}
-		request := `{"api_version":1,"resource":"management_ipv4","action":"update","management_ipv4":{"mode":"static","address":"192.0.2.20/24","gateway":"192.0.2.1","name_servers":["192.0.2.54"]}}`
-		plan, _, err := callAPI(t, "plan", request, flags...)
+		request := `{"mode":"static","address":"192.0.2.20/24","gateway":"192.0.2.1","name_servers":["192.0.2.54"]}`
+		plan, _, err := callAPI(t, "patch", "/management/ipv4", "", append(dryRunFlags, "-d", request)...)
 		if err != nil {
 			t.Fatalf("plan: %v (%v)", plan, err)
 		}
-		change := plan["data"].(map[string]any)
+		change := expectAPIWrite(t, plan, true, true)
 		after := change["after"].(map[string]any)
-		if change["changed"] != true || after["effective"] != nil ||
+		if after["effective"] != nil ||
 			after["configured"].(map[string]any)["address"] != "192.0.2.20/24" ||
 			!reflect.DeepEqual(after["name_servers"], []any{"192.0.2.54"}) {
 			t.Fatalf("invalid preview: %v", change)
 		}
-		envelope, _, err := callAPI(t, "apply", request, applyFlags...)
+		envelope, _, err := callAPI(t, "patch", "/management/ipv4", "", append(applyFlags, "-d", request)...)
 		expectAPIError(t, "unsupported", envelope, err)
 		for _, setting := range []string{
 			`{"mode":"dhcp","address":"192.0.2.20/24"}`,
@@ -754,8 +797,7 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			`{"mode":"static","address":"192.0.2.20/24","gateway":"198.51.100.1"}`,
 			`{"name_servers":["2001:db8::53"]}`,
 		} {
-			input := `{"api_version":1,"resource":"management_ipv4","action":"update","management_ipv4":` + setting + `}`
-			envelope, _, err := callAPI(t, "plan", input, flags...)
+			envelope, _, err := callAPI(t, "patch", "/management/ipv4", "", append(dryRunFlags, "-d", setting)...)
 			expectAPIError(t, "invalid_request", envelope, err)
 		}
 		var out, stderr bytes.Buffer
@@ -783,15 +825,15 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			!strings.Contains(out.String(), "-ip route 0.0.0.0/0 192.0.2.1") {
 			t.Errorf("mode changes restored a removed route: %v, output %q", err, &out)
 		}
-		dhcp := `{"api_version":1,"resource":"management_ipv4","action":"update","management_ipv4":{"mode":"dhcp"}}`
-		plan, _, err = callAPI(t, "plan", dhcp, flags...)
+		dhcp := `{"mode":"dhcp"}`
+		plan, _, err = callAPI(t, "patch", "/management/ipv4", "", append(dryRunFlags, "-d", dhcp)...)
 		staticIP.Store(false)
 		if err != nil {
 			t.Fatalf("DHCP plan: %v (%v)", plan, err)
 		}
-		change = plan["data"].(map[string]any)
+		change = expectAPIWrite(t, plan, true, true)
 		after = change["after"].(map[string]any)
-		if change["changed"] != true || after["mode"] != "dhcp" || after["configured"] != nil ||
+		if after["mode"] != "dhcp" || after["configured"] != nil ||
 			after["effective"] != nil || !reflect.DeepEqual(after["name_servers"], []any{"192.0.2.53"}) {
 			t.Fatalf("DHCP preview did not discard static settings and preserve DNS: %v", change)
 		}
@@ -803,28 +845,32 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			t.Fatalf("stale EOS management IPv4 preview: %v, output %q", err, &out)
 		}
 	})
-	change := func(op, resource string, enabled, changed, before bool, flags []string) {
+	change := func(mode, path string, enabled, changed, before bool) {
 		t.Helper()
-		input := fmt.Sprintf(`{"api_version":1,"resource":%q,"action":"update",%q:{"enabled":%t}}`, resource, resource, enabled)
-		envelope, _, err := callAPI(t, op, input, flags...)
-		want := map[string]any{"changed": changed, "before": map[string]any{"enabled": before}, "after": map[string]any{"enabled": enabled}}
-		if err != nil || !reflect.DeepEqual(envelope["data"], want) {
-			t.Fatalf("%s %s: got %v / %v, want %v", op, resource, envelope, err, want)
+		input := fmt.Sprintf(`{"enabled":%t}`, enabled)
+		envelope, _, err := callAPI(t, "patch", path, "", append(flags, mode, "-d", input)...)
+		if err != nil {
+			t.Fatalf("%s %s: %v / %v", mode, path, envelope, err)
+		}
+		result := expectAPIWrite(t, envelope, mode == "--dry-run", changed)
+		if !reflect.DeepEqual(result["before"], map[string]any{"enabled": before}) ||
+			!reflect.DeepEqual(result["after"], map[string]any{"enabled": enabled}) {
+			t.Fatalf("%s %s: unexpected settings: %v", mode, path, result)
 		}
 	}
-	change("plan", "telnet_cli", true, true, false, flags)
-	change("apply", "ssh_cli", false, false, false, applyFlags)
+	change("--dry-run", "/management/telnet-cli", true, true, false)
+	change("--apply", "/management/ssh-cli", false, false, false)
 	if writes.Load() != 0 {
 		t.Fatal("plan or no-op changed the switch")
 	}
-	change("apply", "telnet_cli", true, true, false, applyFlags)
-	change("apply", "ssh_cli", true, true, false, applyFlags)
-	change("apply", "telnet_cli", false, true, true, applyFlags)
+	change("--apply", "/management/telnet-cli", true, true, false)
+	change("--apply", "/management/ssh-cli", true, true, false)
+	change("--apply", "/management/telnet-cli", false, true, true)
 	if writes.Load() != 3 || !sshEnabled.Load() || telnetEnabled.Load() {
 		t.Fatal("SSH and Telnet were not updated independently")
 	}
 	ignoreWrite.Store(true)
-	envelope, _, err := callAPI(t, "apply", `{"api_version":1,"resource":"ssh_cli","action":"update","ssh_cli":{"enabled":false}}`, applyFlags...)
+	envelope, _, err := callAPI(t, "patch", "/management/ssh-cli", "", append(applyFlags, "-d", `{"enabled":false}`)...)
 	expectAPIError(t, "apply_uncertain", envelope, err)
 	if writes.Load() != 4 || !sshEnabled.Load() {
 		t.Fatal("an unverified change was retried or changed the baseline")
@@ -879,14 +925,14 @@ func TestTRENDnetRPCStartupBackupPreservesNativeBytes(t *testing.T) {
 	}
 }
 
-func TestAPITRENDnetPlanAndVerifiedApply(t *testing.T) {
+func TestAPITRENDnetPreviewAndVerifiedApply(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
 	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
-	snapshot, _, err := callAPI(t, "snapshot", "", flags...)
+	snapshot, _, err := callAPI(t, "get", "/snapshot", "", flags...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -907,25 +953,35 @@ func TestAPITRENDnetPlanAndVerifiedApply(t *testing.T) {
 	if _, present := port["admission"]; present {
 		t.Fatalf("unreported field should be absent: %v", port)
 	}
-	request := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"tagged_ports":[]}}`
-	input := append(flags, "--input", "-")
-	plan, _, err := callAPI(t, "plan", request, input...)
+	request := `{"tagged_ports":[]}`
+	input := append(flags, "--data-file", "-")
+	plan, _, err := callAPI(t, "patch", "/vlans/42", request, append(input, "--dry-run")...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantBefore := map[string]any{"vlan_id": float64(42), "name": "Lab", "tagged_ports": []any{"7"}, "untagged_ports": []any{}}
 	wantAfter := map[string]any{"vlan_id": float64(42), "name": "Lab", "tagged_ports": []any{}, "untagged_ports": []any{}}
-	want := map[string]any{"changed": true, "before": wantBefore, "after": wantAfter}
-	if !reflect.DeepEqual(plan["data"], want) || switchFixture.writeCount() != 0 {
-		t.Fatalf("plan did not preserve omitted fields or wrote to the switch: %v", plan)
+	preview := expectAPIWrite(t, plan, true, true)
+	if !reflect.DeepEqual(preview["before"], wantBefore) || !reflect.DeepEqual(preview["after"], wantAfter) || switchFixture.writeCount() != 0 {
+		t.Fatalf("preview did not preserve omitted fields or wrote to the switch: %v", plan)
 	}
-	applied, _, err := callAPI(t, "apply", request, append(input, "--apply")...)
-	if err != nil || !reflect.DeepEqual(applied["data"], want) || switchFixture.writeCount() != 1 {
+	applied, _, err := callAPI(t, "patch", "/vlans/42", request, append(input, "--apply")...)
+	if err != nil || switchFixture.writeCount() != 1 {
 		t.Fatalf("apply did not report expected verified change: %v / %v", applied, err)
 	}
-	retry, _, err := callAPI(t, "apply", request, append(input, "--apply")...)
-	if err != nil || retry["data"].(map[string]any)["changed"] != false || switchFixture.writeCount() != 1 {
-		t.Fatalf("idempotent apply wrote again: %v / %v", retry, err)
+	result := expectAPIWrite(t, applied, false, true)
+	if !reflect.DeepEqual(result["before"], wantBefore) || !reflect.DeepEqual(result["after"], wantAfter) {
+		t.Fatalf("apply returned incorrect VLAN state: %v", result)
+	}
+	for _, mode := range []string{"--dry-run", "--apply"} {
+		retry, _, err := callAPI(t, "patch", "/vlans/42", request, append(input, mode)...)
+		if err != nil || switchFixture.writeCount() != 1 {
+			t.Fatalf("idempotent %s failed or wrote again: %v / %v", mode, retry, err)
+		}
+		result = expectAPIWrite(t, retry, mode == "--dry-run", false)
+		if !reflect.DeepEqual(result["before"], wantAfter) || !reflect.DeepEqual(result["after"], wantAfter) {
+			t.Fatalf("%s retry returned incorrect VLAN state: %v", mode, result)
+		}
 	}
 }
 
@@ -936,18 +992,15 @@ func TestAPITRENDnetWriteFailuresDisambiguateRetrySafety(t *testing.T) {
 	switchFixture.ignoreWrite = true
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
-	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http", "--input", "-"}
-	protected := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"1","description":"guarded"}}`
-	envelope, _, err := callAPI(t, "plan", protected, flags...)
+	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
+	envelope, _, err := callAPI(t, "patch", "/interfaces/1", "", append(flags, "--dry-run", "-d", `{"description":"guarded"}`)...)
 	expectAPIError(t, "conflict", envelope, err)
-	unsupported := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7","admission":"all"}}`
-	envelope, _, err = callAPI(t, "apply", unsupported, append(flags, "--apply")...)
+	envelope, _, err = callAPI(t, "patch", "/interfaces/7", "", append(flags, "--apply", "-d", `{"admission":"all"}`)...)
 	expectAPIError(t, "unsupported", envelope, err)
 	if switchFixture.writeCount() != 0 {
 		t.Fatal("guarded or unsupported mutation was sent")
 	}
-	divergent := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"name":"rename"}}`
-	envelope, printed, err := callAPI(t, "apply", divergent, append(flags, "--apply")...)
+	envelope, printed, err := callAPI(t, "patch", "/vlans/42", "", append(flags, "--apply", "-d", `{"name":"rename"}`)...)
 	expectAPIError(t, "apply_uncertain", envelope, err)
 	if switchFixture.writeCount() != 1 || strings.Contains(printed, "fixture-session-token") {
 		t.Fatalf("expected one write and no token in output: %s", printed)
@@ -960,22 +1013,21 @@ func TestAPITRENDnetInterfaceApplyReturnsActualReadback(t *testing.T) {
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
-	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http", "--input", "-"}
-	request := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7","enabled":false}}`
+	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http", "-d", `{"enabled":false}`}
 
-	result, _, err := callAPI(t, "plan", request, flags...)
+	result, _, err := callAPI(t, "patch", "/interfaces/7", "", append(flags, "--dry-run")...)
 	if err != nil || switchFixture.writeCount() != 0 {
 		t.Fatalf("interface plan: %v / %v", result, err)
 	}
-	preview := result["data"].(map[string]any)["after"].(map[string]any)
+	preview := expectAPIWrite(t, result, true, true)["after"].(map[string]any)
 	if preview["enabled"] != false || preview["link_up"] != false {
 		t.Fatalf("incorrect interface preview: %v", preview)
 	}
-	result, _, err = callAPI(t, "apply", request, append(flags, "--apply")...)
+	result, _, err = callAPI(t, "patch", "/interfaces/7", "", append(flags, "--apply")...)
 	if err != nil || switchFixture.writeCount() != 1 {
 		t.Fatalf("interface apply: %v / %v", result, err)
 	}
-	readback := result["data"].(map[string]any)["after"].(map[string]any)
+	readback := expectAPIWrite(t, result, false, true)["after"].(map[string]any)
 	if readback["enabled"] != false || readback["link_up"] != true || readback["pvid"] != float64(1) || readback["description"] != "" {
 		t.Fatalf("expected verified values and actual link state, got %v", readback)
 	}
@@ -987,20 +1039,19 @@ func TestAPITRENDnetConflictAndAbsentVLAN(t *testing.T) {
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
-	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http", "--input", "-"}
-	create := `{"api_version":1,"resource":"vlan","action":"create","vlan":{"vlan_id":42,"name":"Lab"}}`
-	envelope, _, err := callAPI(t, "plan", create, flags...)
+	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
+	envelope, _, err := callAPI(t, "post", "/vlans", "", append(flags, "--dry-run", "-d", `{"vlan_id":42,"name":"Lab"}`)...)
 	expectAPIError(t, "conflict", envelope, err)
 
-	update := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":43,"name":"Absent"}}`
-	envelope, _, err = callAPI(t, "plan", update, flags...)
+	envelope, _, err = callAPI(t, "patch", "/vlans/43", "", append(flags, "--dry-run", "-d", `{"name":"Absent"}`)...)
 	expectAPIError(t, "not_found", envelope, err)
 
-	deleteVLAN := `{"api_version":1,"resource":"vlan","action":"delete","vlan":{"vlan_id":43}}`
-	envelope, _, err = callAPI(t, "apply", deleteVLAN, append(flags, "--apply")...)
-	want := map[string]any{"changed": false, "before": nil, "after": nil}
-	if err != nil || !reflect.DeepEqual(envelope["data"], want) || switchFixture.writeCount() != 0 {
+	envelope, _, err = callAPI(t, "delete", "/vlans/43", "", append(flags, "--apply")...)
+	if err != nil || switchFixture.writeCount() != 0 {
 		t.Fatalf("deleting an absent VLAN must be a no-op: %v / %v", envelope, err)
+	}
+	if result := expectAPIWrite(t, envelope, false, false); result["before"] != nil || result["after"] != nil {
+		t.Fatalf("deleting an absent VLAN reported existing state: %v", result)
 	}
 }
 
@@ -1022,8 +1073,8 @@ func TestAPITRENDnetPortSetChecksFinalLinkStatus(t *testing.T) {
 			fixture.portLinkChangeAt, fixture.changedPortLink = 5, tc.link
 			server := httptest.NewServer(fixture)
 			defer server.Close()
-			request := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7","enabled":false}}`
-			envelope, _, err := callAPI(t, "apply", request, "--host", server.URL, "--username", "admin", "--allow-http", "--input", "-", "--apply")
+			request := `{"enabled":false}`
+			envelope, _, err := callAPI(t, "patch", "/interfaces/7", "", "--host", server.URL, "--username", "admin", "--allow-http", "--data", request, "--apply")
 			if tc.allowed {
 				if err != nil || fixture.writeCount() != 1 {
 					t.Fatalf("expected a verified write after carrier changed: %v / %v", envelope, err)
@@ -1047,8 +1098,8 @@ func TestAPITRENDnetFinalLinkConflictAfterPVIDWriteIsUncertain(t *testing.T) {
 	server := httptest.NewServer(fixture)
 	defer server.Close()
 
-	request := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7","pvid":42,"enabled":false}}`
-	envelope, _, err := callAPI(t, "apply", request, "--host", server.URL, "--username", "admin", "--allow-http", "--input", "-", "--apply")
+	request := `{"pvid":42,"enabled":false}`
+	envelope, _, err := callAPI(t, "patch", "/interfaces/7", "", "--host", server.URL, "--username", "admin", "--allow-http", "--data", request, "--apply")
 	expectAPIError(t, "apply_uncertain", envelope, err)
 	if fixture.writeCount() != 1 {
 		t.Fatal("expected the PVID write followed by a blocked Port_Set")
@@ -1063,7 +1114,7 @@ func TestAPITRENDnetWriteCapabilitiesRequireQualifiedUI(t *testing.T) {
 	server := httptest.NewServer(fixture)
 	defer server.Close()
 	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
-	envelope, _, err := callAPI(t, "snapshot", "", flags...)
+	envelope, _, err := callAPI(t, "get", "/snapshot", "", flags...)
 	if err != nil {
 		t.Fatalf("unsupported UI should still allow inventory: %v / %v", envelope, err)
 	}
@@ -1074,8 +1125,7 @@ func TestAPITRENDnetWriteCapabilitiesRequireQualifiedUI(t *testing.T) {
 		len(snapshot["interfaces"].([]any)) != 28 {
 		t.Fatalf("unsupported UI returned incorrect inventory or capabilities: %v", caps)
 	}
-	request := `{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7"}}`
-	envelope, _, err = callAPI(t, "plan", request, append(flags, "--input", "-")...)
+	envelope, _, err = callAPI(t, "patch", "/interfaces/7", "", append(flags, "--data", `{"description":"rename"}`, "--dry-run")...)
 	expectAPIError(t, "unsupported", envelope, err)
 	if fixture.writeCount() != 0 {
 		t.Fatal("unqualified firmware received a native write")
@@ -1095,27 +1145,26 @@ func TestAPITRENDnetUnavailableUIProbeDoesNotReportUnsupported(t *testing.T) {
 	}))
 	defer server.Close()
 	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
-	request := `{"api_version":1,"resource":"vlan","action":"update","vlan":{"vlan_id":42,"name":"rename"}}`
+	request := `{"name":"rename"}`
 	for _, tc := range []struct {
-		operation string
-		input     string
-		extra     []string
+		name, method, path string
+		extra              []string
 	}{
-		{operation: "snapshot"},
-		{operation: "plan", input: request, extra: []string{"--input", "-"}},
-		{operation: "apply", input: request, extra: []string{"--input", "-", "--apply"}},
+		{"snapshot", "get", "/snapshot", nil},
+		{"preview", "patch", "/vlans/42", []string{"--data", request, "--dry-run"}},
+		{"apply", "patch", "/vlans/42", []string{"--data", request, "--apply"}},
 	} {
-		t.Run(tc.operation, func(t *testing.T) {
-			envelope, printed, err := callAPI(t, tc.operation, tc.input, append(flags, tc.extra...)...)
+		t.Run(tc.name, func(t *testing.T) {
+			envelope, printed, err := callAPI(t, tc.method, tc.path, "", append(flags, tc.extra...)...)
 			expectAPIError(t, "unavailable", envelope, err)
 			if strings.Contains(printed, "fixture-private-response") {
 				t.Fatalf("UI probe leaked the native response: %s", printed)
 			}
 		})
 	}
-	for _, operation := range []string{"device", "vlans", "interfaces", "lags"} {
-		t.Run(operation, func(t *testing.T) {
-			envelope, _, err := callAPI(t, operation, "", flags...)
+	for _, path := range []string{"/device", "/vlans", "/interfaces", "/lags"} {
+		t.Run(path[1:], func(t *testing.T) {
+			envelope, _, err := callAPI(t, "get", path, "", flags...)
 			if err != nil || envelope["data"] == nil {
 				t.Fatalf("individual RPC read should still work: %v / %v", envelope, err)
 			}
@@ -1154,7 +1203,7 @@ func TestAPITRENDnetProbeOnlyFallsThroughForAbsentLoginSurfaces(t *testing.T) {
 				http.NotFound(w, r)
 			}))
 			defer server.Close()
-			envelope, printed, err := callAPI(t, "device", "", "--host", server.URL, "--username", "admin", "--allow-http")
+			envelope, printed, err := callAPI(t, "get", "/device", "", "--host", server.URL, "--username", "admin", "--allow-http")
 			expectAPIError(t, tc.code, envelope, err)
 			if strings.Contains(printed, "fixture-private-response") {
 				t.Fatalf("probe leaked native response: %s", printed)
@@ -1169,7 +1218,7 @@ func TestAPITRENDnetPVIDDistinguishesMissingVLANFromMissingMembership(t *testing
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()
-	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http", "--input", "-"}
+	flags := []string{"--host", server.URL, "--username", "admin", "--allow-http"}
 	for _, tc := range []struct {
 		id   int
 		code string
@@ -1177,10 +1226,10 @@ func TestAPITRENDnetPVIDDistinguishesMissingVLANFromMissingMembership(t *testing
 		{42, "conflict"},
 		{43, "not_found"},
 	} {
-		request := fmt.Sprintf(`{"api_version":1,"resource":"interface","action":"update","interface":{"port":"7","pvid":%d}}`, tc.id)
-		envelope, _, err := callAPI(t, "plan", request, flags...)
+		request := fmt.Sprintf(`{"pvid":%d}`, tc.id)
+		envelope, _, err := callAPI(t, "patch", "/interfaces/7", "", append(flags, "--data", request, "--dry-run")...)
 		expectAPIError(t, tc.code, envelope, err)
-		envelope, _, err = callAPI(t, "apply", request, append(flags, "--apply")...)
+		envelope, _, err = callAPI(t, "patch", "/interfaces/7", "", append(flags, "--data", request, "--apply")...)
 		expectAPIError(t, tc.code, envelope, err)
 	}
 	if fixture.writeCount() != 0 {
@@ -1246,6 +1295,9 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `<script src="/static/js/app.unknown.gzip.js"></script>`)
 		} else {
 			io.WriteString(w, `<script src="/static/js/app.d38fe595.gzip.js"></script>`)
+			if s.lagDescriptions != nil {
+				io.WriteString(w, `<script>var chunks={"chunk-28d6a172":"a41f2fa6"}</script>`)
+			}
 		}
 	case "/iss1.conf":
 		image := make([]byte, 56)
@@ -1351,6 +1403,15 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.portSevenChanged = true
 				result(nil)
 				return
+			}
+			if s.lagDescriptions != nil && rows[0]["FuncName"] == "Port_Set" {
+				port, _ := strconv.Atoi(rows[0]["phyInfIndex"])
+				description, hasDescription := rows[0]["phyInfportDescription"]
+				if (port == 2 || port == 3) && rows[0]["phyInfMediaType"] == "1" && hasDescription && len(rows[0]) == 4 {
+					s.lagDescriptions[port] = description
+					result(nil)
+					return
+				}
 			}
 			if rows[0]["FuncName"] == "TaggedVLAN_PVID" && s.allowPVIDChange &&
 				rows[0]["dot1qPortIndex"] == "7" && rows[0]["dot1qPvid"] == "42" {

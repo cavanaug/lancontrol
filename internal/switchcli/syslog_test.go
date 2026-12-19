@@ -2,6 +2,7 @@ package switchcli
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,15 +11,18 @@ import (
 
 func TestSyslogCommandsAndAPIValidation(t *testing.T) {
 	for _, tc := range []struct {
-		command, action, method string
+		command, method, path, body string
 	}{
-		{"logging host collector.example", "create", "POST"},
-		{"no logging host collector.example", "delete", "DELETE"},
+		{"logging host collector.example", "POST", "/syslog", `{"host":"collector.example"}`},
+		{"no logging host collector.example", "DELETE", "/syslog/collector.example", ""},
 	} {
 		request, err := parseCommandMutation(strings.Fields(tc.command))
-		if err != nil || request.Resource != "syslog" || request.Action != tc.action ||
-			!matchesSwitchRoute("syslog", tc.method, request) {
-			t.Fatalf("%q: request=%+v, err=%v", tc.command, request, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api, err := decodeTestIntent(tc.method, tc.path, tc.body)
+		if err != nil || !reflect.DeepEqual(api, request) {
+			t.Fatalf("%q: API intent=%+v, command intent=%+v, error=%v", tc.command, api, request, err)
 		}
 	}
 	for _, host := range []string{"-collector", "collector.example:514", "collector.example; reboot", "https://collector.example"} {

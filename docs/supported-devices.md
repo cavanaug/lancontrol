@@ -333,14 +333,15 @@ models and the TEG-3284WS, plus the TEG-3102WS direct-GET results.
 
 Use `show capabilities` in the shell for what's available and
 `show capabilities all` to include unavailable features. For scripts,
-check `data.device` and `data.capabilities` in `switchctl api snapshot`.
+use `switchctl api get /capabilities --host HOST`, or check `data.device`
+and `data.capabilities` in `switchctl api get /snapshot --host HOST`.
 `--dry-run` checks an intended change against the connected device. See the
 [Automation API guide](automation.md) for `--verified-only`, write
 restrictions, and response fields.
 
 Link aggregation configuration requires a qualified write profile. The shell
 and API do not save changes to flash. Use native backups for the device's
-file format or `switchctl api snapshot` for portable inventory.
+file format or `switchctl api get /snapshot --host HOST` for portable inventory.
 
 ## Terraform and Ansible
 

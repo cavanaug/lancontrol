@@ -30,8 +30,9 @@ switchctl command --output pretty --host switch.example show mac address-table
 Pretty tables use standard Unicode and do not require a Nerd Font. Set
 `NO_COLOR=1` to disable ANSI styling. On narrow terminals, wide tables
 stack labeled fields for each record. Redirected output and `TERM=dumb`
-use the plain layout. This option affects tables only; use `switchctl api`
-for JSON.
+use the plain layout. This option affects tables only; use
+`switchctl api get /bridge/fdb --host switch.example` for the typed JSON
+forwarding table.
 
 ### Shell command history
 
@@ -122,7 +123,7 @@ for the native workflows.
   Use `switchctl shell --verified-only`, `switchctl --verified-only connect HOST`,
   or `switchctl command --verified-only --host HOST ...` to exclude draft
   profiles and local replay.
-  The [typed JSON API](automation.md) is the contract for unattended automation.
+  For unattended automation, use the [method/path JSON API](automation.md).
 - **Pretty tables use color for addresses and operational state.** IPv4
   addresses are magenta, IPv6 addresses are bright blue, and MAC addresses
   are muted yellow, all in regular weight. CIDR prefix lengths stay

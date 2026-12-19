@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestSwitchctlV033Compatibility(t *testing.T) {
+func TestSwitchctlAPI(t *testing.T) {
 	installDir := t.TempDir()
 	install := exec.CommandContext(t.Context(), "go", "install", ".")
 	install.Env = append(install.Environ(), "GOBIN="+installDir, "GOWORK=off", "CGO_ENABLED=0")
@@ -44,12 +44,10 @@ func TestSwitchctlV033Compatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runAPI := func(t *testing.T, wantExit int, operation, input string, flags ...string) map[string]any {
+	runAPI := func(t *testing.T, wantExit int, args ...string) map[string]any {
 		t.Helper()
-		args := append([]string{"api", operation, "--host", host}, flags...)
-		cmd := exec.CommandContext(t.Context(), binary, args...)
+		cmd := exec.CommandContext(t.Context(), binary, append([]string{"api"}, args...)...)
 		cmd.Env = append(cmd.Environ(), "SWITCHCTL_PASSWORD=")
-		cmd.Stdin = strings.NewReader(input)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		stdout, err := cmd.Output()
@@ -63,6 +61,11 @@ func TestSwitchctlV033Compatibility(t *testing.T) {
 		if err := json.Unmarshal(stdout, &envelope); err != nil {
 			t.Fatalf("expected one JSON response, got %q: %v", stdout, err)
 		}
+		return envelope
+	}
+	runDeviceAPI := func(t *testing.T, wantExit int, method, path string, flags ...string) map[string]any {
+		t.Helper()
+		envelope := runAPI(t, wantExit, append([]string{method, path, "--host", host}, flags...)...)
 		if envelope["api_version"] != float64(1) || len(envelope) != 2 {
 			t.Fatalf("invalid API v1 response: %v", envelope)
 		}
@@ -70,44 +73,71 @@ func TestSwitchctlV033Compatibility(t *testing.T) {
 	}
 
 	t.Run("device", func(t *testing.T) {
-		got := runAPI(t, 0, "device", "")
+		got := runDeviceAPI(t, 0, "get", "/device")
 		wantDevice := wantSnapshot["data"].(map[string]any)["device"]
 		if !reflect.DeepEqual(got["data"], wantDevice) {
 			t.Fatalf("device = %v, want %v", got["data"], wantDevice)
 		}
 	})
 	t.Run("snapshot", func(t *testing.T) {
-		got := runAPI(t, 0, "snapshot", "")
-		// Keep the released fixture and account for additive v1 capabilities.
+		got := runDeviceAPI(t, 0, "get", "/snapshot")
+		// The stored fixture predates these two capabilities.
 		capabilities := wantSnapshot["data"].(map[string]any)["capabilities"].(map[string]any)
 		capabilities["interface_status"] = true
 		capabilities["system_info"] = true
 		if !reflect.DeepEqual(got, wantSnapshot) {
-			t.Fatalf("snapshot differs from v0.3.3:\ngot  %v\nwant %v", got, wantSnapshot)
+			t.Fatalf("snapshot differs from the SG2008 baseline:\ngot  %v\nwant %v", got, wantSnapshot)
 		}
 	})
-	t.Run("unsupported request version", func(t *testing.T) {
-		const input = `{"api_version":2,"resource":"interface","action":"update","interface":{"port":"1/0/7","pvid":30}}`
-		got := runAPI(t, 1, "plan", input, "--input", "-")
+	t.Run("rejects a body ID on an instance path", func(t *testing.T) {
+		const input = `{"port":"1/0/8","pvid":30}`
+		got := runDeviceAPI(t, 1, "patch", "/interfaces/1%2F0%2F7", "--dry-run", "-d", input)
 		detail, ok := got["error"].(map[string]any)
 		message, hasMessage := detail["message"].(string)
 		if !ok || detail["code"] != "invalid_request" || !hasMessage || message == "" {
 			t.Fatalf("expected invalid_request with a message, got %v", got)
 		}
 	})
-	t.Run("resource first preview", func(t *testing.T) {
-		const input = `{"api_version":1,"resource":"vlan","action":"create","vlan":{"vlan_id":42,"name":"Fixture"}}`
-		result := runAPI(t, 0, "vlans", input, "-X", "POST", "--input", "-", "--dry-run")
-		if !result["data"].(map[string]any)["changed"].(bool) {
-			t.Fatalf("expected a VLAN change: %v", result)
+	t.Run("VLAN preview from a data file", func(t *testing.T) {
+		const input = `{"vlan_id":42,"name":"Fixture"}`
+		path := filepath.Join(t.TempDir(), "vlan.json")
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
 		}
-		for _, flags := range [][]string{
-			{"-X", "PATCH", "--input", "-", "--apply"},
-			{"-X", "POST", "--input", "-"},
+		result := runDeviceAPI(t, 0, "post", "/vlans", "--data-file", path, "--dry-run")
+		data, ok := result["data"].(map[string]any)
+		after, hasAfter := data["after"].(map[string]any)
+		before, hasBefore := data["before"]
+		if !ok || data["changed"] != false || data["dry_run"] != true || data["would_change"] != true ||
+			!hasBefore || before != nil || !hasAfter || after["vlan_id"] != float64(42) || after["name"] != "Fixture" {
+			t.Fatalf("unexpected VLAN preview: %v", result)
+		}
+		for _, mode := range [][]string{
+			nil,
+			{"--dry-run", "--apply"},
 		} {
-			result := runAPI(t, 1, "vlans", input, flags...)
+			flags := append([]string{"--data-file", path}, mode...)
+			result := runDeviceAPI(t, 1, "post", "/vlans", flags...)
 			if result["error"].(map[string]any)["code"] != "invalid_request" {
 				t.Fatalf("expected invalid_request for %v: %v", flags, result)
+			}
+		}
+	})
+	t.Run("offline OpenAPI", func(t *testing.T) {
+		doc := runAPI(t, 0, "openapi")
+		version, _ := doc["openapi"].(string)
+		paths, _ := doc["paths"].(map[string]any)
+		if !strings.HasPrefix(version, "3.") {
+			t.Fatalf("expected an OpenAPI 3 document, got %q", version)
+		}
+		for path, method := range map[string]string{
+			"/device":          "get",
+			"/vlans":           "post",
+			"/management/ipv4": "patch",
+		} {
+			operations, _ := paths[path].(map[string]any)
+			if operations[method] == nil {
+				t.Errorf("OpenAPI is missing %s %s", method, path)
 			}
 		}
 	})

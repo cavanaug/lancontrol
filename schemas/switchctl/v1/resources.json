@@ -16,6 +16,7 @@
     },
     "capabilities": {
       "type": "object",
+      "description": "Support reported by the selected switch profile. A true capability does not bypass operation-specific validation or safety checks.",
       "required": ["vlans", "interfaces", "lags", "vlan_write", "vlan_mode_write", "interface_write", "telnet_cli_write", "ssh_cli_write", "management_ipv4", "management_ipv4_plan", "management_ipv4_write"],
       "additionalProperties": {"type": "boolean"}
     },
@@ -131,6 +132,16 @@
     },
     "vlans": {"type": "array", "items": {"$ref": "#/$defs/vlan"}},
     "interfaces": {"type": "array", "items": {"$ref": "#/$defs/interface"}},
+    "interface_vlan": {
+      "type": "object",
+      "required": ["port", "tagged_vlans", "untagged_vlans"],
+      "properties": {
+        "port": {"type": "string"},
+        "pvid": {"type": "integer", "description": "Ingress VLAN ID when reported by the switch."},
+        "tagged_vlans": {"$ref": "#/$defs/vlan_ids"},
+        "untagged_vlans": {"$ref": "#/$defs/vlan_ids"}
+      }
+    },
     "lags": {"type": "array", "items": {"$ref": "#/$defs/lag"}},
     "lldp_neighbors": {
       "type": "array",
@@ -389,15 +400,13 @@
         "power_limit_watts": {"type": "integer"}, "priority": {"type": "integer"}, "schedule_profile": {"type": "string"}
       }
     },
-    "poe_ports": {
-      "type": "array",
-      "items": {
-        "allOf": [{"$ref": "#/$defs/poe_config"}],
-        "type": "object",
-        "required": ["operational_enabled", "status", "power_draw_watts"],
-        "properties": {
-          "operational_enabled": {"type": "boolean"}, "status": {"type": "string"}, "power_draw_watts": {"type": "number"}
-        }
+    "poe_ports": {"type": "array", "items": {"$ref": "#/$defs/poe_port"}},
+    "poe_port": {
+      "allOf": [{"$ref": "#/$defs/poe_config"}],
+      "type": "object",
+      "required": ["operational_enabled", "status", "power_draw_watts"],
+      "properties": {
+        "operational_enabled": {"type": "boolean"}, "status": {"type": "string"}, "power_draw_watts": {"type": "number"}
       }
     },
     "qos_global": {
@@ -488,46 +497,42 @@
         }
       }
     },
-    "interface_status": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["port"],
-        "properties": {
-          "port": {"type": "string"},
-          "admin": {"type": "string"},
-          "enabled": {"type": "boolean"},
-          "link_up": {"type": "boolean"},
-          "speed": {"type": "string"},
-          "negotiated": {"type": "string"},
-          "flow_control": {"type": "string"},
-          "active_flow_control": {"type": "string"},
-          "description": {"type": "string"},
-          "sfp_module": {"enum": ["fiber", "rj45", "dac", "empty"]}
-        }
+    "interface_status": {"type": "array", "items": {"$ref": "#/$defs/interface_status_row"}},
+    "interface_status_row": {
+      "type": "object",
+      "required": ["port"],
+      "properties": {
+        "port": {"type": "string"},
+        "admin": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "link_up": {"type": "boolean"},
+        "speed": {"type": "string"},
+        "negotiated": {"type": "string"},
+        "flow_control": {"type": "string"},
+        "active_flow_control": {"type": "string"},
+        "description": {"type": "string"},
+        "sfp_module": {"enum": ["fiber", "rj45", "dac", "empty"]}
       }
     },
-    "interface_counters": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["port", "tx_good", "tx_bad", "rx_good", "rx_bad"],
-        "properties": {
-          "port": {"type": "string"},
-          "link": {"type": "string"},
-          "tx_good": {"type": "integer", "minimum": 0},
-          "tx_bad": {"type": "integer", "minimum": 0},
-          "rx_good": {"type": "integer", "minimum": 0},
-          "rx_bad": {"type": "integer", "minimum": 0},
-          "traffic": {
-            "type": "object",
-            "required": ["in", "out"],
-            "properties": {
-              "in": {"$ref": "#/$defs/traffic_counter_direction"},
-              "out": {"$ref": "#/$defs/traffic_counter_direction"}
-            },
-            "additionalProperties": false
-          }
+    "interface_counters": {"type": "array", "items": {"$ref": "#/$defs/interface_counter_row"}},
+    "interface_counter_row": {
+      "type": "object",
+      "required": ["port", "tx_good", "tx_bad", "rx_good", "rx_bad"],
+      "properties": {
+        "port": {"type": "string"},
+        "link": {"type": "string"},
+        "tx_good": {"type": "integer", "minimum": 0},
+        "tx_bad": {"type": "integer", "minimum": 0},
+        "rx_good": {"type": "integer", "minimum": 0},
+        "rx_bad": {"type": "integer", "minimum": 0},
+        "traffic": {
+          "type": "object",
+          "required": ["in", "out"],
+          "properties": {
+            "in": {"$ref": "#/$defs/traffic_counter_direction"},
+            "out": {"$ref": "#/$defs/traffic_counter_direction"}
+          },
+          "additionalProperties": false
         }
       }
     },
@@ -643,15 +648,6 @@
         {"$ref": "#/$defs/mstp_instance"},
         {"$ref": "#/$defs/dai"}
       ]
-    },
-    "change": {
-      "type": "object",
-      "required": ["changed", "before", "after"],
-      "properties": {
-        "changed": {"type": "boolean"},
-        "before": {"$ref": "#/$defs/mutation_value"},
-        "after": {"$ref": "#/$defs/mutation_value"}
-      }
     }
   }
 }

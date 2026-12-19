@@ -1,10 +1,12 @@
 """Validate the published contracts and offline CLI responses for both tools."""
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Thread
 from urllib.parse import urljoin
 
 from jsonschema import Draft202012Validator
@@ -13,6 +15,19 @@ from referencing import Registry, Resource
 
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def run_cli(binary, args, request=None, *, password=""):
+    result = subprocess.run(
+        [binary, *args],
+        input=json.dumps(request) if request is not None else "",
+        capture_output=True,
+        text=True,
+        env={**os.environ, "SWITCHCTL_PASSWORD": password},
+        timeout=20,
+    )
+    assert not result.stderr, (binary, args, result.stderr)
+    return result.returncode, json.loads(result.stdout)
 
 
 class Contract:
@@ -55,19 +70,8 @@ class Contract:
                 request_schema.validate(request)
 
         args = [argument.format(**parameters) for argument in spec["args"]]
-        result = subprocess.run(
-            [self.binary, *args, *target],
-            input=json.dumps(request) if request is not None else "",
-            capture_output=True,
-            text=True,
-            env={**os.environ, "SWITCHCTL_PASSWORD": ""},
-            timeout=20,
-        )
-        assert result.returncode == (1 if error else 0), (
-            self.binary, operation, result.returncode, result.stdout, result.stderr
-        )
-        assert not result.stderr, (self.binary, operation, result.stderr)
-        response = json.loads(result.stdout)
+        exit_code, response = run_cli(self.binary, [*args, *target], request)
+        assert exit_code == (1 if error else 0), (self.binary, operation, exit_code, response)
         self.schemas[self.cli["stdout"]].validate(response)
         if error:
             assert response["error"]["code"] == error, (self.binary, operation, response)
@@ -76,148 +80,230 @@ class Contract:
         return response
 
 
+def schema_validator(document, schema):
+    return Draft202012Validator(
+        {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/subject",
+            "$defs": {"subject": schema},
+            "components": document["components"],
+        },
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
+
+
+def json_schema(content):
+    return content["content"]["application/json"]["schema"]
+
+
+def check_mirror_session(invoke):
+    """Check successful mirror dispatch against a local EdgeSmart fixture."""
+    mirror = "var ds_MirrorEn=0; var ds_MirrTag=0; var ds_MirrSrc='00000';"
+    writes = 0
+
+    class MirrorFixture(BaseHTTPRequestHandler):
+        pages = {
+            "/login.html": '''<script src="/DS/Const.js"></script><script src="/DS/ConfigBlink.js"></script>
+            <script>function submitForm(sForm,sCGI){method='post';action='/cgi/'+sCGI;}
+            var md=CryptoJS.MD5(Password);submitForm(document.fmLog,"login.cgi");</script>''',
+            "/": '<script src="/iss/treeitems.js"></script><iframe id="myframe"></iframe>',
+            "/DS/ConfigBlink.js": "var g_SwitchInfo=['TEG-S50ES','1.01.020','1.00.004'];",
+            "/DS/Const.js": "var g_PortNum=5; var g_MaxVlanNum=32; var g_TrunkNum=1; var g_bPoE_Support=0;",
+            "/DS/switch.js": "var g_DeviceInfo=['V1.0R','fixture','02:00:00:00:02:35'];",
+            "/DS/QVLAN.js": """var ds_QVEnable=1; var ds_MgtEnable=1; var ds_MgtVID=1; var ds_AsyVlanEn=0;
+                var ds_QVLANList=[[1,'default','UUUUU',1]]; var ds_PVID=[1,1,1,1,1];
+                var ds_VVEnable=0; var ds_SVEnable=0;""",
+            "/DS/Port.js": "var ds_PortSetting=[" + ",".join(["[0,1,0,0,1]"] * 5) +
+            "]; var ds_TrunkStat=1; var ds_TrunkList=['00000'];",
+            "/DS/PVLAN.js": "var ds_PVEnable=0;",
+        }
+
+        def log_message(self, *_):
+            pass
+
+        def reply(self, text=""):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+        def do_GET(self):
+            if self.path == "/DS/Mirror.js":
+                self.reply(mirror)
+            elif self.path in self.pages:
+                self.reply(self.pages[self.path])
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            nonlocal mirror, writes
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if self.path == "/cgi/login.cgi":
+                self.reply("<script>document.cookie='SessID=3;path=/';"
+                           "document.cookie='Gambit=fixtureOnly;path=/';</script>")
+            elif self.path == "/cgi/logout.cgi":
+                self.reply()
+            elif self.path == "/cgi/PortMirroring.cgi" and body == b"SrcLst=00110&cEn=1&sMode=2&sTagP=5":
+                mirror = "var ds_MirrorEn=3; var ds_MirrTag=5; var ds_MirrSrc='00110';"
+                writes += 1
+                self.reply()
+            else:
+                self.send_error(400)
+
+    with HTTPServer(("127.0.0.1", 0), MirrorFixture) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            options = {"target": ["--host", f"http://127.0.0.1:{server.server_port}", "--username", "admin"],
+                       "password": "fixture-password"}
+            body = {"enabled": True, "destination_port": "5",
+                    "rx_source_ports": ["3", "4"], "tx_source_ports": ["3", "4"]}
+            before, = invoke("get", "/mirror-sessions", **options)["data"]
+            assert before["session_id"] == 1 and not before["enabled"]
+            for mode, applied in (("preview", False), ("apply", True)):
+                result = invoke("patch", "/mirror-sessions/{id}", resource="1", body=body,
+                                mode=mode, **options)["data"]
+                assert result["before"] == before
+                assert result["after"] == {**before, **body}
+                assert result["changed"] == applied and writes == int(applied)
+            assert invoke("get", "/mirror-sessions", **options)["data"] == [result["after"]]
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def check_switchctl(binary):
-    contract = Contract("switchctl", binary)
+    binary = Path(binary).resolve()
+    status, document = run_cli(binary, ["api", "openapi"])
+    assert status == 0
+    validate(document)
+    transport = document["x-switchctl-transport"]
+    assert transport["executable"] == "switchctl" and transport["type"] == "process"
+    assert "servers" not in document
     fixture = ROOT / "internal/drivers/switching/tplinkjetstream/testdata/sg2008"
-    target = ["--host", fixture.as_uri().replace("file:", "jetstream-fixture:", 1)]
-    for operation in ("device", "snapshot", "vlans", "interfaces", "interface_status", "system_info"):
-        contract.run(operation, target)
-    for operation in (
-        "lags", "management_ipv4", "management_ipv6", "syslog", "lldp", "lldp_local", "lldp_neighbors", "spanning_tree",
-        "igmp_snooping", "loop_protection", "mac_table", "interface_counters", "storm_control", "qos_ports", "jumbo_frames",
-        "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "loop_ports",
-        "igmp_config", "igmp_groups", "mld_config", "mld_groups", "dhcp_snooping", "dhcp_bindings",
-        "igmp_fast_leave", "mld_fast_leave",
-        "mirror_sessions", "poe_ports", "qos", "mstp", "arp_inspection",
-    ):
-        contract.run(operation, target, error="unsupported")
+    host = fixture.as_uri().replace("file:", "jetstream-fixture:", 1)
+    fixture_target = [flag.replace("{host}", host) for flag in transport["target"]["required"]]
 
-    for operation, data in {
-        "system_info": {"device": {"brand": "Fixture", "model": "Switch", "firmware": "1"},
-                        "base_mac": "02:00:00:00:00:10", "uptime_seconds": 0,
-                        "settings": {"name": "rack", "contact": ""}},
-        "syslog": {"enabled": False, "destinations": [
-            {"host": "192.0.2.60", "port": 514, "transport": "udp", "severity": 0},
-        ]},
-        "management_ipv6": {"addresses": [{"interface": "Vlan1", "address": "2001:db8::10/64", "origin": "static"}],
-                            "configured_gateway": "2001:db8::1"},
-        "lldp": {"enabled": False, "advertisement_interval_seconds": 30,
-                 "hold_multiplier": 4, "reinit_delay_seconds": 2, "transmit_delay_seconds": 2},
-        "lldp_local": {"chassis_id": "02:00:00:00:00:10", "enabled_capabilities": ["bridge"]},
-        "lldp_neighbors": [{"local_port": "4", "neighbor_port_id": "4", "management_addresses": ["192.0.2.20"]}],
-        "spanning_tree": {"enabled": True, "ports": [{"port": "4", "role": "Designated"}]},
-        "igmp_snooping": {"enabled": False, "groups": [], "groups_unavailable": True},
-        "loop_protection": {"mode": "Enabled"},
-        "rstp": {"enabled": True, "protocol": "rstp", "priority": 32768, "forward_delay_seconds": 15,
-                 "max_age_seconds": 20, "transmit_hold_count": 6, "hello_time_seconds": 2},
-        "rstp_ports": [{"port": "4", "enabled": True, "path_cost": 20000, "priority": 128, "edge": True,
-                        "point_to_point": "auto"},
-                       {"port": "5", "path_cost": 20000, "priority": 128, "edge": False, "point_to_point": "auto"}],
-        "bpdu_passthrough": [{"port": "4", "enabled": False}],
-        "lag_config": {"slots": [{"id": "t1", "mode": "disabled", "members": []}],
-                       "lacp": {"system_priority": 32768, "load_balance_algorithm": "src-dest-mac"}, "port_lacp": []},
-        "loop_detection": {"enabled": False},
-        "loop_ports": [{"port": "4", "status": "normal"}],
-        "igmp_config": {"global": {"enabled": False, "validate_ipv4_headers": True}, "vlans": [], "vlans_unavailable": True},
-        "mld_config": {"global": {"enabled": True, "report_suppression": 0}, "vlans": [{"id": 42, "enabled": True, "version": 2}]},
-        "mld_groups": [{"address": "ff02::1234", "port": "4", "vlan_id": 42}],
-        "igmp_fast_leave": [{"port": "4", "enabled": True}],
-        "mld_fast_leave": [{"port": "4", "enabled": False}],
-        "dhcp_snooping": {"global": {"enabled": False, "mac_verify": True}, "vlans": [], "ports": []},
-        "dhcp_bindings": [{"vlan": 42, "port": "4", "ip": "192.0.2.20", "mac": "02:00:00:00:00:20"}],
-        "mirror_sessions": [{"session_id": 1, "enabled": True, "destination_port": "5",
-                             "destination_ingress": False, "rx_source_ports": ["4"], "tx_source_ports": []}],
-        "poe_ports": [{"port": "4", "enabled": True, "power_limit_mode": "auto", "power_limit_watts": 0,
-                       "priority": 0, "operational_enabled": True, "status": "Delivering", "power_draw_watts": 2.5}],
-        "qos": {"enabled": True, "trust_mode": "cos-dscp", "scheduler": "strict-priority", "wrr_weights": []},
-        "mstp": {"enabled": True, "protocol": "mstp", "region": {"name": "lab", "revision": 1},
-                 "instances": [{"id": 1, "vlans": [42], "priority": 32768}]},
-        "arp_inspection": {"vlans": [42], "ports": [{"port": "4", "trusted": True}],
-                           "validation": {"source_mac": True, "destination_mac": False, "ip": False}},
-        "jumbo_frames": {"frame_size_bytes": 1522},
-        "mac_table": [{"address": "02:00:00:00:00:20", "port": "4", "vlan_id": 42}],
-        "interface_status": [{"port": "4", "enabled": True, "link_up": False, "sfp_module": "empty"}],
-        "interface_counters": [{
-            "port": "4", "tx_good": 1, "tx_bad": 0, "rx_good": 0, "rx_bad": 0,
-            "traffic": {"in": {"octets": 7, "hc_octets": 4294967303, "discards": 0}, "out": {}},
-        }],
-        "storm_control": [{"port": "4", "broadcast_kbps": 16, "unknown_multicast_kbps": 0, "unknown_unicast_kbps": 0}],
-        "qos_ports": [{"port": "4", "cos": 0, "trust_enabled": False}],
-    }.items():
-        contract.schemas[contract.cli["operations"][operation]["data"]].validate(data)
-        contract.schemas[contract.cli["stdout"]].validate({"api_version": 1, "data": data})
+    def invoke(method, path, *, resource=None, body=None, error=None, mode=None,
+               validate_body=True, target=None, password=""):
+        operation = document["paths"][path][method]
+        if resource is not None:
+            path = path.replace("{id}", resource)
+        args = [
+            token.replace("{method-lowercase}", method).replace("{resource-path}", path)
+            for token in transport["argv"]
+        ]
+        if method != "get":
+            args.extend(transport["mutation"][mode or "preview"])
+        if body is not None:
+            validator = schema_validator(document, json_schema(operation["requestBody"]))
+            if validate_body:
+                validator.validate(body)
+            else:
+                assert not validator.is_valid(body), (method, path, body)
+            args.extend(transport["requestBody"]["flags"]["stdin"])
+        exit_code, response = run_cli(binary, [*args, *(target or fixture_target)], body, password=password)
+        assert exit_code == (1 if error else 0), (method, path, response)
+        if error:
+            assert response["error"]["code"] == error, (method, path, response)
+            response_key = {
+                "invalid_request": "400", "not_found": "404", "method_not_allowed": "405",
+                "conflict": "409", "apply_uncertain": "500", "unsupported": "501", "unavailable": "503",
+            }[error]
+        else:
+            response_key = "200"
+        response_spec = operation["responses"][response_key]
+        if "$ref" in response_spec:
+            component = response_spec["$ref"].removeprefix("#/components/responses/")
+            response_spec = document["components"]["responses"][component]
+        schema_validator(document, json_schema(response_spec)).validate(response)
+        return response
 
-    request = {
-        "api_version": 1, "resource": "vlan", "action": "create",
-        "vlan": {"vlan_id": 42, "name": "Fixture"},
+    fixture_reads = {
+        "/device", "/system", "/capabilities", "/snapshot", "/vlans", "/vlans/{id}",
+        "/interfaces", "/interfaces/{id}", "/interfaces/{id}/vlan",
+        "/interface-status", "/interfaces/{id}/status",
     }
-    route = {"resource": "vlans", "method": "POST"}
-    for operation in ("preview", "apply", "body_only_preview", "body_only_apply", "legacy_preview", "legacy_apply"):
-        # Each fixture invocation opens a fresh in-memory simulation.
-        result = contract.run(operation, target, request, **route)
-        assert result["data"]["after"]["vlan_id"] == 42
-        assert result["data"]["before"] is None
-        assert "warnings" not in result
-    live_port_request = {
-        **request, "vlan": {**request["vlan"], "tagged_ports": ["1/0/2", "1/0/5"]},
+    bodies = {
+        "createVLAN": {"vlan_id": 42, "name": "Fixture"},
+        "patchVLAN": {"name": "Renamed"},
+        "patchVLANMode": {"mode": "none"},
+        "patchInterface": {"pvid": 30},
+        "patchInterfacePoE": {"enabled": False},
+        "patchSystem": {"contact": "", "name": "rack"},
+        "patchLAGConfig": {"mode": "static", "members": ["1/0/1", "1/0/2"]},
+        "patchLACP": {"system_priority": 1},
+        "patchLACPPort": {"timeout": "short"},
+        "planManagementIPv4": {"mode": "dhcp"},
+        "patchTelnetCLI": {"enabled": False},
+        "patchSSHCLI": {"enabled": False},
+        "createSyslogDestination": {"host": "collector.example"},
+        "patchLLDPConfig": {"enabled": False},
+        "patchRSTPConfig": {"priority": 32768},
+        "patchRSTPPort": {"edge": True},
+        "patchBPDUPassthrough": {"enabled": False, "expected_live_ports": ["4"]},
+        "patchMSTPRegion": {"revision": 1},
+        "createMSTPInstance": {"id": 1, "vlans": [42]},
+        "patchMSTPInstance": {"priority": 32768},
+        "patchLoopDetection": {"enabled": False},
+        "patchIGMPSnoopingConfig": {"global": {"enabled": False}},
+        "patchIGMPFastLeave": {"enabled": True},
+        "patchMLDSnoopingConfig": {"vlan": {"id": 42, "enabled": True}},
+        "patchMLDFastLeave": {"enabled": False},
+        "patchDHCPSnooping": {"port": {"port": "1/0/1", "trusted": True}},
+        "patchMirrorSession": {"enabled": False},
+        "patchQoS": {"trust_mode": "dscp"},
+        "patchQoSPort": {"cos": 0},
+        "patchARPInspection": {"vlan": {"id": 42, "enabled": True}},
+        "patchStormControl": {"broadcast_kbps": 0},
     }
-    for operation in ("preview", "apply"):
-        result = contract.run(operation, target, live_port_request, **route)
-        warning, = result["warnings"]
+    fixture_writes = {"createVLAN", "patchVLAN", "deleteVLAN", "patchInterface"}
+    seen_ids = set()
+    needed_bodies = set()
+    for path, methods in document["paths"].items():
+        for method, operation in methods.items():
+            operation_id = operation["operationId"]
+            assert operation_id not in seen_ids, operation_id
+            seen_ids.add(operation_id)
+            if "{id}" not in path:
+                resource = None
+            elif path.startswith("/vlans/"):
+                resource = "30"
+            elif path.startswith(("/mirror-sessions/", "/spanning-tree/mstp/")):
+                resource = "1"
+            elif path.startswith(("/lags/", "/lag-config/")):
+                resource = "t1"
+            elif path.startswith("/syslog/"):
+                resource = "collector.example"
+            else:
+                resource = "1%2F0%2F7"
+            if "requestBody" in operation:
+                needed_bodies.add(operation_id)
+            supported = path in fixture_reads if method == "get" else operation_id in fixture_writes
+            invoke(method, path, resource=resource, body=bodies.get(operation_id),
+                   error=None if supported else "unsupported")
+    assert needed_bodies == set(bodies)
+
+    for mode in ("preview", "apply"):
+        response = invoke("post", "/vlans", mode=mode, body={
+            "vlan_id": 42, "name": "Fixture", "tagged_ports": ["1/0/2", "1/0/5"],
+        })
+        assert response["data"]["before"] is None and response["data"]["after"]["vlan_id"] == 42
+        assert response["data"]["changed"] == (mode == "apply")
+        assert response["data"].get("would_change") == (True if mode == "preview" else None)
+        warning, = response["warnings"]
         assert warning["code"] == "live_port_change" and warning["ports"] == ["1/0/2"]
-    contract.run("preview", target, {**request, "api_version": 2}, error="invalid_request", **route)
-    contract.run("preview", target, {**request, "interface": {"port": "1/0/1"}}, error="invalid_request", **route)
-    lldp = {"api_version": 1, "resource": "lldp", "action": "update", "lldp": {"enabled": False}}
-    lldp_route = {"resource": "lldp", "method": "PATCH"}
-    contract.run("preview", target, lldp, error="unsupported", **lldp_route)
-    contract.run("preview", target, {**lldp, "lldp": {"enabled": None}}, error="invalid_request", **lldp_route)
-    for method, action in (("POST", "create"), ("DELETE", "delete")):
-        syslog = {"api_version": 1, "resource": "syslog", "action": action, "syslog": {"host": "collector.example"}}
-        contract.run("preview", target, syslog, error="unsupported", resource="syslog", method=method)
-    for resource, fields in (
-        ("system_settings", {"contact": "", "name": "rack"}),
-        ("storm_control", {"port": "1/0/1", "broadcast_kbps": 0}),
-        ("qos_ports", {"port": "1/0/1", "cos": 0}),
-        ("rstp", {"priority": 32768}),
-        ("rstp", {"enabled": True, "protocol": "rstp"}),
-        ("rstp", {"enabled": True, "protocol": "rstp", "expected_live_ports": ["4"]}),
-        ("rstp", {"enabled": True, "protocol": "mstp", "expected_live_ports": ["4"]}),
-        ("rstp", {"enabled": False, "expected_live_ports": ["4"]}),
-        ("bpdu_passthrough", {"enabled": False, "expected_live_ports": ["4"]}),
-        ("bpdu_passthrough", {"enabled": True, "port": "1/0/1"}),
-        ("vlan_mode", {"mode": "none"}),
-        ("rstp_ports", {"port": "1/0/1", "edge": True}),
-        ("lag_config", {"id": "t1", "mode": "static", "members": ["1/0/1", "1/0/2"]}),
-        ("lacp", {"system_priority": 1}),
-        ("lacp_ports", {"port": "1/0/1", "timeout": "short"}),
-        ("loop_detection", {"enabled": False}),
-        ("igmp_config", {"global": {"enabled": False}}),
-        ("mld_config", {"vlan": {"id": 42, "enabled": True}}),
-        ("igmp_fast_leave", {"port": "1/0/1", "enabled": True}),
-        ("mld_fast_leave", {"port": "1/0/1", "enabled": False}),
-        ("dhcp_snooping", {"port": {"port": "1/0/1", "trusted": True}}),
-        ("mirror_sessions", {"session_id": 1, "enabled": False}),
-        ("poe_ports", {"port": "1/0/1", "enabled": False}),
-        ("qos", {"trust_mode": "dscp"}),
-        ("mstp_region", {"revision": 1}),
-        ("arp_inspection", {"vlan": {"id": 42, "enabled": True}}),
+    invoke("get", "/vlans/{id}", resource="42", error="not_found")
+    for path, resource, body in (
+        ("/interfaces/{id}", "1%2F0%2F7", {"enabled": None}),
+        ("/interfaces/{id}", "1%2F0%2F7", {"port": "1/0/8", "enabled": False}),
+        ("/igmp-snooping/config", None, {"global": {"enabled": False, "unknown": 1}}),
+        ("/mld-snooping/config", None, {"global": {"enabled": False}, "vlan": {"id": 42, "enabled": False}}),
+        ("/mirror-sessions/{id}", "1", {"enabled": False, "destination_ingress": False}),
+        ("/qos", None, {"wrr_weights": [None]}),
     ):
-        request = {"api_version": 1, "resource": resource, "action": "update", resource: fields}
-        contract.run("preview", target, request, error="unsupported", resource=resource, method="PATCH")
-    for method, action, fields in (
-        ("POST", "create", {"id": 1, "vlans": [42]}),
-        ("PATCH", "update", {"id": 1, "priority": 32768}),
-        ("DELETE", "delete", {"id": 1}),
-    ):
-        request = {"api_version": 1, "resource": "mstp_instances", "action": action, "mstp_instances": fields}
-        contract.run("preview", target, request, error="unsupported", resource="mstp_instances", method=method)
-    for resource, fields in (
-        ("igmp_config", {"global": {"enabled": False, "unknown": 1}}),
-        ("mld_config", {"global": {"enabled": False}, "vlan": {"id": 42, "enabled": False}}),
-        ("qos", {"wrr_weights": [None]}),
-    ):
-        request = {"api_version": 1, "resource": resource, "action": "update", resource: fields}
-        contract.run("preview", target, request, error="invalid_request", resource=resource, method="PATCH")
+        invoke("patch", path, resource=resource, body=body, error="invalid_request", validate_body=False)
+
+    check_mirror_session(invoke)
 
 
 def check_wifictl(binary):

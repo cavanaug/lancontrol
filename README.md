@@ -31,8 +31,8 @@ The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
 - **Driver contributors:** See the [device support wishlist](docs/candidate-devices.md) for research leads, then start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md) and the [driver development checklist](docs/driver-development.md).
-- **Standalone access points:** [wifictl](docs/wifictl/README.md) uses the same
-  `shell`, `command`, and `api` workflows for WLANs, radios, and RF observations.
+- **Standalone access points:** [wifictl](docs/wifictl/README.md) provides
+  a shell, stateless commands, and its own API for WLANs, radios, and RF observations.
 - **SNMP monitoring:** [switchctl-snmpd](docs/snmpd.md) exposes supported
   switches as independent read-only SNMP endpoints.
 
@@ -168,7 +168,7 @@ to its absolute path. Windows runs `ssh.exe` directly.
 ```sh
 ./switchctl connect ssh://root@192.0.2.30
 ./switchctl command --host 192.0.2.30 show visual
-./switchctl api snapshot --host ssh://root@192.0.2.30/br-lan
+./switchctl api get /snapshot --host ssh://root@192.0.2.30/br-lan
 ```
 
 Choose a bridge by adding `/BRIDGE` to the target when multiple DSA bridges
@@ -276,10 +276,26 @@ the model explicitly:
 The SODOLA decoder checks the observed 2,626-byte layout and renders VLAN
 membership and all nine physical port PVIDs. The TEG-3284WS inspector verifies
 the model marker and payload checksum. For portable inventory rather than a
-native backup, use `switchctl api snapshot`.
+native backup, use `switchctl api get /snapshot --host HOST`.
 
 ## Automation API v1
 
-Use [`switchctl api`](docs/automation.md) for unattended reads and for guarded
-writes on qualified profiles. The guide is the reference for the
-JSON contract, credential injection, and recovery after an uncertain apply.
+Use [`switchctl api`](docs/automation.md) for unattended reads and guarded
+writes on qualified profiles. Invoke the executable with a method and a
+resource path; it returns JSON on stdout. For password-authenticated targets,
+provide `SWITCHCTL_PASSWORD` in the process environment.
+
+```sh
+switchctl api get /capabilities --host 192.0.2.10
+switchctl api get /vlans --host 192.0.2.10
+switchctl api patch /interfaces/g3 --host 192.0.2.10 -d '{"description":"Lab uplink"}' --dry-run
+switchctl api openapi > switchctl-openapi.json
+```
+
+Use `--apply` in place of `--dry-run` to execute a reviewed change. The offline
+OpenAPI export is self-contained and requires no switch or credentials.
+See the guide for the [response contract](docs/automation.md#parse-the-response),
+[Ansible and Terraform inventory examples](docs/automation.md#read-only-ansible-and-terraform-examples),
+and [recovery after an uncertain apply](docs/automation.md#recover-after-an-uncertain-or-partial-apply).
+The [Layer 2 model and MIB audit](docs/api-mib-alignment.md) documents field
+semantics and qualification evidence.

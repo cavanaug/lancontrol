@@ -104,7 +104,7 @@ state:1, portNum:8, count:1, vids:[42], names:["Lab, west"], tagMbrs:[%s], untag
 			}))
 			defer server.Close()
 
-			envelope, _, err := callAPI(t, "snapshot", "", "--host", strings.TrimPrefix(server.URL, "http://"), "--username", "admin")
+			envelope, _, err := callAPI(t, "get", "/snapshot", "", "--host", strings.TrimPrefix(server.URL, "http://"), "--username", "admin")
 			if tc.apiError != "" {
 				expectAPIError(t, tc.apiError, envelope, err)
 			} else {
@@ -151,29 +151,29 @@ func TestCommandCreateVLANWithMembers(t *testing.T) {
 }
 
 func TestEnableDot1QIntent(t *testing.T) {
-	const input = `{"api_version":1,"resource":"vlan_mode","action":"enable","vlan_mode":{"mode":"802.1q"}}`
-	request, err := readAPIInput(strings.NewReader(input))
+	const input = `{"mode":"802.1q"}`
+	request, err := decodeTestIntent("patch", "/vlans/mode", input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	command, err := parseCommandMutation(strings.Fields("vlan dot1q enable"))
-	if err != nil || !reflect.DeepEqual(command, request) {
+	if err != nil || command.Action != "enable" || request.Action != "update" || !reflect.DeepEqual(command.VLANMode, request.VLANMode) {
 		t.Fatalf("command intent was %+v, want %+v; error %v", command, request, err)
 	}
 	for _, invalid := range []string{
-		strings.Replace(input, `"enable"`, `"disable"`, 1),
+		`{"mode":null}`,
 		strings.Replace(input, `"802.1q"`, `"port-based"`, 1),
-		strings.Replace(input, `,"vlan_mode":`, `,"vlan":{"vlan_id":42},"vlan_mode":`, 1),
+		`{"mode":"802.1q","vlan_id":42}`,
 	} {
-		if _, err := readAPIInput(strings.NewReader(invalid)); err == nil {
+		if _, err := decodeTestIntent("patch", "/vlans/mode", invalid); err == nil {
 			t.Fatalf("accepted invalid mode intent: %s", invalid)
 		}
 	}
 }
 
 func TestDisableDot1QIntent(t *testing.T) {
-	const input = `{"api_version":1,"resource":"vlan_mode","action":"update","vlan_mode":{"mode":"none"}}`
-	request, err := readAPIInput(strings.NewReader(input))
+	const input = `{"mode":"none"}`
+	request, err := decodeTestIntent("patch", "/vlans/mode", input)
 	if err != nil {
 		t.Fatal(err)
 	}

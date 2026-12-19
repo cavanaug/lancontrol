@@ -93,18 +93,19 @@ if [[ ${SNMP_HARDWARE_ALLOW_HTTP-} == 1 ]]; then
   switch_args+=(--allow-http)
 fi
 
-device=$("$switchctl" api device "${switch_args[@]}" </dev/null 2>/dev/null) ||
+device=$("$switchctl" api get /device "${switch_args[@]}" </dev/null 2>/dev/null) ||
   fail 'Could not identify the switch through the verified read API.'
 jq -e --arg model "$model" '.data.model == $model' >/dev/null 2>&1 <<<"$device" ||
   fail 'The authenticated switch model does not match the selected model.'
 
-ports=$("$switchctl" api interface_status "${switch_args[@]}" </dev/null 2>/dev/null) ||
+encoded_port=$(jq -nr --arg id "$port" '$id | @uri')
+status=$("$switchctl" api get "/interfaces/$encoded_port/status" "${switch_args[@]}" </dev/null 2>/dev/null) ||
   fail 'Could not read the switch interface status.'
 expected=$(jq -er --arg port "$port" '
-  [.data[] | select(.port == $port)] | select(length == 1) | .[0] |
+  .data | select(.port == $port) |
   [.enabled, .link_up] | select(all(.[]; type == "boolean")) |
   map(if . then 1 else 2 end) | @tsv
-' 2>/dev/null <<<"$ports") || fail 'The selected port must report both administrative and link status.'
+' 2>/dev/null <<<"$status") || fail 'The selected port must report both administrative and link status.'
 read -r admin oper <<<"$expected"
 
 snmp_read() {
