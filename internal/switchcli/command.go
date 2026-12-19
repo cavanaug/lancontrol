@@ -42,6 +42,7 @@ An explicit URL forces its scheme.
   show system
   show inventory
   show snmp
+  show logging
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
   show visual
@@ -55,6 +56,7 @@ Legacy one-command writes:
   no hostname
   snmp-server {contact|location} TEXT
   no snmp-server {contact|location}
+  [no] logging host HOST
   vlan dot1q {enable|disable}
   vlan create ID NAME [with {tagged|untagged} ports LIST]
   vlan rename ID NAME
@@ -257,6 +259,9 @@ func splitCommandArgs(args []string) (options, words []string, err error) {
 }
 
 func parseCommandMutation(words []string) (switches.Mutation, error) {
+	if request, handled, err := parseSyslogCommand(words); handled {
+		return request, err
+	}
 	if request, handled, err := parseSystemCommand(words); handled {
 		return request, err
 	}

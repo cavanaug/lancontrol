@@ -12,7 +12,7 @@
       "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4", "lldp", "storm_control", "qos_ports",
       "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "lacp", "lacp_ports", "igmp_config", "mld_config",
       "dhcp_snooping", "mirror_sessions", "poe_ports", "qos", "mstp_region", "mstp_instances", "arp_inspection",
-      "igmp_fast_leave", "mld_fast_leave", "system_settings"
+      "igmp_fast_leave", "mld_fast_leave", "system_settings", "syslog"
     ]},
     "action": {"enum": ["create", "update", "delete", "enable"]},
     "vlan": {"$ref": "#/$defs/vlan"},
@@ -22,6 +22,12 @@
     "ssh_cli": {"$ref": "#/$defs/cli_access"},
     "management_ipv4": {"$ref": "#/$defs/management_ipv4"},
     "system_settings": {"$ref": "resources.json#/$defs/system_settings"},
+    "syslog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host"],
+      "properties": {"host": {"type": "string", "minLength": 1, "maxLength": 254}}
+    },
     "lldp": {"$ref": "#/$defs/lldp"},
     "storm_control": {"$ref": "#/$defs/storm_control"},
     "qos_ports": {"$ref": "#/$defs/qos_ports"},
@@ -76,6 +82,7 @@
     {"required": ["ssh_cli"], "properties": {"resource": {"const": "ssh_cli"}, "action": {"const": "update"}}},
     {"required": ["management_ipv4"], "properties": {"resource": {"const": "management_ipv4"}, "action": {"const": "update"}}},
     {"required": ["system_settings"], "properties": {"resource": {"const": "system_settings"}, "action": {"const": "update"}}},
+    {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"enum": ["create", "delete"]}}},
     {"required": ["lldp"], "properties": {"resource": {"const": "lldp"}, "action": {"const": "update"}}},
     {"required": ["storm_control"], "properties": {"resource": {"const": "storm_control"}, "action": {"const": "update"}}},
     {"required": ["qos_ports"], "properties": {"resource": {"const": "qos_ports"}, "action": {"const": "update"}}},

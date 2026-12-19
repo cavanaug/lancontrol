@@ -161,6 +161,7 @@ type Mutation struct {
 	SSHCLI          *CLIAccessIntent          `json:"ssh_cli,omitempty"`
 	ManagementIPv4  *ManagementIPv4Intent     `json:"management_ipv4,omitempty"`
 	SystemSettings  *SystemSettingsIntent     `json:"system_settings,omitempty"`
+	Syslog          *SyslogIntent             `json:"syslog,omitempty"`
 	LLDP            *LLDPIntent               `json:"lldp,omitempty"`
 	StormControl    *StormControlIntent       `json:"storm_control,omitempty"`
 	PortQoS         *PortQoSIntent            `json:"qos_ports,omitempty"`
@@ -235,6 +236,8 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		mutator = c.PortQoSWrite
 	case "system_settings":
 		return mutateResource(ctx, c.SystemSettingsWrite, request.SystemSettings, apply, SystemSettingsWriter.MutateSystemSettings)
+	case "syslog":
+		mutator = c.SyslogWrite
 	case "rstp":
 		return mutateResource(ctx, c.RSTPConfigWrite, request.RSTP, apply, RSTPWriter.MutateRSTP)
 	case "bpdu_passthrough":

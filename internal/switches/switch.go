@@ -141,6 +141,8 @@ type Services struct {
 	ManagementUplink     ManagementUplinkReader
 	SystemInfoRead       SystemInfoReader
 	SNMPRead             SNMPReader
+	SyslogRead           SyslogReader
+	SyslogWrite          Mutator
 	SNMPWrite            SNMPWriter
 	SystemSettingsWrite  SystemSettingsWriter
 }

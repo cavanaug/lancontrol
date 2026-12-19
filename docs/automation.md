@@ -35,6 +35,7 @@ switchctl api RESOURCE --host HOST -X METHOD --input - --apply < mutation.json
 | --- | --- | --- |
 | `vlan` | `vlans` | `POST`, `PATCH`, `DELETE` |
 | `interface` | `interfaces` | `PATCH` |
+| `syslog` | `syslog` | `POST`, `DELETE` |
 | `vlan_mode`, `telnet_cli`, `ssh_cli`, `management_ipv4`, `lldp`, `storm_control`, `qos_ports` | Same as JSON | `PATCH` |
 
 - Whether a write is available depends on the profile. `management_ipv4`
@@ -117,6 +118,7 @@ or require acknowledgement and can accompany `apply_uncertain`.
 | --- | --- |
 | `device` | `{brand, model, hardware?, firmware, boot?, draft?}` |
 | `system_info` | Device identity plus reported chassis identifiers, uptime in seconds, memory in bytes, CPU percentage, and `settings` (`name`, `location`, `contact`) where available. |
+| `syslog` | `{enabled?, destinations: [{host, port, transport, severity?, enabled?}]}`; includes all configured remote destinations. |
 | `snapshot` | `{device, capabilities, vlans, interfaces, lags}` |
 | `vlans` | Array of `{vlan_id, name, tagged_ports, untagged_ports}` |
 | `interfaces` | Array of `{port, pvid?, description?, enabled?, link_up?, admission?, isolated?}` |
@@ -164,13 +166,40 @@ JSON `null` for a nonexistent row.
 The `snapshot` capability keys are `vlans`, `interfaces`, `lags`, `vlan_write`,
 `vlan_mode_write`, `interface_write`, `telnet_cli_write`, `ssh_cli_write`,
 `management_ipv4`, `management_ipv4_plan`, and `management_ipv4_write`, plus
-read flags named for the direct Layer 2 resources in the table.
+read flags named for the direct Layer 2 resources in the table. Remote syslog
+advertises `syslog` and `syslog_write` when available.
 The additional Layer 2 capability keys are omitted when unavailable.
 A false VLAN, interface, or LAG capability results in `[]` in `snapshot`
 and `unsupported` from the corresponding direct read. An empty array with a
 true capability means the read found no rows. There is no per-field write
 capability for most interface fields; `port_isolation_write` specifically
 indicates the `isolated` setting. Use `--dry-run` to validate a request.
+
+### Remote syslog
+
+Use `api syslog` to read the switch's remote destinations. `severity` is the
+native syslog level (0–7), when reported. `enabled` at the top level is the
+global forwarding setting, and `enabled` on a destination is its configured
+forwarding state where available. Neither field proves collector delivery.
+
+```sh
+switchctl api syslog --host 192.0.2.2
+switchctl api syslog --host 192.0.2.2 -X POST --input - --dry-run <<'JSON'
+{"api_version":1,"resource":"syslog","action":"create","syslog":{"host":"collector.example"}}
+JSON
+```
+
+Use `--apply` to change the switch and verify native readback. Removal uses
+`-X DELETE` with `"action":"delete"` and the matching host. `before` and `after`
+contain the full `syslog` resource. Creating the same host preserves its
+settings; deleting an absent host is a no-op. A different existing host
+must be removed explicitly. Configurations with multiple destinations can
+be read but cannot be changed through this resource.
+
+On the GS308T, enable Server Log in the web UI before creating a destination.
+The switch sends the logs directly. The supported profiles use native
+severity behavior; there is no API field for changing the severity filter.
+See [profile coverage](supported-devices.md) for verification status.
 
 ### Layer 2 writes
 

@@ -540,6 +540,8 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 	var staleDNS atomic.Bool
 	var dnsReads atomic.Int32
 	var staticIP atomic.Bool
+	var logHost atomic.Bool
+	var logWrites atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		command := r.URL.Query().Get("cmd")
 		switch command {
@@ -575,6 +577,21 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 				"sysSN":"fixture-switch","sysName":"fixture","sysLocation":"Rack 1","sysContact":"NOC","macAddr":"02:00:00:00:00:08"}}`)
 		case "sys_cpu_status":
 			io.WriteString(w, `{"data":{"totalSysMem":4096,"availMem":1024}}`)
+		case "log_remote":
+			hosts := "[]"
+			if logHost.Load() {
+				hosts = `[{"host":"192.0.2.60","type":0,"port":514,"sev":2}]`
+			}
+			fmt.Fprintf(w, `{"data":{"state":1,"hosts":%s}}`, hosts)
+		case "log_remoteAdd", "log_remoteDel":
+			if r.Method != http.MethodPost {
+				t.Errorf("unexpected request for %s", command)
+				http.NotFound(w, r)
+				return
+			}
+			logWrites.Add(1)
+			logHost.Store(command == "log_remoteAdd")
+			io.WriteString(w, `{"status":"ok"}`)
 		case "home_home":
 			io.WriteString(w, `{"data":{"model":"GS308T","sysSN":"fixture-switch","xsrf":"fixture-xsrf","ports":[
 				{"port":"g1"},{"port":"g2"},{"port":"g3"},{"port":"g4"},{"port":"g5"},{"port":"g6"},{"port":"g7"},{"port":"g8"},
@@ -647,6 +664,44 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 
 	flags := []string{"--host", server.URL, "--allow-http", "--input", "-"}
 	applyFlags := append(append([]string{}, flags...), "--apply")
+	t.Run("remote syslog", func(t *testing.T) {
+		const add = `{"api_version":1,"resource":"syslog","action":"create","syslog":{"host":"192.0.2.60"}}`
+		const remove = `{"api_version":1,"resource":"syslog","action":"delete","syslog":{"host":"192.0.2.60"}}`
+		preview := append(append([]string{}, flags...), "-X", "POST", "--dry-run")
+		envelope, _, err := callAPI(t, "syslog", add, preview...)
+		if err != nil || logWrites.Load() != 0 {
+			t.Fatalf("preview: %v, %v, writes=%d", envelope, err, logWrites.Load())
+		}
+		want := map[string]any{"enabled": true, "destinations": []any{map[string]any{
+			"host": "192.0.2.60", "port": float64(514), "transport": "udp", "severity": float64(2),
+		}}}
+		if result := envelope["data"].(map[string]any); result["changed"] != true || !reflect.DeepEqual(result["after"], want) {
+			t.Fatalf("unexpected preview: %v", result)
+		}
+		var out, stderr bytes.Buffer
+		block := "configure session\nlogging host 192.0.2.60\nshow session-config diffs\ncommit"
+		if err := run(t.Context(), []string{"command", "--host", server.URL, "--dry-run", block}, nil, &out, &stderr); err != nil ||
+			!strings.Contains(out.String(), "+logging host 192.0.2.60") || logWrites.Load() != 0 {
+			t.Fatalf("console preview: %v, output=%q, stderr=%q, writes=%d", err, &out, &stderr, logWrites.Load())
+		}
+		postFlags := append(append([]string{}, applyFlags...), "-X", "POST")
+		envelope, _, err = callAPI(t, "syslog", add, postFlags...)
+		if err != nil || logWrites.Load() != 1 {
+			t.Fatalf("apply: %v, %v, writes=%d", envelope, err, logWrites.Load())
+		}
+		envelope, _, err = callAPI(t, "syslog", "", flags[:3]...)
+		if err != nil || !reflect.DeepEqual(envelope["data"], want) {
+			t.Fatalf("readback: %v, %v", envelope, err)
+		}
+		verified := append(append([]string{}, flags[:3]...), "--verified-only")
+		envelope, _, err = callAPI(t, "syslog", "", verified...)
+		expectAPIError(t, "unsupported", envelope, err)
+		deleteFlags := append(append([]string{}, applyFlags...), "-X", "DELETE")
+		envelope, _, err = callAPI(t, "syslog", remove, deleteFlags...)
+		if err != nil || logWrites.Load() != 2 || logHost.Load() {
+			t.Fatalf("delete: %v, %v, writes=%d", envelope, err, logWrites.Load())
+		}
+	})
 	t.Run("system metadata", func(t *testing.T) {
 		envelope, _, err := callAPI(t, "system_info", "", flags[:3]...)
 		if err != nil {

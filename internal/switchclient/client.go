@@ -110,6 +110,10 @@ func (c *Client) SNMPConfig(ctx context.Context) (model.SNMPConfig, error) {
 	return readService(ctx, c.connection.SNMPRead, model.SNMPReader.SNMPConfig)
 }
 
+func (c *Client) Syslog(ctx context.Context) (model.SyslogConfig, error) {
+	return readService(ctx, c.connection.SyslogRead, model.SyslogReader.Syslog)
+}
+
 func (c *Client) ManagementIPv6(ctx context.Context) (model.ManagementIPv6, error) {
 	data, err := readService(ctx, c.connection.ManagementIPv6Read, model.ManagementIPv6Reader.ManagementIPv6)
 	data.Addresses = nonNil(data.Addresses)
@@ -144,6 +148,8 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	for key, available := range map[string]bool{
 		"system_info":            s.SystemInfoRead != nil,
 		"system_settings_write":  s.SystemSettingsWrite != nil,
+		"syslog":                 s.SyslogRead != nil,
+		"syslog_write":           s.SyslogWrite != nil,
 		"system_name_write":      systemFields&model.SystemName != 0,
 		"system_location_write":  systemFields&model.SystemLocation != 0,
 		"system_contact_write":   systemFields&model.SystemContact != 0,
@@ -322,6 +328,7 @@ func ValidateMutation(request Mutation) error {
 		"vlan": request.VLAN != nil, "vlan_mode": request.VLANMode != nil, "interface": request.Interface != nil,
 		"telnet_cli": request.TelnetCLI != nil, "ssh_cli": request.SSHCLI != nil, "management_ipv4": request.ManagementIPv4 != nil,
 		"system_settings": request.SystemSettings != nil,
+		"syslog":          request.Syslog != nil,
 		"lldp":            request.LLDP != nil, "storm_control": request.StormControl != nil, "qos_ports": request.PortQoS != nil,
 		"rstp": request.RSTP != nil, "rstp_ports": request.RSTPPort != nil, "loop_detection": request.LoopDetection != nil,
 		"bpdu_passthrough": request.BPDUPassthrough != nil,
@@ -400,6 +407,8 @@ func ValidateMutation(request Mutation) error {
 		return request.ManagementIPv4.Validate()
 	case "system_settings":
 		return validateUpdate(request.Action, request.SystemSettings)
+	case "syslog":
+		return request.Syslog.Validate(request.Action)
 	case "vlan_mode":
 		return request.VLANMode.Validate(request.Action)
 	case "vlan":

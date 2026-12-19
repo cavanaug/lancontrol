@@ -17,6 +17,7 @@ import (
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 var sshName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]*$`)
@@ -124,6 +125,9 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	if matchesGLMT6000Stock(d.identity) {
 		services.IGMP = d
 		services.SystemInfoRead = d
+		if !webmgmt.VerifiedOnly(ctx) {
+			services.SyslogRead, services.SyslogWrite = d, d
+		}
 		if d.localIP.IsValid() {
 			services.ManagementIPv6Read = d
 		}

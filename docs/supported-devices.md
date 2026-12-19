@@ -94,6 +94,12 @@ was tested on hardware in DHCP mode on `br-lan.1`; static reads are fixture-test
 The matched stock profile also reports hostname, uptime, memory and the
 factory label MAC when available. Its management IPv6 read uses the
 interface that owns the local SSH address.
+Remote syslog is fixture-tested on this exact stock build against the UCI
+`system` configuration and OpenWrt's `log` service. The driver preserves
+other options, commits the smallest UCI change, reloads the service, and
+verifies both persisted configuration and the running remote-log instance.
+Writes require a single `system` section and no uncommitted `system` changes.
+This capability is excluded by `--verified-only`.
 VLAN names use the first nonempty `alias` from the selected bridge's UCI
 `bridge-vlan` section. Backups are unavailable.
 
@@ -126,6 +132,14 @@ uptime, memory, and configured system name, location, and contact. Its
 fixture-tested metadata writes require a locally managed switch and are
 excluded by `--verified-only`. The GS324T web profile reports the chassis
 serial from its authenticated system page.
+
+GS308T remote syslog is fixture-tested against the stock `1.0.5.12` web
+handlers. A new IPv4 or DNS destination uses UDP 514 and the firmware's
+default Critical severity (2). Enable Server Log in the web UI before adding
+a destination; the driver verifies each change against the native list.
+This capability is excluded by `--verified-only`. The GS324T user guide documents Server
+Log configuration, but its exact authenticated exchange and readback have
+not been qualified for `switchctl`.
 
 ## SODOLA
 

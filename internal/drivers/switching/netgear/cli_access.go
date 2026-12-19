@@ -27,6 +27,9 @@ type cliAccessState struct {
 }
 
 func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
+	if request.Resource == "syslog" {
+		return d.mutateSyslog(ctx, request, apply)
+	}
 	if request.Resource == "interface" && request.Interface != nil && request.Interface.Isolated != nil {
 		return switches.Result{}, switches.ErrUnsupported
 	}

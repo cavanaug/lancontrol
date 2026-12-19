@@ -8,14 +8,43 @@ import (
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 func TestStockBridgeReadsReportKernelStateWithoutAdvertisingWrites(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Simulate the authenticated shell at the local SSH process boundary.
-	// The fixture refuses unexpected commands, including any write.
+	// The fixture refuses any command outside the tested operations.
 	const fixture = `#!/bin/sh
+for remote; do :; done
+case "$remote" in
+  *wifictl-ready-*)
+    [ -n "$FIXTURE_SYSLOG_STATE" ] || exit 1
+    ready=${remote#*wifictl-ready-}
+    ready=${ready%%\'*}
+    printf 'wifictl-ready-%s 12345678-1234-4321-abcd-0123456789ab\n' "$ready"
+    IFS= read -r callback || exit 1
+    frame=${callback#*wifictl-result-}
+    frame=${frame%%\'*}
+    action=
+    while IFS= read -r line; do
+      case "$line" in
+        'stage set "$work/system.cfg01.log_ip=collector.example"'*) action=add;;
+        'stage delete "$work/system.cfg01.log_ip"'*) action=delete;;
+        'report committed')
+          case "$action" in
+            add) printf '%s\n' collector.example > "$FIXTURE_SYSLOG_STATE";;
+            delete) rm "$FIXTURE_SYSLOG_STATE";;
+            *) exit 1;;
+          esac
+          printf 'wifictl-result-%s committed\n' "$frame"
+          IFS= read -r result || :
+          exit 0;;
+      esac
+    done
+    exit 1;;
+esac
 printf 'root@fixture:~# '
 while IFS= read -r input; do
   if [ -z "$input" ]; then printf '\nroot@fixture:~# '; continue; fi
@@ -28,6 +57,27 @@ while IFS= read -r input; do
     *'ubus call system board'*)
       data="${FIXTURE_SSH_CONNECTION:-192.0.2.1 50000 192.0.2.2 22}
 {\"hostname\":\"fixture-switch\",\"model\":\"GL.iNet GL-MT6000\",\"board_name\":\"glinet,gl-mt6000\",\"release\":{\"distribution\":\"OpenWrt\",\"version\":\"25.12.6\",\"revision\":\"${FIXTURE_REVISION:-r33311-981c978eff}\"}}";;
+    *'uci -q -C "" -X show /etc/config/system'*)
+      log_options="system.cfg01.log_remote='0'"
+      if [ -n "$FIXTURE_SYSLOG_STATE" ]; then
+        log_options="system.cfg01.log_remote='1'"
+        if [ -f "$FIXTURE_SYSLOG_STATE" ]; then
+          log_options="$log_options
+system.cfg01.log_ip='collector.example'"
+        fi
+      fi
+      data="12345678-1234-4321-abcd-0123456789ab
+${FIXTURE_SYSLOG_UCI_STATUS:-clean}
+system.cfg01=system
+system.cfg01.hostname='fixture'
+$log_options
+";;
+    *'ubus call service list'*'"name":"log"'*)
+      data='{"log":{"instances":{"logd":{"running":true}}}}'
+      if [ -f "$FIXTURE_SYSLOG_STATE" ] || [ -n "$FIXTURE_SYSLOG_STUCK" ]; then
+        data='{"log":{"instances":{"logd":{"running":true},"logremote":
+          {"running":true,"command":["/sbin/logread","-f","-h","fixture","-r","collector.example","514","-p","/var/run/logread.2.pid","-u"]}}}}'
+      fi;;
     *'/proc/sys/kernel/hostname'*'/lib/functions/system.sh'*'get_mac_label'*'ubus call system info'*)
       data="${FIXTURE_HOSTNAME-fixture-current}
 ${FIXTURE_BASE_MAC-02:00:00:00:00:AB}
@@ -138,6 +188,62 @@ done`
 		if err == nil {
 			conn.Close()
 			t.Fatal("accepted malformed netdevice flags")
+		}
+	})
+	t.Run("remote syslog reads and previews against stock UCI", func(t *testing.T) {
+		conn := connect(t)
+		if conn.SyslogRead == nil || conn.SyslogWrite == nil {
+			t.Fatal("stock OpenWrt did not expose syslog")
+		}
+		config, err := conn.SyslogRead.Syslog(t.Context())
+		if err != nil || config.Enabled == nil || *config.Enabled || config.Destinations == nil || len(config.Destinations) != 0 {
+			t.Fatalf("configured syslog = %+v, %v", config, err)
+		}
+		request := switches.Mutation{Resource: "syslog", Action: "create", Syslog: &switches.SyslogIntent{Host: "2001:db8::60"}}
+		result, err := conn.Mutate(t.Context(), request, false)
+		want := switches.SyslogConfig{Enabled: new(true), Destinations: []switches.SyslogDestination{
+			{Host: "2001:db8::60", Port: 514, Transport: "udp", Enabled: new(true)},
+		}}
+		if err != nil || !result.Changed || !reflect.DeepEqual(result.After, want) {
+			t.Fatalf("preview = %+v, %v; want %+v", result, err, want)
+		}
+		t.Setenv("FIXTURE_SYSLOG_UCI_STATUS", "pending")
+		conn = connect(t)
+		if _, err := conn.Mutate(t.Context(), request, false); !errors.Is(err, switches.ErrConflict) {
+			t.Fatalf("preview with uncommitted system settings: %v", err)
+		}
+		verified, err := Connect(webmgmt.WithVerifiedOnly(t.Context()), "ssh://192.0.2.2/br-lan", func(bool) (string, string, error) {
+			return "", "", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(verified.Close)
+		if verified.SyslogRead != nil || verified.SyslogWrite != nil {
+			t.Fatal("draft syslog operations advertised in verified-only mode")
+		}
+	})
+	t.Run("remote syslog apply checks persisted and running state", func(t *testing.T) {
+		t.Setenv("FIXTURE_SYSLOG_STATE", filepath.Join(t.TempDir(), "destination"))
+		conn := connect(t)
+		request := switches.Mutation{Resource: "syslog", Action: "create", Syslog: &switches.SyslogIntent{Host: "collector.example"}}
+		result, err := conn.Mutate(t.Context(), request, true)
+		if err != nil || !result.Changed {
+			t.Fatalf("apply = %+v, %v", result, err)
+		}
+		result, err = conn.Mutate(t.Context(), request, true)
+		if err != nil || result.Changed {
+			t.Fatalf("no-op apply = %+v, %v", result, err)
+		}
+		t.Setenv("FIXTURE_SYSLOG_STUCK", "1")
+		conn = connect(t)
+		request.Action = "delete"
+		if _, err := conn.Mutate(t.Context(), request, true); !errors.Is(err, switches.ErrApplyUncertain) {
+			t.Fatalf("delete with remaining log service: %v", err)
+		}
+		config, err := conn.SyslogRead.Syslog(t.Context())
+		if err != nil || len(config.Destinations) != 0 {
+			t.Fatalf("delete did not update UCI configuration: %+v, %v", config, err)
 		}
 	})
 	t.Run("netdevice errors and discards are distinct", func(t *testing.T) {

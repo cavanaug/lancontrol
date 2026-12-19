@@ -81,6 +81,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if d.systemWrite {
 		conn.SystemSettingsWrite = d
 	}
+	if !d.verifiedOnly {
+		conn.SyslogRead, conn.SyslogWrite = d, d
+	}
 	if d.profile.igmpGlobal {
 		conn.IGMPConfigRead = d
 		if !d.verifiedOnly {

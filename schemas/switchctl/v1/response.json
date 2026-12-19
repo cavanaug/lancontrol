@@ -10,6 +10,7 @@
       "anyOf": [
         {"$ref": "resources.json#/$defs/device"},
         {"$ref": "resources.json#/$defs/system_info"},
+        {"$ref": "resources.json#/$defs/syslog"},
         {"$ref": "resources.json#/$defs/snapshot"},
         {"$ref": "resources.json#/$defs/vlans"},
         {"$ref": "resources.json#/$defs/interfaces"},

@@ -216,6 +216,7 @@ func (c *console) commandGroups() []commandGroup {
 						return showSystemInfo(out, c.device.Identity(), info, true)
 					}),
 				bindRead(c, "show snmp", s.SNMPRead, switches.SNMPReader.SNMPConfig, showSNMPConfig),
+				bindRead(c, "show logging", s.SyslogRead, switches.SyslogReader.Syslog, showSyslog),
 				bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
 				bindRead(c, "show ipv6 interface", s.ManagementIPv6Read, switches.ManagementIPv6Reader.ManagementIPv6, showManagementIPv6),
 				{name: "write memory"},
@@ -225,6 +226,7 @@ func (c *console) commandGroups() []commandGroup {
 				{"Configure system location", systemFields&switches.SystemLocation != 0},
 				{"Configure system contact", systemFields&switches.SystemContact != 0},
 				{"Provision a read-only SNMPv3 account", s.SNMPWrite != nil},
+				{"[no] logging host HOST", s.SyslogWrite != nil},
 				{"Preview management IPv4 changes", s.ManagementIPv4Plan != nil},
 				{"export config PATH", s.Backup != nil},
 				{"configure session [NAME]", c.canConfigure()},

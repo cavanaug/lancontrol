@@ -19,6 +19,29 @@
       "required": ["vlans", "interfaces", "lags", "vlan_write", "vlan_mode_write", "interface_write", "telnet_cli_write", "ssh_cli_write", "management_ipv4", "management_ipv4_plan", "management_ipv4_write"],
       "additionalProperties": {"type": "boolean"}
     },
+    "syslog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destinations"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "destinations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "port", "transport"],
+            "properties": {
+              "host": {"type": "string", "minLength": 1, "maxLength": 254},
+              "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+              "transport": {"enum": ["udp", "tcp"]},
+              "severity": {"type": "integer", "minimum": 0, "maximum": 7},
+              "enabled": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
     "system_settings": {
       "type": "object", "additionalProperties": false, "minProperties": 1,
       "properties": {
@@ -597,6 +620,7 @@
         {"$ref": "#/$defs/cli_access"},
         {"$ref": "#/$defs/management_ipv4"},
         {"$ref": "#/$defs/system_settings"},
+        {"$ref": "#/$defs/syslog"},
         {"$ref": "#/$defs/lldp"},
         {"$ref": "#/$defs/storm_port"},
         {"$ref": "#/$defs/qos_port"},

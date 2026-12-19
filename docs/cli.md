@@ -195,6 +195,30 @@ commit
 
 Use `show capabilities` for the settings available on the connected profile.
 
+### Remote syslog
+
+`show logging` lists the configured remote destinations and reported forwarding
+settings. Use `logging host HOST` in global configuration mode to configure
+one collector. OpenWrt enables forwarding as part of the change; on GS308T
+enable Server Log in the switch's web UI first. Use `no logging host HOST` to remove
+that collector without changing the global forwarding setting.
+
+```text
+configure session
+logging host collector.example
+show session-config diffs
+commit --dry-run
+commit
+show logging
+```
+
+The host is a bare IP address or DNS name without a trailing dot, subject to
+profile support. An existing different host must be removed explicitly.
+Configurations with
+multiple destinations are read-only. A new destination uses native severity
+behavior. The physical switch sends the logs directly to the collector.
+See [Automation API v1](automation.md#remote-syslog) for typed reads and writes.
+
 ### Native SNMPv3 on TRENDnet TEG-3102WS
 
 `show snmp` reports the native agent's state, engine ID, users, group

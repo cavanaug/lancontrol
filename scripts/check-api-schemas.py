@@ -83,7 +83,7 @@ def check_switchctl(binary):
     for operation in ("device", "snapshot", "vlans", "interfaces", "interface_status", "system_info"):
         contract.run(operation, target)
     for operation in (
-        "lags", "management_ipv4", "management_ipv6", "lldp", "lldp_local", "lldp_neighbors", "spanning_tree",
+        "lags", "management_ipv4", "management_ipv6", "syslog", "lldp", "lldp_local", "lldp_neighbors", "spanning_tree",
         "igmp_snooping", "loop_protection", "mac_table", "interface_counters", "storm_control", "qos_ports", "jumbo_frames",
         "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "loop_ports",
         "igmp_config", "igmp_groups", "mld_config", "mld_groups", "dhcp_snooping", "dhcp_bindings",
@@ -96,6 +96,9 @@ def check_switchctl(binary):
         "system_info": {"device": {"brand": "Fixture", "model": "Switch", "firmware": "1"},
                         "base_mac": "02:00:00:00:00:10", "uptime_seconds": 0,
                         "settings": {"name": "rack", "contact": ""}},
+        "syslog": {"enabled": False, "destinations": [
+            {"host": "192.0.2.60", "port": 514, "transport": "udp", "severity": 0},
+        ]},
         "management_ipv6": {"addresses": [{"interface": "Vlan1", "address": "2001:db8::10/64", "origin": "static"}],
                             "configured_gateway": "2001:db8::1"},
         "lldp": {"enabled": False, "advertisement_interval_seconds": 30,
@@ -168,6 +171,9 @@ def check_switchctl(binary):
     lldp_route = {"resource": "lldp", "method": "PATCH"}
     contract.run("preview", target, lldp, error="unsupported", **lldp_route)
     contract.run("preview", target, {**lldp, "lldp": {"enabled": None}}, error="invalid_request", **lldp_route)
+    for method, action in (("POST", "create"), ("DELETE", "delete")):
+        syslog = {"api_version": 1, "resource": "syslog", "action": action, "syslog": {"host": "collector.example"}}
+        contract.run("preview", target, syslog, error="unsupported", resource="syslog", method=method)
     for resource, fields in (
         ("system_settings", {"contact": "", "name": "rack"}),
         ("storm_control", {"port": "1/0/1", "broadcast_kbps": 0}),
