@@ -34,6 +34,7 @@ type mutationFixture struct {
 	config       []string
 	runtime      []string
 	runtimeKeys  []string
+	runtimeVLANs string
 	kernel       string
 	writeStatus  string
 	writeError   error
@@ -61,16 +62,24 @@ func (f *mutationFixture) Read(_ context.Context, label, command string) (string
 	case "WLAN mutation bridge VLANs":
 		return f.kernel, nil
 	case "WLAN running credential list":
+		if len(f.runtimeKeys) == 0 {
+			return "", nil
+		}
 		if len(f.runtimeKeys) > 1 {
 			defer func() { f.runtimeKeys = f.runtimeKeys[1:] }()
 		}
 		return f.runtimeKeys[0], nil
 	case "WLAN running VLAN list":
+		if f.runtimeVLANs != "" {
+			return f.runtimeVLANs, nil
+		}
 		return "40 phy1-ap1-v40\n50 phy1-ap1-v50\n", nil
 	case "WLAN hostapd status":
 		return `{"status":"ENABLED"}`, nil
 	case "WLAN mutation attachment":
 		switch {
+		case strings.Contains(command, "network.interface.lan"):
+			return `{"up":true,"pending":false,"dynamic":false,"proto":"dhcp","device":"br-lan.1","l3_device":"br-lan.1"}`, nil
 		case strings.Contains(command, "network.interface.guest"):
 			return `{"up":true,"pending":false,"dynamic":false,"proto":"none","device":"br-lan.50","l3_device":"br-lan.50"}`, nil
 		case strings.Contains(command, "network.interface.iot"):

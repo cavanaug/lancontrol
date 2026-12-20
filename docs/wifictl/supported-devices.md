@@ -14,6 +14,11 @@ the latest stable version tracked by this build. The advisory does not block
 access. See the [firmware policy](../supported-devices.md#firmware-policy).
 
 The WLAN write scope is `radio1` and named sections created by `wifictl`.
+The stock `default_radio1` BSS also supports a scoped PPSK update that keeps
+its current key on Primary VLAN 1, plus restoration to that single key.
+The in-place conversion, mixed tagged/access validation, and restoration
+are fixture-tested. A read-only hardware preview matched the Primary,
+Guest, and IoT paths; client DHCP after conversion remains untested.
 With `wpad-basic-mbedtls` `2025.08.26~ca266cc2-r7`, this profile supports
 managed WPA2 PPSK with either a shared existing tagged VLAN or different
 tagged VLANs assigned by passphrase. A lab client joined one temporary SSID

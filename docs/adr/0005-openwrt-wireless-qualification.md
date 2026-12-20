@@ -65,11 +65,15 @@ the independently tested `ppsk` and `credential_vlan` capabilities.
 Resolve a requested VLAN only to an unambiguous existing local AP-side
 attachment. Never create a wired VLAN, modify DHCP, or replace the
 network configuration to make a WLAN request fit.
-Manage only named 5 GHz WLAN sections created by this tool. Matching the
-SSID of an existing unmanaged section is a conflict. Hold a device-side
-lock from pre-commit checks through native verification. Check the boot
-ID, saved configuration, and runtime attachments before committing
-through the private transport.
+Manage named 5 GHz WLAN sections created by this tool. The exact stock
+`default_radio1` WPA2 BSS can also be updated in place when the existing
+Primary key stays on VLAN 1 of `lan` (`br-lan.1`). Map that key explicitly
+during split PPSK and return to the base attachment when only the Primary
+key remains. Existing wired access memberships are checked alongside the
+tagged path; the transaction never edits them. Other unmanaged sections
+remain conflicts. Hold a device-side lock from pre-commit checks through
+native verification. Check the boot ID, saved configuration, and runtime
+attachments before committing through the private transport.
 Report an observed VLAN only when an active netifd attachment maps to a VLAN
 device in the running kernel table and the WLAN is operating as an AP.
 A logical interface name or numeric suffix alone is not proof of tagging.

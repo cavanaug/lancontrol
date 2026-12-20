@@ -39,31 +39,37 @@ finish() {
 `
 )
 
-// Return only section identities and exact SSIDs for other wifi-ifaces. The
-// options of our named sections are used for mutation checks and explicit
-// interactive retrieval of a saved passphrase.
+// Return only section identities and exact SSIDs for unrelated wifi-ifaces.
+// The native default BSS is inspected only for a request naming its exact SSID.
 const wlanMutationConfigCommand = `clean_uci() { ` + wlanPendingCheck + `; }
 read_baseline() { ` + wlanBaselineCommand + `; }
 clean_uci || { printf '%s' stale; exit 0; }
 before=$(read_baseline) || exit 1
-config=$(ucode -e '
+ config=$(WIFICTL_SSID="$wifictl_ssid" ucode -e '
   import { cursor } from "uci";
   let c = cursor("/etc/config", "/tmp/.uci", "");
-  let w = c.get_all("wireless"), n = c.get_all("network");
-  if (type(w) != "object" || type(n) != "object") exit(1);
-  for (let name, s in w) {
+   let w = c.get_all("wireless"), n = c.get_all("network");
+   if (type(w) != "object" || type(n) != "object") exit(1);
+   let ssid = b64dec(getenv("WIFICTL_SSID"));
+   let existing = w["` + existing5GHzBSS + `"];
+   let scoped = type(ssid) == "string" && ssid != "" &&
+     type(existing) == "object" && !existing[".anonymous"] && existing.ssid == ssid;
+   for (let name, s in w) {
     if (s[".type"] == "wifi-device") {
       w[name] = { ".type": s[".type"], ".anonymous": s[".anonymous"],
         type: s.type, band: s.band };
       if ("disabled" in s) w[name].disabled = s.disabled;
     } else if (s[".type"] == "wifi-station") {
-      if (s[".anonymous"] || !match(name, /^wifictl_[0-9a-f]{24}_radio1_s[1-9][0-9]*$/))
+      if (s[".anonymous"] || (!match(name, /^wifictl_[0-9a-f]{24}_radio1_s[1-9][0-9]*$/) &&
+                              !(scoped && match(name, /^` + existing5GHzBSS + `_s[1-9][0-9]*$/))))
         w[name] = { ".type": s[".type"], iface: s.iface };
     } else if (s[".type"] == "wifi-vlan") {
-      if (s[".anonymous"] || !match(name, /^wifictl_[0-9a-f]{24}_radio1_v[1-9][0-9]*$/))
+      if (s[".anonymous"] || (!match(name, /^wifictl_[0-9a-f]{24}_radio1_v[1-9][0-9]*$/) &&
+                              !(scoped && match(name, /^` + existing5GHzBSS + `_v[1-9][0-9]*$/))))
         w[name] = { ".type": s[".type"], iface: s.iface };
     } else if (s[".type"] != "wifi-iface" || s[".anonymous"] ||
-               !match(name, /^wifictl_[0-9a-f]{24}_[a-zA-Z0-9_]+$/)) {
+               (!match(name, /^wifictl_[0-9a-f]{24}_[a-zA-Z0-9_]+$/) &&
+                !(scoped && name == "` + existing5GHzBSS + `"))) {
       w[name] = { ".type": s[".type"], ssid: s.ssid };
     }
   }
@@ -99,9 +105,10 @@ var (
 	mutationBootIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
-func (d *Device) readMutationConfig(ctx context.Context) (mutationConfigState, error) {
+func (d *Device) readMutationConfig(ctx context.Context, existingSSID string) (mutationConfigState, error) {
 	var state mutationConfigState
-	out, err := d.session.Read(ctx, "WLAN mutation configuration", wlanMutationConfigCommand)
+	scope := "wifictl_ssid='" + base64.StdEncoding.EncodeToString([]byte(existingSSID)) + "'\n"
+	out, err := d.session.Read(ctx, "WLAN mutation configuration", scope+wlanMutationConfigCommand)
 	if err != nil {
 		return state, wireless.Unavailable("could not read the OpenWrt WLAN mutation configuration")
 	}
@@ -290,7 +297,12 @@ const wlanStageScript = `
   let c = cursor("/etc/config", "/var/lock/wifictl-wireless", "");
   if (!c.load("wireless")) exit(1);
   for (let op in ops) {
-    if (!match(op.section, /^wifictl_[0-9a-f]{24}_radio1(_[sv][1-9][0-9]*)?$/)) exit(1);
+    if (!match(op.section, /^(wifictl_[0-9a-f]{24}_radio1|` + existing5GHzBSS + `)(_[sv][1-9][0-9]*)?$/)) exit(1);
+    if (op.section == "` + existing5GHzBSS + `") {
+      if (!(op.option in ["network", "key", "dynamic_vlan"])) exit(1);
+      if (!op.delete && ((op.option == "network" && op.value != "` + primaryNetwork + `") ||
+                        (op.option == "dynamic_vlan" && op.value != "2"))) exit(1);
+    }
     let station = match(op.section, /_s[1-9][0-9]*$/);
     let vlan = match(op.section, /_v[1-9][0-9]*$/);
     let kind = station ? "wifi-station" : vlan ? "wifi-vlan" : "wifi-iface";
@@ -320,7 +332,11 @@ func (c wlanCandidate) writeCommand() (string, error) {
 		return "", wireless.Unavailable("could not encode the scoped WLAN change")
 	}
 	var script strings.Builder
-	script.WriteString(transactionStart + `read_baseline() { ` + wlanBaselineCommand + `; }
+	script.WriteString(transactionStart)
+	if len(c.attachments) != 0 {
+		script.WriteString(wlanKernelVLANProbe)
+	}
+	script.WriteString(`read_baseline() { ` + wlanBaselineCommand + `; }
 guard() {
   ` + wlanPendingCheck + ` || return 1
   h=$(read_baseline) || return 1
@@ -332,6 +348,10 @@ guard() {
   [ "${h%% *}" = "` + c.runtimeDigest + `" ] || return 1
 `)
 	for _, path := range slices.Sorted(maps.Keys(c.stationFiles)) {
+		if c.stationFiles[path] == "" {
+			script.WriteString("  [ ! -s " + path + " ] || return 1\n")
+			continue
+		}
 		script.WriteString("  h=$(sha256sum " + path + ") || return 1\n" +
 			"  [ \"${h%% *}\" = \"" + c.stationFiles[path] + "\" ] || return 1\n")
 	}

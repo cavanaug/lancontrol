@@ -73,11 +73,15 @@ func credentialVLANsMatch(keys []stationCredential, networks map[int]string) boo
 	return len(networks) == 0 || len(networks) >= 2 && len(networks) == len(used)
 }
 
-func (d *Device) planCredentialVLANs(ctx context.Context, candidate *wlanCandidate, w wireless.WLAN) (map[int]string, error) {
+func (d *Device) planCredentialVLANs(ctx context.Context, candidate *wlanCandidate, w wireless.WLAN, existing bool) (map[int]string, error) {
 	networks := make(map[int]string)
 	for _, credential := range w.Credentials {
 		vid := *w.EffectiveVLAN(credential)
 		if networks[vid] != "" {
+			continue
+		}
+		if existing && vid == primaryVLAN {
+			networks[vid] = primaryNetwork // Already validated as the existing BSS attachment.
 			continue
 		}
 		attachment, err := d.resolveVLAN(ctx, candidate.config.Network, "", vid)

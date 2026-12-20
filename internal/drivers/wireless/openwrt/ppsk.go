@@ -158,7 +158,7 @@ func (c *wlanCandidate) planStationEdits(current, desired wlanInstance) {
 func (d *Device) stationKeyDigests(ctx context.Context, runtime mutationRuntimeState, expected, previous map[string]wlanInstance) (map[string]string, bool) {
 	files := make(map[string]string)
 	for radio, wlan := range expected {
-		if len(wlan.keys) == 0 && len(previous[radio].keys) == 0 {
+		if len(wlan.keys) == 0 && len(previous[radio].keys) == 0 && wlan.section != existing5GHzBSS {
 			continue
 		}
 		found := false
@@ -171,9 +171,19 @@ func (d *Device) stationKeyDigests(ctx context.Context, runtime mutationRuntimeS
 				return nil, false
 			}
 			path := hostapdFile(iface.IfName, "psk")
-			out, err := d.session.Read(ctx, "WLAN running credential list", "cat "+path)
+			command := "cat " + path
+			if len(wlan.keys) == 0 {
+				// Reverting to a conventional WPA2 key can remove the
+				// generated PPSK file instead of leaving it empty.
+				command = "if [ -e " + path + " ]; then " + command + "; fi"
+			}
+			out, err := d.session.Read(ctx, "WLAN running credential list", command)
 			if err != nil || !stationKeyFileMatches(out, wlan.keys) {
 				return nil, false
+			}
+			if len(wlan.keys) == 0 {
+				files[path] = "" // Require an absent or empty list under the write lock.
+				break
 			}
 			digest := sha256.Sum256([]byte(out))
 			files[path] = hex.EncodeToString(digest[:])

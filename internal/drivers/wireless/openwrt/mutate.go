@@ -17,7 +17,10 @@ import (
 
 var mutationSectionName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,63}$`)
 
-const wlanSectionPrefix = "wifictl_"
+const (
+	wlanSectionPrefix = "wifictl_"
+	existing5GHzBSS   = "default_radio1"
+)
 
 type sensitiveMutationRunner interface {
 	RunTransaction(context.Context, string, string, string, func(context.Context, string)) (string, error)
@@ -148,8 +151,8 @@ func ownedWLANSection(ssid, radio string) string {
 	return wlanSectionPrefix + hex.EncodeToString(digest[:12]) + "_" + radio
 }
 
-func (d *Device) readWLANBaseline(ctx context.Context) (wlanBaseline, error) {
-	config, err := d.readMutationConfig(ctx)
+func (d *Device) readWLANBaseline(ctx context.Context, existingSSID string) (wlanBaseline, error) {
+	config, err := d.readMutationConfig(ctx, existingSSID)
 	if err != nil {
 		return wlanBaseline{}, err
 	}
@@ -161,7 +164,11 @@ func (d *Device) readWLANBaseline(ctx context.Context) (wlanBaseline, error) {
 }
 
 func (d *Device) planWLAN(ctx context.Context, req wireless.Mutation, ssid string) (wlanCandidate, error) {
-	config, err := d.readMutationConfig(ctx)
+	var existingSSID string
+	if req.Operation == wireless.UpdateWLAN {
+		existingSSID = ssid
+	}
+	config, err := d.readMutationConfig(ctx, existingSSID)
 	if err != nil {
 		return wlanCandidate{}, err
 	}
@@ -191,9 +198,12 @@ func currentWLANInstances(config map[string]mutationOptions, operation, ssid str
 		if section.value(".type") != "wifi-iface" || section.value("ssid") != ssid {
 			continue
 		}
-		instance, err := managedWLANInstance(name, section, ssid, config)
+		instance, err := qualifiedWLANInstance(name, section, ssid, config, operation == wireless.UpdateWLAN)
 		if err != nil {
 			return nil, err
+		}
+		if _, exists := current[instance.radio]; exists {
+			return nil, wlanConflict("more than one WLAN section on the same radio has this exact SSID")
 		}
 		current[instance.radio] = instance
 	}
@@ -232,18 +242,19 @@ func (d *Device) planWLANWithCurrent(ctx context.Context, req wireless.Mutation,
 		prior = instance
 	}
 	if prior.section != "" {
+		existing := prior.section == existing5GHzBSS
 		if len(prior.vlans) != 0 && !d.credentialVLANCapable {
 			return wlanCandidate{}, wireless.Unsupported("per-credential VLANs are not qualified for this profile")
 		}
 		if len(prior.vlans) == 0 {
-			attachment, err := d.resolveVLAN(ctx, config.Network, prior.network, 0)
+			attachment, err := d.resolveExistingWLANAttachment(ctx, config.Network, prior.network, 0, existing)
 			if err != nil {
 				return wlanCandidate{}, err
 			}
 			candidate.attachments[attachment.network] = attachment
 		}
 		for vid, network := range prior.vlans {
-			attachment, err := d.resolveVLAN(ctx, config.Network, network, vid)
+			attachment, err := d.resolveExistingWLANAttachment(ctx, config.Network, network, vid, existing && vid == primaryVLAN)
 			if err != nil {
 				return wlanCandidate{}, err
 			}
@@ -271,9 +282,14 @@ func (d *Device) planWLANWithCurrent(ctx context.Context, req wireless.Mutation,
 }
 
 func managedWLANInstance(name string, section mutationOptions, ssid string, config map[string]mutationOptions) (wlanInstance, error) {
+	return qualifiedWLANInstance(name, section, ssid, config, false)
+}
+
+func qualifiedWLANInstance(name string, section mutationOptions, ssid string, config map[string]mutationOptions, allowExisting bool) (wlanInstance, error) {
 	instance := wlanInstance{section: name, radio: section.value("device"), network: section.value("network"), key: section.value("key")}
+	existing := allowExisting && name == existing5GHzBSS
 	if section[".anonymous"] != false || instance.radio != qualified5GHzRadio ||
-		!mutationSectionName.MatchString(name) || name != ownedWLANSection(ssid, instance.radio) {
+		!mutationSectionName.MatchString(name) || !existing && name != ownedWLANSection(ssid, instance.radio) {
 		return wlanInstance{}, wlanConflict("the exact SSID includes a WLAN section that is not managed by wifictl")
 	}
 	if section.value("mode") != "ap" || section.value("encryption") != "psk2" {
@@ -308,7 +324,23 @@ func managedWLANInstance(name string, section mutationOptions, ssid string, conf
 		return wlanInstance{}, wlanConflict("the managed WLAN has incomplete or conflicting credentials")
 	}
 	instance.keys, instance.vlans = keys, vlans
+	if existing {
+		if len(vlans) == 0 && (instance.network != primaryNetwork || len(keys) != 0) ||
+			len(vlans) != 0 && (vlans[primaryVLAN] != primaryNetwork || countPrimaryKeys(keys) != 1) {
+			return wlanInstance{}, wlanConflict("the existing 5 GHz WLAN must retain one key on its qualified Primary VLAN attachment")
+		}
+	}
 	return instance, nil
+}
+
+func countPrimaryKeys(keys []stationCredential) int {
+	var count int
+	for _, key := range keys {
+		if key.vid == primaryVLAN {
+			count++
+		}
+	}
+	return count
 }
 
 func qualifiedWLANKey(key string) bool {
@@ -317,6 +349,12 @@ func qualifiedWLANKey(key string) bool {
 }
 
 func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, desired wireless.WLAN, prior wlanInstance) error {
+	existing := prior.section == existing5GHzBSS
+	if existing {
+		if err := checkExistingWLANPolicy(desired, prior); err != nil {
+			return err
+		}
+	}
 	key, keys, network, vlans := prior.key, prior.keys, prior.network, prior.vlans
 	vlan := desired.VLAN
 	if len(desired.Credentials) != 0 {
@@ -329,7 +367,7 @@ func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, 
 			})
 			if split {
 				var err error
-				vlans, err = d.planCredentialVLANs(ctx, candidate, desired)
+				vlans, err = d.planCredentialVLANs(ctx, candidate, desired, existing)
 				if err != nil {
 					return err
 				}
@@ -351,6 +389,8 @@ func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, 
 	}
 	if len(vlans) != 0 {
 		network = ""
+	} else if existing {
+		network = primaryNetwork
 	} else if vlan != nil && candidate.attachments[network].vlan != *vlan {
 		attachment, err := d.resolveVLAN(ctx, candidate.config.Network, "", *vlan)
 		if err != nil {
@@ -369,6 +409,9 @@ func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, 
 			return wlanConflict("a requested WLAN radio is not running on the device")
 		}
 		name := ownedWLANSection(desired.SSID, radio)
+		if current := candidate.current[radio]; current.section != "" {
+			name = current.section
+		}
 		if _, exists := candidate.config.Wireless[name]; exists && candidate.current[radio].section != name {
 			return wlanConflict("the named WLAN section is occupied by another resource")
 		}
@@ -386,6 +429,38 @@ func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, 
 			}
 		}
 		candidate.desired[radio] = wlanInstance{section: name, radio: radio, network: network, key: key, keys: keys, vlans: vlans}
+	}
+	return nil
+}
+
+func (d *Device) resolveExistingWLANAttachment(ctx context.Context, network map[string]mutationOptions, name string, vid int, primary bool) (vlanAttachment, error) {
+	if primary {
+		return d.resolvePrimaryVLAN(ctx, network)
+	}
+	return d.resolveVLAN(ctx, network, name, vid)
+}
+
+func checkExistingWLANPolicy(desired wireless.WLAN, prior wlanInstance) error {
+	if len(desired.Credentials) == 0 {
+		if desired.VLAN != nil && *desired.VLAN != primaryVLAN {
+			return wlanConflict("the existing WLAN's Primary VLAN cannot be reassigned")
+		}
+		return nil
+	}
+	var primary, other bool
+	for _, credential := range desired.Credentials {
+		if *desired.EffectiveVLAN(credential) != primaryVLAN {
+			other = true
+			continue
+		}
+		if primary || credential.Passphrase != prior.key &&
+			!slices.Contains(prior.keys, stationCredential{key: credential.Passphrase, vid: primaryVLAN}) {
+			return wlanConflict("only the existing Primary key may be assigned to VLAN 1 on this WLAN")
+		}
+		primary = true
+	}
+	if !primary || len(desired.Credentials) > 1 && !other {
+		return wlanConflict("the existing WLAN requires its current Primary key on VLAN 1, with other keys assigned to their VLANs")
 	}
 	return nil
 }
@@ -431,15 +506,17 @@ func (c *wlanCandidate) planEdits(ssid string) {
 		}
 		if current.network != desired.network {
 			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "network", Value: desired.network, Delete: desired.network == ""})
-			c.change.Steps = append(c.change.Steps, "Set the existing tagged VLAN attachment")
+			c.change.Steps = append(c.change.Steps, "Set the WLAN's existing VLAN attachment")
 		}
 		if current.key != desired.key {
 			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "key", Value: desired.key, Delete: desired.key == ""})
 			c.change.Steps = append(c.change.Steps, "Set the WLAN credential")
 		}
 		c.planStationEdits(current, desired)
-		if (len(current.vlans) != 0) != (len(desired.vlans) != 0) {
-			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "dynamic_vlan", Value: "2", Delete: len(desired.vlans) == 0})
+		if len(current.vlans) == 0 && len(desired.vlans) != 0 {
+			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "dynamic_vlan", Value: "2"})
+		} else if len(current.vlans) != 0 && len(desired.vlans) == 0 {
+			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "dynamic_vlan", Delete: true})
 		}
 		c.planCredentialVLANEdits(current, desired)
 	}
@@ -497,7 +574,7 @@ func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, target
 		if status != "committed" && status != "reload_failed" {
 			return
 		}
-		readback, err := d.readMutationConfig(ctx)
+		readback, err := d.readMutationConfig(ctx, native.ssid)
 		if err == nil && persistedWLANMatches(native.config, targets, readback) {
 			outcome.saved = true
 			verified = status == "committed" && d.verifyWLANRuntime(ctx, native, targets)
@@ -564,10 +641,14 @@ func persistedWLANMatches(baseline mutationConfigState, targets []wlanCandidate,
 
 func persistedWLANSectionsMatch(candidate wlanCandidate, readback map[string]mutationOptions, stationSections map[string]bool) bool {
 	persisted := make(map[string]wlanInstance)
+	allowExisting := candidate.current[qualified5GHzRadio].section == existing5GHzBSS
 	for name, section := range readback {
 		if section.value(".type") == "wifi-iface" && section.value("ssid") == candidate.ssid {
-			instance, err := managedWLANInstance(name, section, candidate.ssid, readback)
+			instance, err := qualifiedWLANInstance(name, section, candidate.ssid, readback, allowExisting)
 			if err != nil {
+				return false
+			}
+			if _, exists := persisted[instance.radio]; exists {
 				return false
 			}
 			persisted[instance.radio] = instance
@@ -626,7 +707,7 @@ func (d *Device) verifyWLANRuntime(ctx context.Context, native wlanCandidate, ta
 		}
 		if d.runtimeWLANsMatch(ctx, native.runtime, runtime, targets) {
 			for _, before := range native.attachments {
-				now, err := d.resolveVLAN(ctx, native.config.Network, before.network, before.vlan)
+				now, err := d.resolveExistingWLANAttachment(ctx, native.config.Network, before.network, before.vlan, before.proto == "dhcp")
 				if err != nil || now != before {
 					return false
 				}

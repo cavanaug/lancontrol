@@ -186,13 +186,22 @@ credential material.
 
 On the OpenWrt profile that advertises `ppsk` and `credential_vlan`, use
 multiple entries in `credentials` to assign clients to different VLANs
-on one managed 5 GHz WPA2 WLAN. Each effective VLAN must resolve to an
-existing, unambiguous tagged AP-side network. The driver does not create
-wired VLANs, DHCP scopes, or firewall rules. For an existing split-VLAN WLAN,
+on one qualified 5 GHz WPA2 WLAN. Tagged AP-side networks must have an
+existing tagged path; intentional access ports may also belong to the VLAN
+when their configured membership matches the kernel. The driver does not
+create wired VLANs, DHCP scopes, or firewall rules. For a split-VLAN WLAN,
 omit both `vlan` and `credentials` to preserve all assignments; supply the
 full credential array to change them. The `wlans` read can report the
 configured `credential_count` without the passphrases. A split-VLAN WLAN
 has no single effective VLAN in inventory.
+
+On the qualified GL-MT6000 build, `PATCH /wlans/{ssid}` can convert the
+existing 5 GHz WPA2 `default_radio1` BSS in place when its Primary
+attachment is `lan` on `br-lan.1`. Supply the current Primary key with
+VLAN 1 and the other keys with their VLANs. Split PPSK does not leave a
+shared key or fallback network. To remove a key, send the replacement
+array without it. Sending only the remaining Primary key with VLAN 1
+restores conventional WPA2 and the BSS's original `lan` attachment.
 
 In this example the first credential inherits VLAN 70, while the second
 credential sends clients to VLAN 1005:

@@ -22,11 +22,14 @@ let status = bus.call("network.wireless", "status", {});
 if (type(config?.values) != "object" || type(status) != "object") exit(1);
 let configured = {}, running = {};
 function credential_summary(id, iface) {
-	if (!match(id, /^wifictl_[0-9a-f]{24}_radio1$/) || iface.mode != "ap" ||
+	let existing = id == "` + existing5GHzBSS + `" && iface.device == "radio1" && !iface[".anonymous"];
+	if ((!existing && !match(id, /^wifictl_[0-9a-f]{24}_radio1$/)) || iface.mode != "ap" ||
 	    iface.encryption != "psk2" || iface.wpa_psk_file || iface.ppsk)
 		return null;
 	let count = 0, keys = {}, vlans = [];
 	let split = iface.dynamic_vlan == "2";
+	if (existing && (split ? iface.network : iface.network != "` + primaryNetwork + `"))
+		return null;
 	for (let name, row in config.values) {
 		if (row[".type"] != "wifi-station") continue;
 		let scope = type(row.iface) == "string" ? [row.iface] : row.iface;
@@ -41,7 +44,8 @@ function credential_summary(id, iface) {
 		count++;
 		if (split) push(vlans, +row.vid);
 	}
-	if (count) return !iface.key && count >= 2 ? {count, vlans} : null;
+	if (count) return !iface.key && count >= 2 && (!existing || length(filter(vlans, id => id == 1)) == 1) ?
+		{count, vlans} : null;
 	return type(iface.key) == "string" && length(iface.key) >= 8 && length(iface.key) <= 63 ? {count: 1} : null;
 }
 for (let id, r in config.values) {

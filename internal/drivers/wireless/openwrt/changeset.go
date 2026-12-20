@@ -145,7 +145,11 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 		sections[section] = true
 		ssids[i] = ssid
 	}
-	baseline, err := d.readWLANBaseline(ctx)
+	var existingSSID string
+	if len(ops) == 1 && ops[0].Mutation.Operation == wireless.UpdateWLAN {
+		existingSSID = ssids[0]
+	}
+	baseline, err := d.readWLANBaseline(ctx, existingSSID)
 	if err != nil {
 		return wlanChangeSetPlan{}, -1, err
 	}

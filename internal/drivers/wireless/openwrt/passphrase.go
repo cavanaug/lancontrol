@@ -20,7 +20,7 @@ func (d *Device) WLANPassphrase(ctx context.Context, ssid string) (string, error
 	if !wireless.ValidSSID(ssid) || strings.ContainsFunc(ssid, unicode.IsControl) {
 		return "", &wireless.Failure{Code: "invalid_request", Message: "provide one valid exact SSID"}
 	}
-	config, err := d.readMutationConfig(ctx)
+	config, err := d.readMutationConfig(ctx, "")
 	if err != nil {
 		return "", err
 	}
