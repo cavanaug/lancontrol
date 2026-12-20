@@ -85,6 +85,12 @@ func (c *console) configurationCommands() []string {
 			"no spanning-tree bpdu-passthrough", "no spanning-tree bpdu-passthrough expected-live-ports PORTS")
 	}
 	if c.configMode == "" {
+		if c.liveConfig && c.device.FirmwareBootWrite != nil {
+			commands = append(commands, "boot system image1", "boot system image2")
+		}
+		if c.liveConfig && c.device.ConfigBootWrite != nil {
+			commands = append(commands, "boot startup-config slot1", "boot startup-config slot2")
+		}
 		if c.configSession != "" && c.device.SNMPWrite != nil {
 			commands = append(commands, snmpGroupUsage, snmpUserUsage)
 		}

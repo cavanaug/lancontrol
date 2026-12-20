@@ -93,6 +93,12 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## Switch save and reboot qualification
 
+- [ ] Complete [boot selection qualification](docs/supported-devices.md#boot-selection-qualification)
+  across the registered switch profiles. Capture the authenticated GS324T
+  Dual Image Status and activation form, qualify native firmware and
+  configuration selectors independently, and verify activation after an
+  authorized reboot on the fixture-qualified profiles.
+
 - [ ] Track save, startup-state readback, software reboot, and power-loss
   recovery in the [support matrix](docs/supported-devices.md#save-and-reboot-qualification)
   for every switch driver and supported firmware profile. Implement reboot

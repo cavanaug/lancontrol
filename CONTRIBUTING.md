@@ -73,7 +73,6 @@ Existing implementations to follow:
 | Adapt a native client to the generic API | [TRENDnet adapter](internal/drivers/switching/trendnet.go) and [RPC driver](internal/drivers/switching/trendnetrpc/) |
 
 Backup support is qualified by format separately from live support. See the
-backup registry in `internal/drivers/switching/registry.go` and the
 [HRUI](internal/drivers/switching/hrui/backup.go) and
 [SODOLA](internal/drivers/switching/sodola/backup.go) backup code. Preserve the native
 bytes on export and decode only fields verified for that format.

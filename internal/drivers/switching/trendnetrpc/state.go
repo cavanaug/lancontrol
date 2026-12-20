@@ -73,6 +73,7 @@ type Info struct {
 	MemberLAGDescriptions                       bool
 	MemberLAGDescriptionWrite                   bool
 	VLANChangeSet                               bool // Fixture-qualified, not enabled by --verified-only.
+	DualBoot                                    bool
 	// WriteUIError is nil for the qualified web UI, wraps ErrUnsupportedProfile
 	// for an unrecognized revision, or holds the error that prevented the probe.
 	WriteUIError error
@@ -155,6 +156,7 @@ func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Inf
 	s.stock3284 = p == &stock &&
 		info.ObjectID == "1.3.6.1.4.1.28866.3.8" &&
 		(info.Description == Model || info.Description == "TRENDnet "+Model)
+	s.dualBoot = s.stock3284 && info.Boot == dualBootLoader
 	return Info{
 		Model: p.model, Firmware: p.firmware, Hardware: p.hardware, Boot: info.Boot,
 		PortCount: p.ports, Draft: p.draft, Diagnostics: p.diagnostics, Backup: p.backup,

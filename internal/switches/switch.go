@@ -146,6 +146,10 @@ type Services struct {
 	SNMPRead             SNMPReader
 	SyslogRead           SyslogReader
 	SyslogWrite          Mutator
+	FirmwareBootRead     FirmwareBootReader
+	FirmwareBootWrite    Mutator
+	ConfigBootRead       ConfigurationBootReader
+	ConfigBootWrite      Mutator
 	SNMPWrite            SNMPWriter
 	SystemSettingsWrite  SystemSettingsWriter
 }

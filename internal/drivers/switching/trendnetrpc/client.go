@@ -68,6 +68,7 @@ type session struct {
 	token     string
 	profile   *profile
 	stock3284 bool
+	dualBoot  bool
 }
 
 // ErrNoLoginSurface indicates an unauthenticated family probe did not match.
@@ -126,6 +127,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 	if s.profile.managementIPv4 || info.WriteUIError == nil {
 		page, uiErr := s.webUIPage(ctx)
 		info.ManagementIPv4 = s.profile.managementIPv4 && uiErr == nil
+		info.DualBoot = s.dualBoot && !c.verifiedOnly && uiErr == nil
 		info.RSTPConfigWrite = s.stock3284 && !c.verifiedOnly && uiErr == nil && hasRSTPProtocolUI(page)
 		if s.stock3284 && !c.verifiedOnly && uiErr == nil && info.Boot == vlanChangeSetBoot {
 			c.vlanChangeSetMAC, _ = s.systemBaseMAC(ctx)

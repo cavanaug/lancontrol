@@ -289,7 +289,6 @@ LACP members, the learned MAC table (`show mac address-table`), local and
 configured LLDP, MSTP mappings, loop port state, IGMP and MLD groups,
 and learned IPv4 DHCP bindings. Frame-admission writes and the 3284WS global
 loop-detection write are fixture-qualified and excluded by `--verified-only`.
-The 3284WS can inspect the startup backup's model and checksum offline.
 Both profiles derive logical descriptions from the unanimous `lag.desc-`
 suffix of the configured member ports. Suffix updates are fixture-tested
 and excluded by `--verified-only`; the driver does not change LAG membership.
@@ -367,6 +366,25 @@ has been verified.
 | SODOLA SL-SWTGW218AS V1.1/V1.9 | VLAN and physical port VLAN changes; draft HRUI profiles remain open. |
 
 For AP profiles see [wireless device qualification](wifictl/supported-devices.md).
+
+## Boot selection qualification
+
+Fixture-qualified selectors are excluded by `--verified-only`. A successful
+apply verifies the native next-boot selector; activation after reboot remains
+unqualified. Open operations return `unsupported` until a driver qualifies
+them. No firmware absence is claimed for the open entries.
+
+| Driver and profiles | Firmware images | Configuration slots |
+| --- | --- | --- |
+| NETGEAR web JSON — GS308T `1.0.5.12` | **Fixture-qualified.** Stock `file_dualStatus` identifies current and next image and both versions. `file_dualConf` activates the selected image while preserving its description. | **Open.** The manual documents startup configuration export and image selection; an independent configuration selector has not been established. |
+| NETGEAR legacy HTML — GS324T `1.0.0.43` | **Open.** [The user manual](https://www.downloads.netgear.com/files/GDC/GS324T/GS324T_GS324TP_GS348T_UM.pdf) documents activation, separate from reboot. The stock firmware registers Dual Image Configuration and Status; the authenticated form and readback still need fixtures. | **Open.** An independent native selector has not been established. |
+| TRENDnet RPC — TEG-3284WS `1.00.003` / boot `2.00.001` | **Fixture-qualified.** `sysFW` identifies current and next image, `fwInfoEntry` reports versions, and `sysFW` updates only the next image ID. | **Fixture-qualified.** `sysConfig` reads both IDs and sets only `configStartUpConfigID`. Existing native export still uses the slot from the current boot. |
+| TRENDnet RPC — TEG-3182WS, TEG-082WS, TEG-284WS, TEG-524WS | **Open.** Match the image selector to each exact stock profile. | **Open.** Demo slots require exact stock qualification. |
+| TRENDnet REST and EdgeSmart — all listed profiles | **Open.** | **Open.** |
+| TP-Link Easy Smart, Easy Managed and Omada Agile — all listed profiles | **Open.** | **Open.** |
+| TP-Link JetStream — local replays | **Replay only.** Boot-image state is not in the captures. | **Replay only.** Vendor evidence describes startup file choices; recorded selectors are not available to the replay. |
+| HRUI Smart-Web — SODOLA and Horaco | **Open.** | **Open.** |
+| OpenWrt DSA — GL-MT6000 | **Open.** | **Open.** |
 
 ## Save and reboot qualification
 

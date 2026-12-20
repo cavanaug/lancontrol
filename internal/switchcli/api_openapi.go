@@ -263,6 +263,9 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 // Result values come from the driver, so some operations report a scoped row
 // or a full configuration rather than the type used for the request body.
 var apiMutationResultShapes = map[string][]string{
+	"boot_firmware":      {"boot_firmware"},
+	"boot_configuration": {"boot_configuration"},
+
 	"arp_inspection":   {"dai"},
 	"bpdu_passthrough": {"bpdu_passthrough"},
 	"dhcp_snooping":    {"dhcp_global", "dhcp_vlan", "trusted_port"},

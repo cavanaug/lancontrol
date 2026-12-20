@@ -456,6 +456,23 @@ func (b testNativeBackup) NativeBackup(context.Context) ([]byte, error) {
 	return b, nil
 }
 
+func TestOfflineBackupInspectorIsNotPublic(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"--help"}, nil, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String()+stderr.String(), "show config --model") {
+		t.Fatalf("top-level help still advertises the offline backup inspector:\n%s%s", &out, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	args := []string{"show", "config", "--model", "TEG-3284WS", "--file", "unused"}
+	if err := run(t.Context(), args, nil, &out, &stderr); err == nil ||
+		!strings.Contains(err.Error(), "unknown subcommand") || out.Len() != 0 {
+		t.Fatalf("offline backup command should be rejected before opening a file: %v, output %q", err, &out)
+	}
+}
+
 func TestNativeExportPreservesBytesAndRefusesToOverwrite(t *testing.T) {
 	ctx := context.Background()
 	data := testNativeBackup{0, 1, 255, 10}
@@ -487,37 +504,6 @@ func TestNativeExportPreservesBytesAndRefusesToOverwrite(t *testing.T) {
 	}
 	if err := c.execute(ctx, []string{"export", "config", filepath.Join(filepath.Dir(path), "shared.bin")}); err == nil {
 		t.Fatal("export into a shared writable directory succeeded")
-	}
-}
-
-func TestShowConfigFromFile(t *testing.T) {
-	image := make([]byte, 2626)
-	for i := range 9 {
-		image[1229+i*2] = 32
-	}
-	for i := 1330; i < 1394; i++ {
-		image[i] = 0xff
-	}
-	copy(image[1330:], "\x00\x20")
-	copy(image[1396:], "\x00\x20Lab")
-	copy(image[1415:], "\x01\x01")
-	copy(image[1419:], "\x01\x00")
-	copy(image[30:], "unrelated-private-setting")
-	path := filepath.Join(t.TempDir(), "config.bin")
-	if err := os.WriteFile(path, image, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	var out bytes.Buffer
-	args := []string{"show", "config", "--model", "SL-SWTGW218AS", "--file", path}
-	if err := run(context.Background(), args, os.Stdin, &out, &out); err != nil {
-		t.Fatal(err)
-	}
-	display := out.String()
-	if !strings.Contains(display, "vlan 32\n name Lab\n tagged ports 9\n untagged ports 1\n") ||
-		!strings.Contains(display, "interface port 9\n switchport pvid 32") ||
-		strings.Contains(display, "unrelated-private-setting") {
-		t.Fatalf("unexpected backup display:\n%s", display)
 	}
 }
 

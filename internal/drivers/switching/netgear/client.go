@@ -84,6 +84,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if !d.verifiedOnly {
 		conn.SyslogRead, conn.SyslogWrite = d, d
+		conn.FirmwareBootRead, conn.FirmwareBootWrite = d, d
 		if d.profile.vlanChangeSet {
 			conn.ChangeSet = d
 		}

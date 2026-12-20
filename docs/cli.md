@@ -173,6 +173,29 @@ immediately. `exit` returns from the VLAN submode to global configuration;
 review a draft, preview the change, or explicitly override a supported
 port protection with `commit --force`.
 
+## Selecting firmware or a configuration slot
+
+`show boot-config` lists firmware image versions, the current image, and
+the next-boot image. On a switch with native configuration slots,
+`show configuration slots` lists the slots and both selections.
+
+Use `boot system image2` or `boot startup-config slot2` in global
+`configure terminal` mode. The first follows EOS's firmware selection
+syntax, using the image bank ID in place of a file path. The second is a
+switchctl extension; `slot1` and `slot2` identify real device slots. Both
+commands change only the next-boot selector. They take effect on a later
+reboot.
+
+Standalone commands require an explicit mode:
+
+```sh
+switchctl command --host HOST --dry-run boot system image2
+switchctl command --host HOST --apply boot startup-config slot2
+```
+
+See the [boot selection support matrix](supported-devices.md#boot-selection-qualification)
+for profile and firmware coverage.
+
 ## Management IPv4 on GS308T web
 
 Use `show ip interface` to verify the management interface name before staging

@@ -41,6 +41,21 @@ LLDP configuration contract. A GS324T IGMP form route and the release notes
 establish available UI settings, but the complete stock submission and safe
 readback were not established for that profile.
 
+## GS308T firmware image selection
+
+The GS308T stock `maintain_file_dualStatus.html` and `file_dualStatus` GET
+handler report `curAct` and `nextAct` as `image1` or `image2`. The handler
+omits the version field for a bank whose firmware header is unavailable.
+The `file_dualConf` form uses `imgName` values `0` and `1` and activates a
+bank with the `imgActive` checkbox. The stock setter also writes
+`imgDescriptor`, so the driver reads and preserves that field and omits
+`imgDelete`. Post-apply reads check the new next-boot bank, the still-running
+bank, both versions, and the preserved description.
+
+The GS324T stock firmware registers separate XUI Dual Image Status and
+Configuration pages. The exact authenticated form and status fixture remain
+open; the JSON transaction applies only to the GS308T.
+
 ## Operational STP
 
 The GS308T JSON `stp_conf` stock template and GET handler identify `bridgeId`,

@@ -43,6 +43,8 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 			return d.mutateCLIAccess(ctx, telnetAccessCommand, request.Action, request.TelnetCLI, apply, token)
 		case "ssh_cli":
 			return d.mutateCLIAccess(ctx, sshAccessCommand, request.Action, request.SSHCLI, apply, token)
+		case "boot_firmware":
+			return d.mutateFirmwareBoot(ctx, request, apply, token)
 		default:
 			return switches.Result{}, switches.ErrUnsupported
 		}

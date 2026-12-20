@@ -12,19 +12,26 @@ Session example (Bash with jq; replace the host and staged change):
     request() {
       printf '%%s\n' "$1" >&"$to_device" &&
         IFS= read -r reply <&"$from_device" &&
-        printf '%%s\n' "$reply"
+        printf '%%s\n' "$reply" &&
+        jq -e '.error == null and .data != null' <<<"$reply" >/dev/null
     }
+    status=0
     if request '%s' &&
        request '{"op":"preview"}' &&
-       preview_id=$(jq -e '.data.preview_id' <<<"$reply") &&
-       read -r -p 'Review the preview above. Type commit to apply: ' answer &&
-       [[ $answer == commit ]]; then
-      request "$(printf '{"op":"commit","preview_id":%%s}' "$preview_id")"
+       preview_id=$(jq -e '.data.preview_id' <<<"$reply"); then
+      if read -r -p 'Review the preview above. Type commit to apply: ' answer &&
+         [[ $answer == commit ]]; then
+        request "$(printf '{"op":"commit","preview_id":%%s}' "$preview_id")" || status=1
+      fi
+    else
+      status=1
     fi
-    request '{"op":"exit"}'
+    request '{"op":"exit"}' || status=1
+    exit "$status"
   )
 
 A commit can partially apply. Exit discards only pending changes; it does
-not undo writes. A successful commit keeps the session open.
+not undo writes. A successful commit keeps the session open. The example
+returns status 1 if any request fails, even if the final exit succeeds.
 `, command, host, stage)
 }

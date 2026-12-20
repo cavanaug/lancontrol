@@ -89,6 +89,10 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	if info.Backup {
 		services.Backup = client
 	}
+	if info.DualBoot {
+		services.ConfigBootRead, services.ConfigBootWrite = device, device
+		services.FirmwareBootRead, services.FirmwareBootWrite = device, device
+	}
 	if info.ManagementIPv4 {
 		services.ManagementIPv4Read = device
 	}
@@ -125,6 +129,16 @@ func (d *trendnetDevice) Identity() switches.Identity { return d.identity }
 
 // The native client logs out before returning from each operation.
 func (d *trendnetDevice) Close() {}
+
+func (d *trendnetDevice) ConfigurationBoot(ctx context.Context) (switches.ConfigurationBoot, error) {
+	state, err := d.client.ConfigurationBoot(ctx)
+	return state, trendnetError(err)
+}
+
+func (d *trendnetDevice) FirmwareBoot(ctx context.Context) (switches.FirmwareBoot, error) {
+	state, err := d.client.FirmwareBoot(ctx)
+	return state, trendnetError(err)
+}
 
 func (d *trendnetDevice) RSTPConfig(ctx context.Context) (switches.RSTPConfig, error) {
 	config, err := d.client.RSTPConfig(ctx)
@@ -295,6 +309,14 @@ func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, err
 }
 
 func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
+	switch request.Resource {
+	case "boot_configuration":
+		result, err := d.client.SelectConfigurationBoot(ctx, request.BootConfig, request.Action, apply)
+		return result, trendnetError(err)
+	case "boot_firmware":
+		result, err := d.client.SelectFirmwareBoot(ctx, request.BootFirmware, request.Action, apply)
+		return result, trendnetError(err)
+	}
 	if v := request.VLAN; v != nil {
 		intent, err := d.vlanIntent(v, request.Action)
 		if err != nil {

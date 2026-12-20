@@ -21,7 +21,7 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.4.5"
+const baseVersion = "v0.4.6"
 
 // DevVersion is the version used by local switchctl builds.
 const DevVersion = baseVersion + "+dev"
@@ -78,9 +78,6 @@ Automation API:
   Put all API request options after METHOD /RESOURCE. See switchctl api --help.
   The offline OpenAPI contract describes paths, JSON schemas, and process arguments.
 
-Offline backup inspection:
-  switchctl show config --model MODEL --file BACKUP
-
 Bare hosts detect HTTP or HTTPS. Use an explicit http:// or https:// URL to force the scheme.
 OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
 Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web authentication.
@@ -100,9 +97,6 @@ JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 	args = flags.Args()
 	if len(args) > 0 && args[0] == "api" {
 		return writeAPIResponse(out, nil, invalidAPI("automation flags must follow the operation"))
-	}
-	if len(args) > 0 && args[0] == "show" {
-		return showBackup(args[1:], out, errOut)
 	}
 	if len(args) > 0 {
 		if args[0] != "connect" {
@@ -378,6 +372,9 @@ func (c *console) execute(ctx context.Context, words []string) error {
 	}
 	if c.device == nil {
 		return errors.New("no switch connected; enter connect HOST [USERNAME]")
+	}
+	if strings.EqualFold(words[0], "boot") {
+		return c.configureBoot(ctx, words)
 	}
 	if handled, err := c.configure(ctx, command, words); handled {
 		return err

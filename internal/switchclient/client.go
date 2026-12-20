@@ -114,6 +114,14 @@ func (c *Client) Syslog(ctx context.Context) (model.SyslogConfig, error) {
 	return readService(ctx, c.connection.SyslogRead, model.SyslogReader.Syslog)
 }
 
+func (c *Client) FirmwareBoot(ctx context.Context) (model.FirmwareBoot, error) {
+	return readService(ctx, c.connection.FirmwareBootRead, model.FirmwareBootReader.FirmwareBoot)
+}
+
+func (c *Client) ConfigurationBoot(ctx context.Context) (model.ConfigurationBoot, error) {
+	return readService(ctx, c.connection.ConfigBootRead, model.ConfigurationBootReader.ConfigurationBoot)
+}
+
 func (c *Client) ManagementIPv6(ctx context.Context) (model.ManagementIPv6, error) {
 	data, err := readService(ctx, c.connection.ManagementIPv6Read, model.ManagementIPv6Reader.ManagementIPv6)
 	data.Addresses = nonNil(data.Addresses)
@@ -146,6 +154,11 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	// Optional capabilities are advertised only when present, so profiles
 	// unaffected by the addition keep their existing snapshot shape.
 	for key, available := range map[string]bool{
+		"boot_firmware":            s.FirmwareBootRead != nil,
+		"boot_firmware_write":      s.FirmwareBootWrite != nil,
+		"boot_configuration":       s.ConfigBootRead != nil,
+		"boot_configuration_write": s.ConfigBootWrite != nil,
+
 		"port_protection_force":  s.PortProtectionForce,
 		"system_info":            s.SystemInfoRead != nil,
 		"system_settings_write":  s.SystemSettingsWrite != nil,
@@ -375,6 +388,9 @@ func (c *Client) ManagementIPv4(ctx context.Context) (ManagementIPv4, error) {
 // checks hardware-specific support, field constraints, and live state.
 func ValidateMutation(request Mutation) error {
 	for resource, supplied := range map[string]bool{
+		"boot_firmware":      request.BootFirmware != nil,
+		"boot_configuration": request.BootConfig != nil,
+
 		"vlan": request.VLAN != nil, "vlan_mode": request.VLANMode != nil, "interface": request.Interface != nil,
 		"telnet_cli": request.TelnetCLI != nil, "ssh_cli": request.SSHCLI != nil, "management_ipv4": request.ManagementIPv4 != nil,
 		"system_settings": request.SystemSettings != nil,
@@ -459,6 +475,10 @@ func ValidateMutation(request Mutation) error {
 		return validateUpdate(request.Action, request.SystemSettings)
 	case "syslog":
 		return request.Syslog.Validate(request.Action)
+	case "boot_firmware":
+		return request.BootFirmware.Validate(request.Action, "image")
+	case "boot_configuration":
+		return request.BootConfig.Validate(request.Action, "slot")
 	case "vlan_mode":
 		return request.VLANMode.Validate(request.Action)
 	case "vlan":

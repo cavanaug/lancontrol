@@ -25,6 +25,7 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
+	apply := flags.Bool("apply", false, "apply a boot selection")
 	force := flags.Bool("force", false, "allow a supported protected-port change")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
@@ -43,6 +44,8 @@ An explicit URL forces its scheme.
   show inventory
   show snmp
   show logging
+  show boot-config
+  show configuration slots
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
   show visual
@@ -50,6 +53,10 @@ An explicit URL forces its scheme.
   show visual lagg
   show ip interface
   show ipv6 interface
+
+Standalone boot selection (requires --apply or --dry-run):
+  boot system {image1|image2}
+  boot startup-config {slot1|slot2}
 
 Legacy one-command writes:
   hostname NAME
@@ -133,6 +140,13 @@ Legacy one-command writes:
 		if err := switchclient.ValidateMutation(request); err != nil {
 			return errors.New("invalid write command fields; see command --help")
 		}
+	}
+	boot := request.BootFirmware != nil || request.BootConfig != nil
+	if boot && *apply == *dryRun {
+		return errors.New("boot selection requires exactly one of --apply or --dry-run")
+	}
+	if *apply && !boot {
+		return errors.New("--apply is only used for standalone boot selection")
 	}
 	c := console{out: shellio.WithOutputMode(out, mode), stdin: in, in: bufio.NewScanner(in), allowHTTP: *allowHTTP, verifiedOnly: *verifiedOnly}
 	defer c.disconnect()
@@ -256,7 +270,7 @@ func splitCommandArgs(args []string) (options, words []string, err error) {
 				return nil, nil, fmt.Errorf("%s requires a value", key)
 			}
 			options, args = append(options, args[0]), args[1:]
-		case "dry-run", "allow-http", "force":
+		case "dry-run", "allow-http", "force", "apply":
 			if inline {
 				return nil, nil, fmt.Errorf("%s does not take a value", key)
 			}
@@ -279,6 +293,8 @@ func parseCommandMutation(words []string) (switches.Mutation, error) {
 		return request, err
 	}
 	switch strings.ToLower(words[0]) {
+	case "boot":
+		return parseBootCommand(words)
 	case "vlan", "no":
 		return parseVLANCommand(words)
 	case "interface":

@@ -247,6 +247,7 @@ collection. The OpenAPI export is the reference for field-level schemas.
 | Area | GET paths | Write methods and paths |
 | --- | --- | --- |
 | System and inventory | `/device`, `/system`, `/capabilities`, `/snapshot` | `PATCH /system` |
+| Next boot | `/boot/firmware`, `/boot/configuration` | `PATCH /boot/firmware`, `PATCH /boot/configuration` |
 | VLANs | `/vlans`, `/vlans/{id}` | `POST /vlans`; `PATCH` and `DELETE /vlans/{id}`; `PATCH /vlans/mode` |
 | Interfaces | `/interfaces`, `/interfaces/{id}`, `/interfaces/{id}/vlan` | `PATCH /interfaces/{id}` |
 | Status and counters | `/interface-status`, `/interface-counters`, `/interfaces/{id}/status`, `/interfaces/{id}/counters` | — |
@@ -304,6 +305,34 @@ zero is a measurement. Keep full 64-bit integer precision when decoding.
 addresses use CIDR; a configured gateway does not establish an effective
 route. Global IGMP and MLD configuration keep their IP families independent;
 `vlans_unavailable` distinguishes unreported per-VLAN configuration.
+
+### Next-boot selection
+
+`GET /boot/firmware` reports the device's two installed image banks,
+their versions (omitted for empty banks), the current `image1` or `image2`,
+and `next_boot`. `GET /boot/configuration` reports native configuration
+slots as `slot1` and `slot2`, with separate `current` and `next_boot`
+selections. `current` is the slot used at boot.
+
+```sh
+switchctl api get /boot/firmware --host HOST
+switchctl api patch /boot/firmware --host HOST -d '{"next_boot":"image2"}' --dry-run
+switchctl api get /boot/configuration --host HOST
+switchctl api patch /boot/configuration --host HOST -d '{"next_boot":"slot2"}' --dry-run
+```
+
+Use `--apply` to update and verify a selection. Applying an already selected
+target is a no-op. These standalone changes take effect at the next boot.
+They do not reboot the switch, install firmware, save running configuration,
+or copy configuration between slots. A config-slot selection does not
+verify the contents of that slot. These operations are outside `api session`.
+The normal firmware profile checks still apply after the switch boots.
+On `apply_uncertain`, read the corresponding resource before deciding
+whether to retry.
+
+See [boot selection qualification](supported-devices.md#boot-selection-qualification).
+`GET /capabilities` reports `boot_firmware`, `boot_firmware_write`,
+`boot_configuration`, and `boot_configuration_write` when available.
 
 ### Remote syslog
 
@@ -419,6 +448,8 @@ values, and trailing JSON values are rejected.
 | `PATCH /management/telnet-cli`, `/management/ssh-cli` | `enabled` (Boolean). Changes the corresponding switch CLI listener. |
 | `PATCH /management/ipv4` | At least one of `mode`, `address`, `gateway`, or `name_servers`. Preview only. |
 | `PATCH /system` | At least one of `name`, `location`, or `contact`. An empty string requests a clear where supported. |
+| `PATCH /boot/firmware` | `next_boot: "image1"` or `"image2"`. The selected bank must contain firmware. |
+| `PATCH /boot/configuration` | `next_boot: "slot1"` or `"slot2"`. The alias identifies an existing device slot. |
 
 For system metadata, use `get /system` for current settings and
 `get /capabilities` to check `system_name_write`, `system_location_write`,

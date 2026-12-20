@@ -11,7 +11,7 @@
       "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4", "lldp", "storm_control", "qos_ports",
       "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "lacp", "lacp_ports", "igmp_config", "mld_config",
       "dhcp_snooping", "mirror_sessions", "poe_ports", "qos", "mstp_region", "mstp_instances", "arp_inspection",
-      "igmp_fast_leave", "mld_fast_leave", "system_settings", "syslog"
+      "igmp_fast_leave", "mld_fast_leave", "system_settings", "syslog", "boot_firmware", "boot_configuration"
     ]},
     "action": {"enum": ["create", "update", "delete", "enable"]},
     "vlan": {"$ref": "#/$defs/vlan"},
@@ -21,6 +21,14 @@
     "ssh_cli": {"$ref": "#/$defs/cli_access"},
     "management_ipv4": {"$ref": "#/$defs/management_ipv4"},
     "system_settings": {"$ref": "resources.json#/$defs/system_settings"},
+    "boot_firmware": {
+      "type": "object", "additionalProperties": false, "required": ["next_boot"],
+      "properties": {"next_boot": {"enum": ["image1", "image2"]}}
+    },
+    "boot_configuration": {
+      "type": "object", "additionalProperties": false, "required": ["next_boot"],
+      "properties": {"next_boot": {"enum": ["slot1", "slot2"]}}
+    },
     "syslog": {
       "type": "object",
       "additionalProperties": false,
@@ -81,6 +89,8 @@
     {"required": ["ssh_cli"], "properties": {"resource": {"const": "ssh_cli"}, "action": {"const": "update"}}},
     {"required": ["management_ipv4"], "properties": {"resource": {"const": "management_ipv4"}, "action": {"const": "update"}}},
     {"required": ["system_settings"], "properties": {"resource": {"const": "system_settings"}, "action": {"const": "update"}}},
+    {"required": ["boot_firmware"], "properties": {"resource": {"const": "boot_firmware"}, "action": {"const": "update"}}},
+    {"required": ["boot_configuration"], "properties": {"resource": {"const": "boot_configuration"}, "action": {"const": "update"}}},
     {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"enum": ["create", "delete"]}}},
     {"required": ["lldp"], "properties": {"resource": {"const": "lldp"}, "action": {"const": "update"}}},
     {"required": ["storm_control"], "properties": {"resource": {"const": "storm_control"}, "action": {"const": "update"}}},

@@ -94,6 +94,18 @@ Qualifying `write memory` requires reading both selectors and verifying
 the intended settings in the next-boot image. A mismatch between selectors
 must block a save until that case is qualified.
 
+For the TEG-3284WS `1.00.003` / boot `2.00.001`, the same configuration
+view confirms a `CommonSet` on `sysConfig` with only
+`configStartUpConfigID`. The separate
+[firmware view](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-8e7df472.cf5c2a28.js)
+reads `fwActualBootImageId` and `fwNextBootImageId` from `sysFW`, reports
+versions from `fwInfoEntry`, and sets `fwNextBootImageId` on `sysFW`.
+The matching `TEG-3284WS_MIB_V1.00.003` identifies `fwInfoImageID` as the
+table index and describes which transfer states indicate active maintenance.
+Synthetic fixtures verify that each selector changes independently of the
+currently booted slot or image. This qualifies the native request and
+readback, not activation after reboot.
+
 The matched TRENDnet UI also has a separate
 [Reboot view](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-2d0dea3e.565bb96d.js).
 Its Normal option sends `sysReboot` with `rebRestart` set to `"1"`; the same

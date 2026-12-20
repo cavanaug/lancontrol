@@ -20,6 +20,32 @@
       "required": ["vlans", "interfaces", "lags", "vlan_write", "vlan_mode_write", "interface_write", "telnet_cli_write", "ssh_cli_write", "management_ipv4", "management_ipv4_plan", "management_ipv4_write"],
       "additionalProperties": {"type": "boolean"}
     },
+    "boot_firmware": {
+      "type": "object", "additionalProperties": false, "required": ["images", "current", "next_boot"],
+      "properties": {
+        "images": {
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "allOf": [
+            {"contains": {"required": ["id"], "properties": {"id": {"const": "image1"}}}},
+            {"contains": {"required": ["id"], "properties": {"id": {"const": "image2"}}}}
+          ],
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": {"id": {"enum": ["image1", "image2"]}, "version": {"type": "string", "minLength": 1}}
+          }
+        },
+        "current": {"enum": ["image1", "image2"]},
+        "next_boot": {"enum": ["image1", "image2"]}
+      }
+    },
+    "boot_configuration": {
+      "type": "object", "additionalProperties": false, "required": ["slots", "current", "next_boot"],
+      "properties": {
+        "slots": {"type": "array", "items": {"enum": ["slot1", "slot2"]}, "minItems": 2, "maxItems": 2, "uniqueItems": true},
+        "current": {"enum": ["slot1", "slot2"]},
+        "next_boot": {"enum": ["slot1", "slot2"]}
+      }
+    },
     "syslog": {
       "type": "object",
       "additionalProperties": false,

@@ -29,7 +29,8 @@ func (c *console) canWrite() bool {
 		s.LACPPortWrite != nil || s.StormControlWrite != nil || s.IGMPConfigWrite != nil || s.MLDConfigWrite != nil ||
 		s.IGMPFastLeaveWrite != nil || s.MLDFastLeaveWrite != nil ||
 		s.DHCPConfigWrite != nil || s.MirroringWrite != nil || s.PoEWrite != nil || s.PortQoSWrite != nil ||
-		s.QoSGlobalWrite != nil || s.MSTPRegionWrite != nil || s.MSTPInstanceWrite != nil || s.DAIWrite != nil
+		s.QoSGlobalWrite != nil || s.MSTPRegionWrite != nil || s.MSTPInstanceWrite != nil || s.DAIWrite != nil ||
+		s.FirmwareBootWrite != nil || s.ConfigBootWrite != nil
 }
 
 func (c *console) clearPlan() {

@@ -281,6 +281,7 @@ type changeSetFixture struct {
 	afterFirstRead        bool
 	pause                 chan struct{}
 	resume                <-chan struct{}
+	bootFixture           *configBootFixture
 }
 
 func newChangeSetFixture(t *testing.T) (*changeSetFixture, *Client) {
@@ -386,6 +387,8 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case rpc.Method == "BatchPost" && f.write(rpc.Params):
 			reply(nil)
 			return
+		case f.bootFixture != nil && f.bootFixture.handle(rpc.Method, rpc.Params, reply):
+			return
 		}
 		http.Error(w, "unhandled RPC", http.StatusBadRequest)
 	default:
@@ -394,6 +397,11 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *changeSetFixture) read(template string) any {
+	if f.bootFixture != nil {
+		if state := f.bootFixture.read(template); state != nil {
+			return state
+		}
+	}
 	switch template {
 	case "sysSystemInfo":
 		return map[string]string{"sysInfoDescr": Model, "sysInfoFirmwareVersion": Firmware,

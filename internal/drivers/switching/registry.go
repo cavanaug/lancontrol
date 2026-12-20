@@ -1,4 +1,4 @@
-// Package switching wires the built-in switch families and backup formats into switchctl.
+// Package switching wires the built-in switch families into switchctl.
 package switching
 
 import (
@@ -12,12 +12,10 @@ import (
 	"github.com/cavanaug/switchctl/internal/drivers/switching/netgear"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/openwrt"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/sodola"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/tplink"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/tplinkeasymanaged"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetedge"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrest"
-	trendnet "github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
@@ -151,37 +149,4 @@ func (registry familyRegistry) open(ctx context.Context, target string, allowHTT
 		return nil, probeClosed
 	}
 	return nil, switches.ErrNoMatch
-}
-
-type BackupProfile struct {
-	Identity switches.Identity
-	Size     int
-	Validate func([]byte) error
-	Decode   func([]byte) ([]switches.VLAN, []switches.PortVLAN, error)
-}
-
-var backups = []BackupProfile{{
-	Identity: switches.Identity{Brand: "SODOLA", Model: sodola.Model, Hardware: sodola.Hardware, Firmware: sodola.Firmware},
-	Size:     sodola.BackupSize,
-	Decode:   sodola.DecodeBackup,
-}, {
-	Identity: switches.Identity{Brand: "TRENDnet", Model: trendnet.Model, Firmware: trendnet.Firmware},
-	Size:     trendnet.MaxStartupBackupBytes,
-	Validate: trendnet.ValidateStartupBackup,
-}}
-
-func Backup(model string) (BackupProfile, error) {
-	var result BackupProfile
-	for _, profile := range backups {
-		if strings.EqualFold(model, profile.Identity.Model) {
-			if result.Size != 0 {
-				return BackupProfile{}, errors.New("ambiguous backup format for this model")
-			}
-			result = profile
-		}
-	}
-	if result.Size == 0 {
-		return BackupProfile{}, errors.New("backup inspection is not implemented for this model")
-	}
-	return result, nil
 }

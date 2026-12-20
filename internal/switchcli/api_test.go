@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
+	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
@@ -922,22 +923,12 @@ func TestTRENDnetRPCStartupBackupPreservesNativeBytes(t *testing.T) {
 	if err != nil || len(data) != 56 || string(data[:10]) != "TEG-3284WS" || f.writeCount() != 0 {
 		t.Fatalf("invalid backup result: %d bytes, %v", len(data), err)
 	}
-	file := filepath.Join(t.TempDir(), "startup.conf")
-	if err := os.WriteFile(file, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	var out, stderr bytes.Buffer
-	args := []string{"show", "config", "--model", "TEG-3284WS", "--file", file}
-	err = run(t.Context(), args, nil, &out, &stderr)
-	if err != nil || !strings.Contains(out.String(), "Model marker and payload checksum verified") {
-		t.Fatalf("inspect backup: %v, output %q, stderr %q", err, out.String(), stderr.String())
+	if err := trendnetrpc.ValidateStartupBackup(data); err != nil {
+		t.Fatalf("exported startup backup failed validation: %v", err)
 	}
 	data[len(data)-1] ^= 1
-	if err := os.WriteFile(file, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(t.Context(), args, nil, &out, &stderr); err == nil {
-		t.Fatal("offline inspection accepted a corrupted startup backup")
+	if err := trendnetrpc.ValidateStartupBackup(data); err == nil {
+		t.Fatal("backup validation accepted corrupted bytes")
 	}
 }
 
@@ -1361,6 +1352,7 @@ type apiTRENDnet struct {
 	allowPVIDChange  bool
 	pvidChanged      bool
 	lagDescriptions  map[int]string
+	nextConfigSlot   string
 }
 
 func newAPITRENDnet(t *testing.T) *apiTRENDnet {
@@ -1453,13 +1445,15 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			switch params.Template {
 			case "sysSystemInfo":
 				info := map[string]string{"sysInfoDescr": "TRENDnet TEG-3284WS", "sysInfoFirmwareVersion": "1.00.003"}
-				if s.lagDescriptions != nil {
+				if s.lagDescriptions != nil || s.nextConfigSlot != "" {
 					info["sysInfoObjectID"] = "1.3.6.1.4.1.28866.3.8"
 					info["sysInfoBootloaderVersion"] = "2.00.001"
 				}
 				result(info)
 			case "sysConfig":
-				result(map[string]int{"configCurrStartUpConfigID": 1})
+				result(map[string]string{"configCurrStartUpConfigID": "1", "configStartUpConfigID": s.nextConfigSlot, "configOperStatus": "0"})
+			case "sysFW":
+				result(map[string]string{"fwActualBootImageId": "1", "fwNextBootImageId": "1", "fwDlOperStatus": "0"})
 			case "stpProtocolSetting":
 				result(map[string]string{"stpStatus": "2", "stpVersion": "3", "stpBridgePriority": "32768", "stpBridgeHelloTime": "2", "stpBridgeMaxAge": "20", "stpBridgeForwardDelay": "15"})
 			case "stpPortConfigurationEntry":
@@ -1501,6 +1495,16 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			default:
 				http.NotFound(w, r)
 			}
+		case "CommonSet":
+			var params map[string]string
+			if json.Unmarshal(rpc.Params, &params) == nil && len(params) == 2 && params["Template"] == "sysConfig" &&
+				s.nextConfigSlot != "" && params["configStartUpConfigID"] == "2" {
+				s.writes++
+				s.nextConfigSlot = "2"
+				result(nil)
+				return
+			}
+			http.Error(w, "unexpected write", http.StatusBadRequest)
 		case "BatchPost":
 			s.writes++
 			var rows []map[string]string

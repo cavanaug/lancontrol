@@ -230,6 +230,8 @@ def check_switchctl(binary):
         "patchInterface": {"pvid": 30},
         "patchInterfacePoE": {"enabled": False},
         "patchSystem": {"contact": "", "name": "rack"},
+        "patchFirmwareBoot": {"next_boot": "image2"},
+        "patchConfigurationBoot": {"next_boot": "slot2"},
         "patchLAGConfig": {"mode": "static", "members": ["1/0/1", "1/0/2"]},
         "patchLACP": {"system_priority": 1},
         "patchLACPPort": {"timeout": "short"},

@@ -255,7 +255,7 @@ validate the draft. **Management IPv4 is preview-only**; applying it through
 the shell, `command`, or the [JSON API](docs/automation.md#management-ipv4)
 is unavailable.
 
-## Inspect a saved backup
+## Export a native backup
 
 On qualified SODOLA and TRENDnet web profiles, export the native backup from
 the connected console:
@@ -265,18 +265,10 @@ export config /private/path/switch_cfg.bin
 ```
 
 Export creates a private file in a directory that is not group- or
-world-writable and refuses to overwrite an existing path. The TEG-3284WS
-exports its selected startup configuration. For offline inspection, select
-the model explicitly:
-
-```sh
-./switchctl show config --model SL-SWTGW218AS --file "$HOME/Downloads/switch_cfg.bin"
-```
-
-The SODOLA decoder checks the observed 2,626-byte layout and renders VLAN
-membership and all nine physical port PVIDs. The TEG-3284WS inspector verifies
-the model marker and payload checksum. For portable inventory rather than a
-native backup, use `switchctl api get /snapshot --host HOST`.
+world-writable and refuses to overwrite an existing path. Keep the backup
+file as-is for the device's native restore procedure. The TEG-3284WS
+exports the startup configuration from the slot used for the current boot.
+For portable inventory, use `switchctl api get /snapshot --host HOST`.
 
 ## Automation API v1
 

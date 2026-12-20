@@ -90,6 +90,10 @@ var apiRoutes = []apiRoute{
 		return client.Capabilities()
 	}),
 	getRoute("/snapshot", "getSnapshot", "snapshot", (*switchclient.Client).Snapshot),
+	getRoute("/boot/firmware", "getFirmwareBoot", "boot_firmware", (*switchclient.Client).FirmwareBoot),
+	patchRoute("/boot/firmware", "patchFirmwareBoot", "boot_firmware", "", ""),
+	getRoute("/boot/configuration", "getConfigurationBoot", "boot_configuration", (*switchclient.Client).ConfigurationBoot),
+	patchRoute("/boot/configuration", "patchConfigurationBoot", "boot_configuration", "", ""),
 	getRoute("/vlans", "listVLANs", "vlans", (*switchclient.Client).VLANs),
 	instanceRoute("/vlans/{id}", "getVLAN", "vlan", "integer", (*switchclient.Client).VLANs,
 		func(row switchclient.VLAN) string { return strconv.Itoa(row.ID) }),
@@ -268,6 +272,9 @@ func matchAPIPath(template string, raw, decoded []string) (id string, specificit
 }
 
 var apiWriteFields = map[string][]string{
+	"boot_firmware":      {"next_boot"},
+	"boot_configuration": {"next_boot"},
+
 	"vlan":             {"vlan_id", "name", "tagged_ports", "untagged_ports"},
 	"interface":        {"port", "pvid", "description", "enabled", "admission", "isolated", "force"},
 	"vlan_mode":        {"mode"},
