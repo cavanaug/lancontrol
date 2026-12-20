@@ -318,6 +318,9 @@ func (s *console) commands() []string {
 	if s.caps.Radios {
 		commands = append(commands, "show rf [RADIO] [detail]")
 	}
+	if s.caps.Clients {
+		commands = append(commands, "show clients [detail]")
+	}
 	if s.passphrases != nil {
 		commands = append(commands, "show wlan SSID passphrase")
 	}
@@ -325,7 +328,7 @@ func (s *console) commands() []string {
 		operation string
 		available bool
 	}{
-		{"wlans", s.caps.WLANs}, {"radios", s.caps.Radios}, {"clients", s.caps.Clients},
+		{"wlans", s.caps.WLANs}, {"radios", s.caps.Radios},
 		{"neighbors", s.caps.Neighbors}, {"survey", s.caps.Survey}, {"regulatory", s.caps.Regulatory},
 	} {
 		if read.available {

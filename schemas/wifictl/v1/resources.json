@@ -151,7 +151,35 @@
       "required": ["mac", "radio_id", "interface"],
       "properties": {
         "mac": {"type": "string"}, "radio_id": {"type": "string"}, "interface": {"type": "string"},
-        "signal_dbm": {"type": "integer"}
+        "ssid": {"type": "string"}, "hostname": {"type": "string"},
+        "vlan": {"type": "integer", "minimum": 1, "maximum": 4094, "description": "Observed station VLAN when attributed by the AP."},
+        "ip_addresses": {
+          "description": "Addresses known to the AP for this MAC; these are host hints.",
+          "type": "array",
+          "items": {"type": "string", "anyOf": [{"format": "ipv4"}, {"format": "ipv6"}]}
+        },
+        "signal_dbm": {"type": "integer"}, "signal_avg_dbm": {"type": "integer"}, "noise_dbm": {"type": "integer"},
+        "inactive_ms": {"type": "integer", "minimum": 0}, "connected_seconds": {"type": "integer", "minimum": 0},
+        "rx": {"$ref": "#/$defs/client_link"}, "tx": {"$ref": "#/$defs/client_link"}
+      }
+    },
+    "client_link": {
+      "type": "object",
+      "description": "Most recent Wi-Fi link rate and cumulative counters from the AP's perspective.",
+      "additionalProperties": false,
+      "properties": {
+        "bitrate_kbps": {"type": "integer", "minimum": 1},
+        "width_mhz": {"type": "integer", "minimum": 1},
+        "mode": {"enum": ["ht", "vht", "he", "eht"]},
+        "mcs": {"type": "integer", "minimum": 0},
+        "spatial_streams": {"type": "integer", "minimum": 1},
+        "short_gi": {"type": "boolean"},
+        "guard_interval_ns": {"type": "integer", "minimum": 1},
+        "bytes": {"type": "integer", "minimum": 0},
+        "packets": {"type": "integer", "minimum": 0},
+        "retries": {"type": "integer", "minimum": 0},
+        "failed": {"type": "integer", "minimum": 0},
+        "dropped_misc": {"type": "integer", "minimum": 0}
       }
     },
     "neighbor": {

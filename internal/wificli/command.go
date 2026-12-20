@@ -1,6 +1,7 @@
 package wificli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ import (
 
 const commandUsage = `Usage:
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
+  wifictl command [--output MODE] --host HOST [--username USER] show clients [detail]
   wifictl command [--output MODE] --host HOST [--username USER] show rf [RADIO] [detail]
   wifictl command [--output MODE] --host HOST [--username USER] scan RADIO [frequency MHZ ...]
   wifictl command [--output MODE] --replay DIRECTORY show RESOURCE
@@ -72,6 +74,9 @@ func addScanFrequency(frequencies *[]int, value string) error {
 }
 
 func readCommand(words []string) (operation, radio string, frequencies []int, err error) {
+	if slices.Equal(words, []string{"show", "clients", "detail"}) {
+		return "clients", "", nil, nil
+	}
 	if len(words) >= 2 && words[0] == "show" && words[1] == "rf" {
 		selection := words[2:]
 		if len(selection) > 0 && selection[len(selection)-1] == "detail" {
@@ -144,6 +149,9 @@ func (s *console) read(ctx context.Context, words []string) error {
 	result, err := runRead(ctx, s.backend, operation, radio, s.caps, frequencies...)
 	if err != nil {
 		return err
+	}
+	if clients, ok := result.([]wireless.Client); ok {
+		return printClients(s.out, clients, len(words) == 3)
 	}
 	return printObservation(s.out, result)
 }
@@ -239,15 +247,7 @@ func printObservation(out io.Writer, result any) error {
 			table.Row(cells...)
 		}
 	case []wireless.Client:
-		table = shellio.NewTable(out, "CLIENT", "RADIO", "INTERFACE", "SIGNAL (dBm)")
-		table.Column(0, shellio.MACAddress)
-		table.Column(1, shellio.Interface)
-		table.Column(2, shellio.Interface)
-		table.Column(3, shellio.Number)
-		for _, client := range rows {
-			table.Row(client.MAC, client.RadioID, client.Interface,
-				number(client.SignalDBm))
-		}
+		return printClients(out, rows, true)
 	case wireless.Scan:
 		if _, err := fmt.Fprintf(out, "Cached: %t; complete: %t\n", rows.Cached, rows.Complete); err != nil {
 			return err
@@ -298,6 +298,121 @@ func printObservation(out io.Writer, result any) error {
 		return wireless.Unavailable("unexpected wireless observation")
 	}
 	return table.Flush()
+}
+
+func printClients(out io.Writer, clients []wireless.Client, detail bool) error {
+	if len(clients) == 0 {
+		_, err := fmt.Fprintln(out, "No associated stations.")
+		return err
+	}
+	linkHeader := "LINK"
+	if detail {
+		linkHeader = "LINK RATE"
+	}
+	clients = slices.Clone(clients)
+	slices.SortFunc(clients, func(a, b wireless.Client) int {
+		return cmp.Or(cmp.Compare(a.RadioID, b.RadioID), cmp.Compare(a.SSID, b.SSID),
+			cmp.Compare(a.Interface, b.Interface), cmp.Compare(a.MAC, b.MAC))
+	})
+	table := shellio.NewTable(out, "INTERFACE", "CLIENT MAC", "HOST", "SIGNAL/NOISE/SNR", linkHeader)
+	table.Column(1, shellio.MACAddress)
+	for _, client := range clients {
+		ssid := client.SSID
+		if ssid == "" {
+			ssid = "-"
+		}
+		iface := client.Interface
+		if iface == "" {
+			iface = "-"
+		}
+		host := client.Hostname
+		parts := map[int][]shellio.CellPart{3: clientSignalParts(client)}
+		var link string
+		if detail {
+			hints := client.IPAddresses
+			if host != "" {
+				hints = append([]string{host}, hints...)
+			}
+			host = strings.Join(hints, ", ")
+			parts[4] = []shellio.CellPart{
+				{Text: "RX " + formatClientLink(client.RX)},
+				{Text: "TX " + formatClientLink(client.TX), BreakBefore: true},
+			}
+		} else {
+			link = clientLinkMbps(client.RX) + " / " + clientLinkMbps(client.TX)
+			if host == "" && len(client.IPAddresses) > 0 {
+				host = client.IPAddresses[0]
+			}
+		}
+		if host == "" {
+			host = "-"
+		}
+		table.RowWithParts(parts, iface+"/"+ssid, client.MAC, host, "", link)
+	}
+	return table.Flush()
+}
+
+func clientSignalParts(client wireless.Client) []shellio.CellPart {
+	var snr *int
+	if client.SignalDBm != nil && client.NoiseDBm != nil {
+		snr = new(*client.SignalDBm - *client.NoiseDBm)
+	}
+	return []shellio.CellPart{
+		rfReading(client.SignalDBm, -67, -75, false),
+		{Text: " / "},
+		rfReading(client.NoiseDBm, -90, -81, true),
+		{Text: " / "},
+		rfReading(snr, 25, 15, false),
+	}
+}
+
+func rfReading(value *int, green, yellow int, lowerIsBetter bool) shellio.CellPart {
+	if value == nil {
+		return shellio.CellPart{Text: "-"}
+	}
+	score := *value
+	if lowerIsBetter {
+		score, green, yellow = -score, -green, -yellow
+	}
+	role := shellio.Fault
+	switch {
+	case score >= green:
+		role = shellio.Success
+	case score >= yellow:
+		role = shellio.Warning
+	}
+	return shellio.CellPart{Text: strconv.Itoa(*value), Role: role}
+}
+
+func clientLinkMbps(link *wireless.ClientLink) string {
+	if link == nil || link.BitrateKbps == 0 {
+		return "-"
+	}
+	return strconv.FormatFloat(float64(link.BitrateKbps)/1000, 'f', -1, 64)
+}
+
+func formatClientLink(link *wireless.ClientLink) string {
+	mbps := clientLinkMbps(link)
+	if mbps == "-" {
+		return mbps
+	}
+	parts := []string{mbps + " Mb/s"}
+	if link.WidthMHz != 0 {
+		parts = append(parts, fmt.Sprintf("%d MHz", link.WidthMHz))
+	}
+	if link.MCS != nil {
+		parts = append(parts, fmt.Sprintf("MCS %d", *link.MCS))
+	}
+	if link.SpatialStreams != 0 {
+		parts = append(parts, fmt.Sprintf("%d streams", link.SpatialStreams))
+	}
+	if link.ShortGI != nil && *link.ShortGI {
+		parts = append(parts, "short GI")
+	}
+	if link.GuardIntervalNS != 0 {
+		parts = append(parts, fmt.Sprintf("%d ns GI", link.GuardIntervalNS))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func number[T int | uint64 | float64](value *T) string {

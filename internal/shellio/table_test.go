@@ -3,6 +3,7 @@ package shellio
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,31 @@ func TestSimpleTableEscapesTabsWithoutQuoting(t *testing.T) {
 	const want = "Port  Name        Link\n1     test\\tport  up\n2                 \n"
 	if got := out.String(); got != want {
 		t.Fatalf("simple table = %q, want %q", got, want)
+	}
+}
+
+func TestTableRendersExplicitCellLines(t *testing.T) {
+	for _, pretty := range []bool{false, true} {
+		var out bytes.Buffer
+		var table *Table
+		if pretty {
+			table = NewTable(&tableOutput{Writer: &out}, "Station", "Link rate")
+		} else {
+			table = NewTable(&out, "Station", "Link rate")
+		}
+		table.RowWithParts(map[int][]CellPart{
+			1: {{Text: "RX 72.2"}, {Text: "TX 65\nuntrusted", BreakBefore: true}},
+		}, "fixture", "")
+		if err := table.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(out.String(), "\n")
+		i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "RX 72.2") })
+		if i < 0 || i+1 >= len(lines) || !strings.Contains(lines[i+1], `TX 65\nuntrusted`) ||
+			strings.Contains(lines[i+1], "fixture") ||
+			strings.Index(lines[i], "RX 72.2") != strings.Index(lines[i+1], "TX 65") {
+			t.Fatalf("pretty=%t: wrapped column is misaligned or escaped incorrectly: %q", pretty, &out)
+		}
 	}
 }
 
@@ -146,6 +172,25 @@ func TestPrettyTableStylesAnnotatedCells(t *testing.T) {
 	}
 	if got := strings.Count(out.String(), "\x1b[33m"); got != 1 {
 		t.Fatalf("want one warning despite identical text: %q", out.String())
+	}
+}
+
+func TestPrettyTableColorsIndividualPartsBesideMultilineCells(t *testing.T) {
+	var coloredReadings = regexp.MustCompile(`\x1b\[32m-65\x1b\[0?m / \x1b\[31m-80\x1b\[0?m / \x1b\[33m15\x1b\[0?m`)
+	for _, color := range []bool{true, false} {
+		var out bytes.Buffer
+		table := NewTable(&tableOutput{Writer: &out, color: color}, "Signal/Noise/SNR", "Link rate")
+		table.RowWithParts(map[int][]CellPart{
+			0: {{Text: "-65", Role: Success}, {Text: " / "}, {Text: "-80", Role: Fault}, {Text: " / "}, {Text: "15", Role: Warning}},
+			1: {{Text: "RX 72.2"}, {Text: "TX 65", BreakBefore: true}},
+		}, "", "")
+		if err := table.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if color && !coloredReadings.MatchString(out.String()) ||
+			!color && (strings.Contains(out.String(), "\x1b[") || !strings.Contains(out.String(), "-65 / -80 / 15")) {
+			t.Errorf("color=%t, expected matching color state for readings in %q", color, &out)
+		}
 	}
 }
 

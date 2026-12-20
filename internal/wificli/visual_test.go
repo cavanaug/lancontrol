@@ -74,13 +74,70 @@ func TestShowVisual(t *testing.T) {
 				bays *= 2 // Automatic connection view and explicit refresh.
 			}
 			assertEqualVisualWidths(t, view, bays)
-			for _, want := range []string{"WPA2 PPSK 1", "Open 0", "WPA3 ?", "VLAN 30 - Sensors ?", "VLAN 70 ?"} {
+			for _, want := range []string{"WPA2 PPSK 1", "Open 0", "VLAN 1 - LAN 0 │", "WPA3 ?", "VLAN 30 - Sensors │", "VLAN 70 │"} {
 				if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), want) {
 					t.Errorf("missing state %q in:\n%s", want, &out)
 				}
 			}
 		})
 	}
+}
+
+func TestShowVisualPPSKStationCountsRequireVLANAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		second     int
+		singleVLAN bool
+		want       []string
+	}{
+		{"known VLANs", 30, false, []string{"├ VLAN 30 - Sensors 2", "└ VLAN 70 0"}},
+		{"partly unknown", 0, false, []string{"├ VLAN 30 - Sensors", "└ VLAN 70"}},
+		{"shared VLAN", 0, true, []string{"└ VLAN 30 - Sensors 2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) {
+				return &visualVLANAP{second: tc.second, singleVLAN: tc.singleVLAN}, nil
+			}}
+			var out, stderr bytes.Buffer
+			if code := cli.Run(t.Context(), []string{"command", "--host", "ssh://root@ap", "show", "visual"},
+				strings.NewReader(""), &out, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			cells := make(map[string]bool)
+			for line := range strings.SplitSeq(out.String(), "\n") {
+				for cell := range strings.SplitSeq(line, "│") {
+					cells[strings.Join(strings.Fields(cell), " ")] = true
+				}
+			}
+			for _, want := range append(tc.want, `Guest "IoT" WPA2 PPSK 2`) {
+				if !cells[want] {
+					t.Errorf("missing cell %q in:\n%s", want, &out)
+				}
+			}
+		})
+	}
+}
+
+type visualVLANAP struct {
+	visualAP
+	second     int
+	singleVLAN bool
+}
+
+func (ap *visualVLANAP) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
+	wlans, err := ap.visualAP.WLANs(ctx)
+	if ap.singleVLAN {
+		wlans[0].Instances[0].VLANDestinations = []wireless.VLANDestination{{ID: 30, Name: "Sensors"}}
+	}
+	return wlans, err
+}
+
+func (ap *visualVLANAP) Clients(context.Context) ([]wireless.Client, error) {
+	return []wireless.Client{
+		{RadioID: "radio0", Interface: "ap0", MAC: "02:00:00:00:00:01", VLAN: 30},
+		{RadioID: "radio0", Interface: "ap0", MAC: "02:00:00:00:00:02", VLAN: ap.second},
+		{RadioID: "radio0", Interface: "ap0", MAC: "02:00:00:00:00:01", VLAN: 30},
+	}, nil
 }
 
 func TestShellShowsVisualOnConnect(t *testing.T) {
@@ -152,6 +209,28 @@ func TestVisualFitsNarrowTerminal(t *testing.T) {
 	}
 }
 
+func TestVisualWPASecurityLabelsShareColor(t *testing.T) {
+	for _, tc := range []struct {
+		label    string
+		security wireless.Security
+		keys     int
+	}{
+		{"WPA2", wireless.WPA2, 1},
+		{"WPA2 PPSK", wireless.WPA2, 2},
+		{"WPA3", wireless.WPA3, 1},
+		{"WPA2/WPA3", wireless.Transition, 1},
+	} {
+		card := &visualCard{
+			wlan:      wireless.WLANState{SSID: "Fixture"},
+			instances: []wireless.Instance{{Security: tc.security, CredentialCount: &tc.keys}},
+		}
+		rows := visualPalette(true).ssidCard(card, wireless.Radio{}, nil, visualCardColumns{}, 40)
+		if !strings.Contains(strings.Join(rows, "\n"), "\x1b[38;2;233;202;155m"+tc.label+"\x1b[0m") {
+			t.Errorf("%s did not use the shared WPA color", tc.label)
+		}
+	}
+}
+
 func TestRadioBayAlignsTelemetry(t *testing.T) {
 	lane := &visualLane{radio: wireless.Radio{
 		Band: wireless.Band5GHz, Up: new(true), Channel: new(36), FrequencyMHz: new(5180), WidthMHz: new(80),
@@ -197,7 +276,7 @@ func TestVisualSizesBaysToKeepCardHeadersOnOneLine(t *testing.T) {
 			{RadioID: "r1", Interface: "ap2"},
 		}},
 	}
-	stations := map[visualBSS][]string{{"r0", "ap0"}: {"02:00:00:00:00:01"}}
+	stations := map[visualBSS][]wireless.Client{{"r0", "ap0"}: {{MAC: "02:00:00:00:00:01"}}}
 	lanes := visualLanes(radios, wlans)
 	for _, tc := range []struct {
 		name   string
@@ -310,7 +389,8 @@ func (*visualAP) WLANs(context.Context) ([]wireless.WLANState, error) {
 			{RadioID: "radio2", Band: wireless.Band6GHz},
 		}},
 		{SSID: "Guest", Instances: []wireless.Instance{
-			{RadioID: "radio0", Band: wireless.Band2GHz, Interface: "ap-empty", NativeSecurity: "none"},
+			{RadioID: "radio0", Band: wireless.Band2GHz, Interface: "ap-empty", NativeSecurity: "none",
+				VLANDestinations: []wireless.VLANDestination{{ID: 1, Name: "LAN"}}},
 		}},
 	}, nil
 }

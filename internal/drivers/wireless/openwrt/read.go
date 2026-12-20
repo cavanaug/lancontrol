@@ -63,8 +63,13 @@ for (let id, r in status) {
 	let interfaces = [];
 	for (let bss in r.interfaces ?? []) {
 		let network = bss.config?.network;
+		let vlans = [];
+		for (let vlan in bss.vlans ?? []) {
+			let vid = vlan.config?.vid;
+			push(vlans, {ifname: vlan.ifname, vid: match(vid ?? "", /^[0-9]{1,4}$/) ? +vid : null});
+		}
 		push(interfaces, {section: bss.section, ifname: bss.ifname, ssid: bss.config?.ssid,
-			network: type(network) == "string" ? [network] : network});
+			network: type(network) == "string" ? [network] : network, vlans});
 	}
 	running[id] = {up: r.up, interfaces};
 }
@@ -96,10 +101,16 @@ type runningRadio struct {
 }
 
 type runningInterface struct {
-	Section  string   `json:"section"`
-	Name     string   `json:"ifname"`
-	SSID     string   `json:"ssid"`
-	Networks []string `json:"network"`
+	Section  string        `json:"section"`
+	Name     string        `json:"ifname"`
+	SSID     string        `json:"ssid"`
+	Networks []string      `json:"network"`
+	VLANs    []runningVLAN `json:"vlans"`
+}
+
+type runningVLAN struct {
+	Name string `json:"ifname"`
+	VID  int    `json:"vid"`
 }
 
 type wirelessSnapshot struct {
@@ -133,10 +144,28 @@ func (d *Device) readSnapshot(ctx context.Context) (wirelessSnapshot, error) {
 			snapshot.interfaces[id] = section
 		}
 	}
+	names := make(map[string]bool)
 	for _, radio := range body.Status {
 		for _, iface := range radio.Interfaces {
-			if iface.Name != "" && !interfaceNamePattern.MatchString(iface.Name) {
+			if iface.Name == "" {
+				continue
+			}
+			if !interfaceNamePattern.MatchString(iface.Name) {
 				return wirelessSnapshot{}, wireless.Unavailable("invalid OpenWrt wireless interface name")
+			}
+			names[iface.Name] = true
+		}
+	}
+	for _, radio := range body.Status {
+		for _, iface := range radio.Interfaces {
+			for _, vlan := range iface.VLANs {
+				if vlan.Name == "" {
+					continue
+				}
+				if !interfaceNamePattern.MatchString(vlan.Name) || names[vlan.Name] {
+					return wirelessSnapshot{}, wireless.Unavailable("invalid or duplicate OpenWrt wireless VLAN interface name")
+				}
+				names[vlan.Name] = true
 			}
 		}
 	}

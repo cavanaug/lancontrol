@@ -22,7 +22,12 @@ type vlanAttachment struct {
 	kernelDigest string
 }
 
-var qualifiedVLANPort = regexp.MustCompile(`^(lan[1-5]):(t|u\*?)$`)
+var qualifiedVLANPort = regexp.MustCompile(`^(lan[1-5])(?::(t|u\*?))?$`)
+
+type bridgePortVLAN struct {
+	flags        int
+	implicitPVID bool
+}
 
 const (
 	primaryNetwork = "lan"
@@ -111,9 +116,9 @@ func (d *Device) resolveWLANAttachment(ctx context.Context, network map[string]m
 	return attachment, nil
 }
 
-func configuredBridgePorts(network map[string]mutationOptions, attachment vlanAttachment, requireTagged bool) (map[string]int, error) {
+func configuredBridgePorts(network map[string]mutationOptions, attachment vlanAttachment, requireTagged bool) (map[string]bridgePortVLAN, error) {
 	var bridge, upper, vlan, tagged bool
-	ports := make(map[string]int)
+	ports := make(map[string]bridgePortVLAN)
 	for _, options := range network {
 		switch options.value(".type") {
 		case "device":
@@ -154,11 +159,15 @@ func configuredBridgePorts(network map[string]mutationOptions, attachment vlanAt
 				switch match[2] {
 				case "t":
 					tagged = true
-					ports[match[1]] = 0
+					ports[match[1]] = bridgePortVLAN{}
 				case "u":
-					ports[match[1]] = vlanUntagged
+					ports[match[1]] = bridgePortVLAN{flags: vlanUntagged}
 				case "u*":
-					ports[match[1]] = vlanUntagged | vlanPVID
+					ports[match[1]] = bridgePortVLAN{flags: vlanUntagged | vlanPVID}
+				case "":
+					// A bare port is untagged; netifd can choose its PVID
+					// from the port's other VLAN memberships.
+					ports[match[1]] = bridgePortVLAN{flags: vlanUntagged, implicitPVID: true}
 				}
 			}
 		}
@@ -172,11 +181,11 @@ func configuredBridgePorts(network map[string]mutationOptions, attachment vlanAt
 	return ports, nil
 }
 
-func kernelBridgePortsMatch(text string, attachment vlanAttachment, ports map[string]int) bool {
+func kernelBridgePortsMatch(text string, attachment vlanAttachment, ports map[string]bridgePortVLAN) bool {
 	// Require the bridge's local membership and all configured wired
-	// memberships, including their egress and PVID flags.
+	// memberships, including egress and explicitly configured PVID flags.
 	expected := maps.Clone(ports)
-	expected[attachment.bridge] = 0
+	expected[attachment.bridge] = bridgePortVLAN{}
 	var rows [][]json.RawMessage
 	if json.Unmarshal([]byte(text), &rows) != nil {
 		return false
@@ -201,8 +210,12 @@ func kernelBridgePortsMatch(text string, attachment vlanAttachment, ports map[st
 			if *entry[0] != attachment.vlan {
 				continue
 			}
-			flags, found := expected[link]
-			if entry[2] != nil || !found || *entry[1] != flags {
+			want, found := expected[link]
+			flags := *entry[1]
+			if want.implicitPVID {
+				flags &^= vlanPVID
+			}
+			if entry[2] != nil || !found || flags != want.flags {
 				return false
 			}
 			delete(expected, link)

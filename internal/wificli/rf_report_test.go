@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
 
@@ -72,6 +73,109 @@ func TestRFReportConsoleFiltersRadioAndShowsDetail(t *testing.T) {
 	}
 }
 
+func TestShowClientsDisplaysAssociatedStationDetails(t *testing.T) {
+	ap := &reportAP{}
+	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+	var out bytes.Buffer
+	if status := cli.Run(t.Context(), []string{"command", "--host", "ap", "show", "clients"}, nil, &out, io.Discard); status != 0 {
+		t.Fatalf("show clients: exit %d, %s", status, &out)
+	}
+	text := out.String()
+	for _, expected := range []string{"INTERFACE", "ap0/Z fixture", "ap1/Synthetic Wi-Fi", "CLIENT MAC",
+		"SIGNAL/NOISE/SNR", "-63 / -91 / 28", "LINK\n", "fixture-peer", "72.2 / 65"} {
+		if !strings.Contains(text, expected) {
+			t.Errorf("compact table missing %q in %s", expected, text)
+		}
+	}
+	if strings.Count(text, "CLIENT MAC") != 1 {
+		t.Errorf("expected one table for all radios and SSIDs: %s", text)
+	}
+	if !strings.HasPrefix(text, "INTERFACE ") {
+		t.Errorf("expected Interface in the first column: %s", text)
+	}
+	first := strings.Index(text, "02:00:00:00:00:01")
+	second := strings.Index(text, "02:00:00:00:00:03")
+	third := strings.Index(text, "02:00:00:00:00:02")
+	if first < 0 || first >= second || second >= third {
+		t.Errorf("expected stations sorted by radio, then SSID: %s", text)
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if len(line) > 90 || strings.Contains(line, "MCS") {
+			t.Errorf("expected a compact row, got %q", line)
+		}
+	}
+	lines := strings.Split(text, "\n")
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "02:00:00:00:00:02") })
+	if i < 0 {
+		t.Fatalf("missing station row: %s", text)
+	}
+	if !strings.HasPrefix(lines[i], "ap1/Synthetic Wi-Fi ") || !strings.Contains(lines[i], "-63 / -91 / 28") ||
+		!strings.HasSuffix(lines[i], "72.2 / 65") || len(lines) != 5 {
+		t.Errorf("expected one line per station, with RX/TX rates in the last column: %s", text)
+	}
+	out.Reset()
+	if status := cli.Run(t.Context(), []string{"command", "--host", "ap", "show", "clients", "detail"}, nil, &out, io.Discard); status != 0 {
+		t.Fatalf("show clients detail: exit %d, %s", status, &out)
+	}
+	for _, expected := range []string{
+		"ap1/Synthetic Wi-Fi", "fixture-peer", "192.0.2.23", "-63 / -91 / 28",
+		"72.2 Mb/s, 20 MHz, MCS 7, short GI", "65 Mb/s, 20 MHz, MCS 7",
+	} {
+		if !strings.Contains(out.String(), expected) {
+			t.Errorf("missing %q in %s", expected, &out)
+		}
+	}
+	out.Reset()
+	if status := cli.Run(t.Context(), []string{"api", "get", "/clients", "--host", "ap"}, nil, &out, io.Discard); status != 0 ||
+		!strings.Contains(out.String(), `"rx":{"bitrate_kbps":72200`) || !strings.Contains(out.String(), `"tx":{"bitrate_kbps":65000`) {
+		t.Fatalf("GET /clients: exit %d, %s", status, &out)
+	}
+}
+
+func TestClientSNRUsesSignalAndNoise(t *testing.T) {
+	for _, tc := range []struct {
+		signal, noise *int
+		want          string
+	}{
+		{new(-65), new(-90), "-65 / -90 / 25"},
+		{new(-66), new(-90), "-66 / -90 / 24"},
+		{new(-75), new(-90), "-75 / -90 / 15"},
+		{new(-76), new(-90), "-76 / -90 / 14"},
+		{new(-90), new(-90), "-90 / -90 / 0"},
+		{nil, new(-90), "- / -90 / -"},
+		{new(-65), nil, "-65 / - / -"},
+	} {
+		var out bytes.Buffer
+		if err := printClients(&out, []wireless.Client{{MAC: "02:00:00:00:00:01", SignalDBm: tc.signal, NoiseDBm: tc.noise}}, false); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], "SIGNAL/NOISE/SNR") || !strings.Contains(lines[1], tc.want) {
+			t.Errorf("expected SNR %q: %s", tc.want, &out)
+		}
+	}
+}
+
+func TestClientSignalPartsColorThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		signal, noise *int
+		want          [3]shellio.CellRole
+	}{
+		{new(-67), new(-92), [3]shellio.CellRole{shellio.Success, shellio.Success, shellio.Success}},
+		{new(-68), new(-90), [3]shellio.CellRole{shellio.Warning, shellio.Success, shellio.Warning}},
+		{new(-74), new(-89), [3]shellio.CellRole{shellio.Warning, shellio.Warning, shellio.Warning}},
+		{new(-75), new(-81), [3]shellio.CellRole{shellio.Warning, shellio.Warning, shellio.Fault}},
+		{new(-76), new(-80), [3]shellio.CellRole{shellio.Fault, shellio.Fault, shellio.Fault}},
+		{nil, new(-90), [3]shellio.CellRole{0, shellio.Success, 0}},
+	} {
+		readings := clientSignalParts(wireless.Client{SignalDBm: tc.signal, NoiseDBm: tc.noise})
+		got := [3]shellio.CellRole{readings[0].Role, readings[2].Role, readings[4].Role}
+		if got != tc.want {
+			t.Errorf("readings %+v: color roles %v, want %v", readings, got, tc.want)
+		}
+	}
+}
+
 type reportAP struct {
 	rfConsoleAP
 	surveyFails bool
@@ -101,9 +205,12 @@ func (ap *reportAP) Survey(context.Context) ([]wireless.Survey, error) {
 
 func (*reportAP) Clients(context.Context) ([]wireless.Client, error) {
 	return []wireless.Client{
-		{RadioID: "radio0", Interface: "ap0", MAC: "02:00:00:00:00:01", SignalDBm: new(-45)},
-		{RadioID: "radio1", Interface: "ap1", MAC: "02:00:00:00:00:02", SignalDBm: new(-63)},
-		{RadioID: "radio1", Interface: "ap1", MAC: "02:00:00:00:00:03"},
+		{RadioID: "radio1", Interface: "ap1", MAC: "02:00:00:00:00:02", SignalDBm: new(-63), NoiseDBm: new(-91),
+			SSID: "Synthetic Wi-Fi", Hostname: "fixture-peer", IPAddresses: []string{"192.0.2.23"},
+			RX: &wireless.ClientLink{BitrateKbps: 72200, WidthMHz: 20, MCS: new(uint64(7)), ShortGI: new(true)},
+			TX: &wireless.ClientLink{BitrateKbps: 65000, WidthMHz: 20, MCS: new(uint64(7)), ShortGI: new(false)}},
+		{RadioID: "radio0", Interface: "ap0", MAC: "02:00:00:00:00:01", SSID: "Z fixture", SignalDBm: new(-45)},
+		{RadioID: "radio1", Interface: "ap1", MAC: "02:00:00:00:00:03", SSID: "A fixture"},
 	}, nil
 }
 

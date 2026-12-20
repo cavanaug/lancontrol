@@ -13,7 +13,7 @@ import (
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
 
-var version = "v0.1.1+dev"
+var version = "v0.1.2+dev"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

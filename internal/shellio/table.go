@@ -72,6 +72,7 @@ const (
 	Muted
 	Warning
 	Fault
+	Success
 )
 
 type tableCell struct{ row, col int }
@@ -119,10 +120,63 @@ func (t *Table) Column(index int, role CellRole) {
 }
 
 func (t *Table) Row(cells ...string) {
+	t.writeRow(displayCells(cells))
+}
+
+// CellPart is a portion of a cell with optional status styling and a line break.
+type CellPart struct {
+	Text        string
+	Role        CellRole
+	BreakBefore bool
+}
+
+// RowWithParts replaces the selected columns with formatted parts. Each part
+// is escaped as in Row. Plain output uses aligned continuation rows.
+func (t *Table) RowWithParts(columns map[int][]CellPart, cells ...string) {
+	rows := [][]string{displayCells(cells)}
+	colored := t.pretty != nil && t.pretty.color
+	for col, parts := range columns {
+		if col < 0 || col >= len(cells) || len(parts) == 0 {
+			continue
+		}
+		lines := cellPartLines(parts, colored)
+		if t.pretty != nil {
+			rows[0][col] = strings.Join(lines, "\n")
+			continue
+		}
+		for i, line := range lines {
+			if i == len(rows) {
+				rows = append(rows, make([]string, len(cells)))
+			}
+			rows[i][col] = line
+		}
+	}
+	for _, row := range rows {
+		t.writeRow(row)
+	}
+}
+
+func cellPartLines(parts []CellPart, colored bool) []string {
+	var lines []string
+	var line strings.Builder
+	for _, part := range parts {
+		if part.BreakBefore {
+			lines = append(lines, line.String())
+			line.Reset()
+		}
+		text := display.Value(part.Text)
+		if colored && part.Role != 0 {
+			text = statusStyle(lipgloss.NewStyle(), part.Role).Render(text)
+		}
+		line.WriteString(text)
+	}
+	return append(lines, line.String())
+}
+
+func (t *Table) writeRow(cells []string) {
 	if t.pretty != nil {
-		t.rows = append(t.rows, displayCells(cells))
+		t.rows = append(t.rows, cells)
 	} else if t.err == nil {
-		cells = displayCells(cells)
 		for i := range min(len(cells)-1, len(t.widths)) {
 			cells[i] += strings.Repeat(" ", max(0, t.widths[i]-lipgloss.Width(cells[i])))
 		}
@@ -251,12 +305,20 @@ func (t *Table) cellStyle(row, col int) lipgloss.Style {
 		case "down":
 			return style.Foreground(lipgloss.BrightBlack)
 		}
+	}
+	return statusStyle(style, role)
+}
+
+func statusStyle(style lipgloss.Style, role CellRole) lipgloss.Style {
+	switch role {
 	case Muted:
 		return style.Foreground(lipgloss.BrightBlack)
 	case Warning:
 		return style.Foreground(lipgloss.Yellow)
 	case Fault:
 		return style.Foreground(lipgloss.Red)
+	case Success:
+		return style.Foreground(lipgloss.Green)
 	}
 	return style
 }

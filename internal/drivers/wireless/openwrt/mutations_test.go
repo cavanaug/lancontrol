@@ -193,6 +193,34 @@ func TestWLANMutationRequiresTaggedBridgeVLAN(t *testing.T) {
 	}
 }
 
+func TestWLANMutationAcceptsBareLANMemberOnlyWhenUntagged(t *testing.T) {
+	for _, tc := range []struct {
+		name, entries string
+		allowed       bool
+	}{
+		{"implicit PVID", `[[50,6,null]]`, true},
+		{"PVID on another VLAN", `[[40,6,null],[50,4,null]]`, true},
+		{"tagged", `[[50,0,null]]`, false},
+		{"missing", `[]`, false},
+		{"unsupported flags", `[[50,7,null]]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device, f := newMutationFixture(t)
+			network := strings.Replace(networkFixture, `"ports":["lan1:t"]`, `"ports":["lan1:t","lan3"]`, 1)
+			f.config[0] = mutationConfig(wifiFixtureRadios, network)
+			f.kernel = `[["br-lan",[[40,0,null],[50,0,null]]],["lan1",[[40,0,null],[50,0,null]]],["lan3",` + tc.entries + `]]`
+			change, err := device.Mutate(t.Context(), fixtureCreate(), false)
+			if tc.allowed {
+				if err != nil || !change.Changed || change.Applied || f.writeCommand != "" {
+					t.Fatalf("read-only preview did not accept implicit access membership: %v", err)
+				}
+			} else {
+				assertMutationCode(t, err, "conflict")
+			}
+		})
+	}
+}
+
 func TestWLANMutationRejectsConfiguredVLANUpperOnDifferentLowerLink(t *testing.T) {
 	device, f := newMutationFixture(t)
 	f.config[0] = mutationConfig(wifiFixtureRadios, networkFixture+`,

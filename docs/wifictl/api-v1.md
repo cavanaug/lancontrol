@@ -25,7 +25,7 @@ from local emulator-shaped fixtures.
 | `GET /capabilities` | Available bands, qualified operation flags, and per-radio write and scan support |
 | `GET /wlans` | WLANs by SSID with per-radio BSS instances and observable security/VLAN settings |
 | `GET /radios` | Radio IDs, bands, configured settings and measured runtime fields |
-| `GET /clients` | Association observations with radio/interface and signal when available |
+| `GET /clients` | Associated stations across the AP, including SSID, radio/interface, host hints, signal/noise, and RX/TX details when available |
 | `GET /neighbors` | Cached observations, with observer and completion metadata |
 | `GET /survey` | Per-radio/per-frequency airtime counters in milliseconds and noise in dBm where present |
 | `GET /rf` | Combined device, radios, survey, cached neighbors, and client observations |
@@ -38,6 +38,19 @@ telemetry section is omitted; a supported read that fails is also omitted
 and listed in `unavailable`. A successful read with no observations returns
 an empty collection. With `--replay`, the report contains the radio sample
 when one is present and omits telemetry that the replay cannot supply.
+
+On OpenWrt, `GET /clients` lists stations from the kernel, including
+stations on AP/VLAN interfaces, and adds the available `iwinfo` link
+observations. `interface` remains the parent AP interface. `vlan` is
+present when the station was observed on a reported VLAN interface and
+the VLAN assignment was unambiguous. `rx` is traffic from the station to
+the AP; `tx` is traffic from the AP to the station. `bitrate_kbps` is the
+last reported Wi-Fi link rate, not measured throughput. Width, MCS,
+spatial streams, guard interval, byte and packet counts, TX retries and
+failures, and station timing are optional. Noise is the radio's noise
+measurement. `hostname` and `ip_addresses` are the AP's host hints for
+that MAC; a bridged AP may have no hints or may have retained older
+addresses. Missing enrichment does not remove the station from the list.
 
 Missing fields are unknown. Fields named `_mhz`, `_dbm` and `_ms` are MHz,
 dBm and milliseconds, respectively. `utilization_percent`, when available,
@@ -188,8 +201,10 @@ On the OpenWrt profile that advertises `ppsk` and `credential_vlan`, use
 multiple entries in `credentials` to assign clients to different VLANs
 on one qualified 5 GHz WPA2 WLAN. Tagged AP-side networks must have an
 existing tagged path; intentional access ports may also belong to the VLAN
-when their configured membership matches the kernel. The driver does not
-create wired VLANs, DHCP scopes, or firewall rules. For a split-VLAN WLAN,
+when their configured membership matches the kernel. A bare LAN member
+must be untagged in the kernel; the driver preserves its live PVID.
+The driver does not create wired VLANs, DHCP scopes, or firewall rules.
+For a split-VLAN WLAN,
 omit both `vlan` and `credentials` to preserve all assignments; supply the
 full credential array to change them. The `wlans` read can report the
 configured `credential_count` without the passphrases. A split-VLAN WLAN

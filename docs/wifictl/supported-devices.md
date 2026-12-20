@@ -13,6 +13,13 @@ for the current vendor and upstream releases.
 the latest stable version tracked by this build. The advisory does not block
 access. See the [firmware policy](../supported-devices.md#firmware-policy).
 
+Associated-station details were read on the qualified GL-MT6000 build:
+SSID, signal and noise, RX/TX link rates, and AP-local IP hints when
+available. Hostname hints and absent telemetry are covered by fixtures.
+On a split-VLAN 5 GHz PPSK BSS, client inventory included stations from
+the AP/VLAN interfaces. The visual's SSID total matched hostapd and its
+VLAN counts matched the kernel station lists during a read-only check.
+
 The WLAN write scope is `radio1` and named sections created by `wifictl`.
 The stock `default_radio1` BSS also supports a scoped PPSK update that keeps
 its current key on Primary VLAN 1, plus restoration to that single key.
@@ -68,5 +75,6 @@ qualified profile; hardware qualification of grouped commits remains open.
 | TP-Link EAP773 v2 | `1.0.0 Build 20251203 Rel. 57193(5553)` | Device identity, WLAN status, and a 2.4 GHz radio status sample |
 
 Use a local `--replay` directory. Live Omada authentication, management,
-RF telemetry, and standalone PPSK are unavailable. See
+RF telemetry, and standalone PPSK are unavailable. Associated-station
+telemetry remains open for this profile. See
 [ADR 0006](../adr/0006-standalone-omada-emulator-replay.md) for evidence.

@@ -38,11 +38,10 @@ const (
 	visualVLAN    = "38;2;169;188;255"
 	visualStation = "38;2;174;219;177"
 	visualWPA     = "38;2;233;202;155"
-	visualPPSK    = "38;2;239;179;210"
 	visualLegacy  = "38;2;255;163;140"
 )
 
-func renderVisual(out io.Writer, title string, lanes []*visualLane, wlansKnown bool, stations map[visualBSS][]string, width int, color bool) error {
+func renderVisual(out io.Writer, title string, lanes []*visualLane, wlansKnown bool, stations map[visualBSS][]wireless.Client, width int, color bool) error {
 	if len(lanes) == 0 {
 		_, err := fmt.Fprintln(out, "No radios or WLANs reported.")
 		return err
@@ -78,7 +77,7 @@ func visualChassisWidth(bays, bayWidth int) int {
 	return visualChassisOverhead + bays*bayWidth + (bays-1)*visualStackGap
 }
 
-func (p visualPalette) chassis(out *strings.Builder, title string, lanes []*visualLane, bayWidth int, metrics visualCardColumns, width int, wlansKnown bool, stations map[visualBSS][]string) {
+func (p visualPalette) chassis(out *strings.Builder, title string, lanes []*visualLane, bayWidth int, metrics visualCardColumns, width int, wlansKnown bool, stations map[visualBSS][]wireless.Client) {
 	rim := p.ink(visualRim, "║")
 	write := func(interior string) {
 		out.WriteString(rim + " " + interior + " " + rim + "\n")
@@ -272,7 +271,7 @@ func (p visualPalette) radioBay(lane *visualLane, width int) []string {
 	return append(rows, p.ink(color, "▙"+strings.Repeat("▄", width-2)+"▟"))
 }
 
-func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations map[visualBSS][]string, columns visualCardColumns, width int) []string {
+func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations map[visualBSS][]wireless.Client, columns visualCardColumns, width int) []string {
 	edge := p.ink(visualRim, "│")
 	line := strings.Repeat("─", width-2)
 	rows := []string{p.ink(visualRim, "┌"+line+"┐")}
@@ -283,16 +282,15 @@ func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations
 	security, ppsk := card.security()
 	security = display.Value(security)
 	securityColor := visualWPA
-	switch {
-	case ppsk:
-		securityColor = visualPPSK
-	case security == "WEP":
+	switch security {
+	case "WEP":
 		securityColor = visualLegacy
-	case security == "?":
+	case "?":
 		securityColor = visualMuted
 	}
 	name := display.Value(card.wlan.SSID)
-	count := p.ink(visualStation, card.stationCount(radio, stations))
+	total, vlanCounts := card.stationCounts(radio, stations)
+	count := p.ink(visualStation, total)
 	if header, ok := columns.row(p.ink("1", name), p.ink(securityColor, security), count, inside); ok {
 		add(header)
 	} else if header, ok := visualColumns(p.ink("1", name), p.ink(securityColor, security), count, inside); ok {
@@ -311,6 +309,8 @@ func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations
 		}
 	}
 	destinations, unknown := card.destinations(ppsk)
+	showSingleVLANCount := len(destinations) == 1 && !unknown && total != "?"
+	showVLANCounts := ppsk && len(destinations) > 1 && vlanCounts != nil
 	if unknown {
 		destinations = append(destinations, wireless.VLANDestination{})
 	}
@@ -319,18 +319,20 @@ func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations
 		if i == len(destinations)-1 {
 			branch = "└ "
 		}
-		label := "VLAN ?"
+		label, vlanCount := "VLAN ?", ""
 		if dest.ID != 0 {
+			switch {
+			case showSingleVLANCount:
+				vlanCount = total
+			case showVLANCounts:
+				vlanCount = strconv.Itoa(vlanCounts[dest.ID])
+			}
 			label = "VLAN " + strconv.Itoa(dest.ID)
-			if named := label + " - " + display.Value(dest.Name); dest.Name != "" && lipgloss.Width(named) <= inside-4 {
+			if named := label + " - " + display.Value(dest.Name); dest.Name != "" && lipgloss.Width(named) <= inside-4-len(vlanCount) {
 				label = named
 			}
 		}
-		count := ""
-		if ppsk {
-			count = p.ink(visualStation, "?")
-		}
-		add(visualEnds(p.ink(visualRim, branch)+p.ink(visualVLAN, label), count, inside))
+		add(visualEnds(p.ink(visualRim, branch)+p.ink(visualVLAN, label), p.ink(visualStation, vlanCount), inside))
 	}
 	return append(rows, p.ink(visualRim, "└"+line+"┘"))
 }
@@ -339,14 +341,15 @@ type visualCardColumns struct {
 	ssid, security, stations int
 }
 
-func measureVisualCards(lanes []*visualLane, stations map[visualBSS][]string) visualCardColumns {
+func measureVisualCards(lanes []*visualLane, stations map[visualBSS][]wireless.Client) visualCardColumns {
 	columns := visualCardColumns{ssid: len("SSID"), security: len("Security"), stations: len("Stations")}
 	for _, lane := range lanes {
 		for _, card := range lane.cards {
 			security, _ := card.security()
+			total, _ := card.stationCounts(lane.radio, stations)
 			columns.ssid = max(columns.ssid, lipgloss.Width(display.Value(card.wlan.SSID)))
 			columns.security = max(columns.security, lipgloss.Width(display.Value(security)))
-			columns.stations = max(columns.stations, len(card.stationCount(lane.radio, stations)))
+			columns.stations = max(columns.stations, len(total))
 		}
 	}
 	return columns

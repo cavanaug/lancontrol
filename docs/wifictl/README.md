@@ -85,9 +85,11 @@ with security, station totals and nested VLAN destinations, formatted as
 `VLAN 8 - admin` when a name is known and fits. Radios also show transmit
 power and airtime busy when reported. Busy is the percentage of the AP's
 current-channel survey time spent busy, as measured by its counters.
-A `?` means the profile did not report that value. PPSK cards list known destination VLANs without
-showing passphrases; the current profiles do not attribute stations to
-individual PPSK VLANs. The bays run from 6 GHz to 5 GHz to 2.4 GHz. They
+A `?` means the profile did not report that value. When the SSID has one
+known VLAN destination, its VLAN row repeats the station total, including
+zero. Split-VLAN PPSK cards show counts on the VLAN rows when all associated
+stations can be attributed. Unavailable VLAN counts stay blank. The bays
+run from 6 GHz to 5 GHz to 2.4 GHz. They
 share one width sized for the widest card. When the terminal is too narrow,
 whole bays move to the next row.
 
@@ -95,9 +97,25 @@ whole bays move to the next row.
 
 | Shell command | JSON operation | What it tells you |
 | --- | --- | --- |
+| `show clients [detail]` | `GET /clients` | One table for all associated stations, sorted by radio and then SSID. The first column shows `interface/SSID`. `detail` includes all available host addresses and link-rate parameters. |
 | `show neighbors` | `GET /neighbors` | Which nearby Wi-Fi networks are in the radio's cache, with frequency and signal when reported. Reading it does not start a scan. |
 | `show survey` | `GET /survey` | Which channels the driver has survey data for, with noise, active time, and busy time when reported. Busy percentage is calculated over the driver's counter window. |
 | `scan RADIO [frequency MHZ ...]` | `POST /scan --radio RADIO [--frequency MHZ ...]` | Fresh neighbor observations from a passive scan. With no frequencies specified, scan the radio's operating channel. |
+
+The `SIGNAL/NOISE/SNR` column shows signal and noise in dBm and SNR in dB,
+for example `-65 / -92 / 27`. SNR is signal minus noise. The colors use
+these rules of thumb:
+
+| Measurement | Green | Yellow | Red |
+| --- | --- | --- | --- |
+| Signal (dBm) | −67 or higher | −75 to −68 | Below −75 |
+| Noise (dBm) | −90 or lower | −89 to −81 | −80 or higher |
+| SNR (dB) | 25 or higher | 15 to 24 | Below 15 |
+
+An unavailable measurement is shown as `-`. Use `--output pretty` with
+`command` to see the colors on a terminal.
+The Link column shows RX/TX rates in Mb/s, for example `72.2 / 65`.
+`show clients detail` expands those rates onto separate lines.
 
 The GL-MT6000 profile supports scan requests on both radios. List enabled
 frequencies with `show radios` or `GET /capabilities`. Explicit off-channel
@@ -119,6 +137,9 @@ kernel's effective regulatory domain. Use `PATCH /regulatory` to configure
 the country where the AP is installed; the change reloads wireless.
 
 ```sh
+wifictl command --output pretty --host ssh://root@ap.example show clients
+wifictl command --host ssh://root@ap.example show clients detail
+wifictl api get /clients --host ssh://root@ap.example
 wifictl command --host ssh://root@ap.example show rf
 wifictl command --host ssh://root@ap.example show rf radio1 detail
 wifictl api get /rf --host ssh://root@ap.example

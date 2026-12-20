@@ -75,12 +75,12 @@ func (s *console) showVisual(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var stations map[visualBSS][]string
+	var stations map[visualBSS][]wireless.Client
 	if clientErr == nil {
-		stations = make(map[visualBSS][]string)
+		stations = make(map[visualBSS][]wireless.Client)
 		for _, client := range clients {
 			key := visualBSS{client.RadioID, client.Interface}
-			stations[key] = append(stations[key], strings.ToLower(client.MAC))
+			stations[key] = append(stations[key], client)
 		}
 	}
 
@@ -218,20 +218,37 @@ func visualBandOrder(band wireless.Band) int {
 	}
 }
 
-func (card *visualCard) stationCount(radio wireless.Radio, stations map[visualBSS][]string) string {
+func (card *visualCard) stationCounts(radio wireless.Radio, stations map[visualBSS][]wireless.Client) (string, map[int]int) {
 	if stations == nil || radio.Up != nil && !*radio.Up {
-		return "?"
+		return "?", nil
 	}
-	seen := make(map[string]struct{})
+	vlanByMAC := make(map[string]int)
 	for _, instance := range card.instances {
 		if instance.RadioID == "" || instance.Interface == "" {
-			return "?"
+			return "?", nil
 		}
 		for _, station := range stations[visualBSS{instance.RadioID, instance.Interface}] {
-			seen[station] = struct{}{}
+			mac := strings.ToLower(station.MAC)
+			if previous, seen := vlanByMAC[mac]; seen && previous != station.VLAN {
+				vlanByMAC[mac] = 0
+			} else {
+				vlanByMAC[mac] = station.VLAN
+			}
 		}
 	}
-	return strconv.Itoa(len(seen))
+	total := strconv.Itoa(len(vlanByMAC))
+	if len(vlanByMAC) == 0 {
+		return total, nil
+	}
+	counts := make(map[int]int)
+	for _, vlan := range vlanByMAC {
+		// Without a VLAN for each station, a displayed count could be low.
+		if vlan == 0 {
+			return total, nil
+		}
+		counts[vlan]++
+	}
+	return total, counts
 }
 
 func (card *visualCard) security() (label string, ppsk bool) {

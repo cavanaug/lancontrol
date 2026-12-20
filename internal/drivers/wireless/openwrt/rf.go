@@ -97,6 +97,8 @@ func (d *Device) interfaceInfo(ctx context.Context) (map[string]interfaceObserva
 type rfObserver struct {
 	radioID string
 	ifname  string
+	ssid    string
+	vlans   []runningVLAN
 }
 
 func (s wirelessSnapshot) observers(apOnly, onePerRadio bool) []rfObserver {
@@ -106,50 +108,27 @@ func (s wirelessSnapshot) observers(apOnly, onePerRadio bool) []rfObserver {
 		if radio.Up != nil && !*radio.Up {
 			continue
 		}
-		var names []string
+		interfaces := make(map[string]rfObserver)
 		for _, iface := range radio.Interfaces {
 			if iface.Name != "" && (!apOnly || s.interfaces[iface.Section].Mode == "ap") {
-				names = append(names, iface.Name)
+				observer := rfObserver{radioID: id, ifname: iface.Name, ssid: iface.SSID, vlans: iface.VLANs}
+				if previous, exists := interfaces[iface.Name]; exists {
+					if previous.ssid != iface.SSID {
+						observer.ssid = ""
+					}
+					observer.vlans = append(previous.vlans, iface.VLANs...)
+				}
+				interfaces[iface.Name] = observer
 			}
 		}
-		slices.Sort(names)
-		for _, name := range slices.Compact(names) {
-			observers = append(observers, rfObserver{id, name})
+		for _, name := range slices.Sorted(maps.Keys(interfaces)) {
+			observers = append(observers, interfaces[name])
 			if onePerRadio {
 				break
 			}
 		}
 	}
 	return observers
-}
-
-func (d *Device) Clients(ctx context.Context) ([]wireless.Client, error) {
-	snapshot, err := d.readSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	clients := []wireless.Client{}
-	for _, observer := range snapshot.observers(true, false) {
-		text, err := d.read(ctx, "connected wireless clients", "LC_ALL=C iw dev "+observer.ifname+" station dump")
-		if err != nil {
-			return nil, err
-		}
-		var current *wireless.Client
-		for line := range strings.SplitSeq(text, "\n") {
-			if address, ok := strings.CutPrefix(line, "Station "); ok {
-				current = nil
-				if mac := macValue(firstField(address)); mac != "" {
-					clients = append(clients, wireless.Client{
-						MAC: mac, RadioID: observer.radioID, Interface: observer.ifname,
-					})
-					current = &clients[len(clients)-1]
-				}
-			} else if value, ok := strings.CutPrefix(strings.TrimSpace(line), "signal:"); ok && current != nil {
-				current.SignalDBm = intValue(firstField(value))
-			}
-		}
-	}
-	return clients, nil
 }
 
 func (d *Device) Survey(ctx context.Context) ([]wireless.Survey, error) {

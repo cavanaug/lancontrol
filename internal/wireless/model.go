@@ -137,10 +137,37 @@ type Channel struct {
 }
 
 type Client struct {
-	MAC       string `json:"mac"`
-	RadioID   string `json:"radio_id"`
-	Interface string `json:"interface"`
-	SignalDBm *int   `json:"signal_dbm,omitempty"`
+	MAC              string      `json:"mac"`
+	RadioID          string      `json:"radio_id"`
+	Interface        string      `json:"interface"`
+	SSID             string      `json:"ssid,omitempty"`
+	VLAN             int         `json:"vlan,omitempty"`
+	Hostname         string      `json:"hostname,omitempty"`
+	IPAddresses      []string    `json:"ip_addresses,omitempty"`
+	SignalDBm        *int        `json:"signal_dbm,omitempty"`
+	SignalAvgDBm     *int        `json:"signal_avg_dbm,omitempty"`
+	NoiseDBm         *int        `json:"noise_dbm,omitempty"`
+	InactiveMS       *uint64     `json:"inactive_ms,omitempty"`
+	ConnectedSeconds *uint64     `json:"connected_seconds,omitempty"`
+	RX               *ClientLink `json:"rx,omitempty"`
+	TX               *ClientLink `json:"tx,omitempty"`
+}
+
+// ClientLink describes the last reported link rate and cumulative counters,
+// in the given direction from the access point's perspective.
+type ClientLink struct {
+	BitrateKbps     uint64  `json:"bitrate_kbps,omitempty"`
+	WidthMHz        int     `json:"width_mhz,omitempty"`
+	Mode            string  `json:"mode,omitempty"`
+	MCS             *uint64 `json:"mcs,omitempty"`
+	SpatialStreams  int     `json:"spatial_streams,omitempty"`
+	ShortGI         *bool   `json:"short_gi,omitempty"`
+	GuardIntervalNS int     `json:"guard_interval_ns,omitempty"`
+	Bytes           *uint64 `json:"bytes,omitempty"`
+	Packets         *uint64 `json:"packets,omitempty"`
+	Retries         *uint64 `json:"retries,omitempty"`
+	Failed          *uint64 `json:"failed,omitempty"`
+	DroppedMisc     *uint64 `json:"dropped_misc,omitempty"`
 }
 
 type Neighbor struct {
