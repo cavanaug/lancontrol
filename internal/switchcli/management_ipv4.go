@@ -14,8 +14,32 @@ import (
 )
 
 type managementIPv4Draft struct {
-	planner switches.ManagementIPv4Planner
-	intent  switches.ManagementIPv4Intent
+	planner      switches.ManagementIPv4Planner
+	writer       switches.ManagementIPv4Writer
+	intent       switches.ManagementIPv4Intent
+	verification string
+}
+
+func managementIPv4ReconnectWarning(before *switches.ManagementIPv4, intent switches.ManagementIPv4Intent) portAdvisory {
+	const code = "management_ipv4_reconnect"
+	if intent.Mode != nil && *intent.Mode == switches.IPv4DHCP && (before == nil || before.Mode != switches.IPv4DHCP) {
+		return portAdvisory{Code: code, Message: "Reconnect at the switch's DHCP-assigned address. Find the lease by the switch's MAC if the address changed."}
+	}
+	if intent.Address != nil {
+		address, _, _ := strings.Cut(*intent.Address, "/")
+		if before != nil {
+			for _, current := range []*switches.IPv4Network{before.Configured, before.Effective} {
+				if current != nil {
+					host, _, _ := strings.Cut(current.Address, "/")
+					if address == host {
+						return portAdvisory{}
+					}
+				}
+			}
+		}
+		return portAdvisory{Code: code, Message: fmt.Sprintf("Reconnect to the switch at its new management address, %s.", address)}
+	}
+	return portAdvisory{}
 }
 
 func (d *managementIPv4Draft) Change() switches.Change {
@@ -32,8 +56,13 @@ func (d *managementIPv4Draft) Check(ctx context.Context) error {
 	return err
 }
 
-func (*managementIPv4Draft) Apply(context.Context) (bool, error) {
-	return false, fmt.Errorf("%w: this profile supports management IPv4 preview only", switches.ErrUnsupported)
+func (d *managementIPv4Draft) Apply(ctx context.Context) (bool, error) {
+	if d.writer == nil {
+		return false, fmt.Errorf("%w: this profile supports management IPv4 preview only", switches.ErrUnsupported)
+	}
+	result, err := d.writer.ApplyManagementIPv4(ctx, d.request())
+	d.verification = result.Verification
+	return result.Changed || errors.Is(err, switches.ErrApplyUncertain), err
 }
 
 func (d *managementIPv4Draft) request() switches.ManagementIPv4Intent {
@@ -62,7 +91,7 @@ func (c *console) stageManagementIPv4(ctx context.Context, name string) (*manage
 		}); err != nil {
 			return nil, err
 		}
-		draft = &managementIPv4Draft{planner: c.device.ManagementIPv4Plan,
+		draft = &managementIPv4Draft{planner: c.device.ManagementIPv4Plan, writer: c.device.ManagementIPv4Write,
 			intent: switches.ManagementIPv4Intent{Expected: &before}}
 	}
 	if name != "" && !strings.EqualFold(name, draft.intent.Expected.Interface) {
@@ -80,7 +109,8 @@ func (c *console) configureManagementIPv4(ctx context.Context, command string, w
 	}
 	switch {
 	case c.device.ManagementIPv4Read != nil && len(words) == 2 &&
-		strings.EqualFold(words[0], "interface") && strings.HasPrefix(strings.ToLower(words[1]), "vlan"):
+		strings.EqualFold(words[0], "interface") && (strings.HasPrefix(strings.ToLower(words[1]), "vlan") ||
+		strings.EqualFold(words[1], "management")):
 		if _, err := c.stageManagementIPv4(ctx, words[1]); err != nil {
 			return true, err
 		}

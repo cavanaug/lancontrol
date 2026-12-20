@@ -32,7 +32,7 @@ Return one of these outcomes for a changed request:
 | Evidence | Result |
 | --- | --- |
 | Native readback confirms the requested state on the same switch. | Success, `verification: "verified"`. |
-| The firmware gives an explicit, qualified success response, but the resulting address or setting cannot be observed. | Success, `verification: "acknowledged"`; the response must not present the requested configuration as observed state. Omit `after` if it cannot be read. |
+| The firmware gives an explicit, qualified success response, but the resulting address or setting cannot be observed. | Success, `verification: "acknowledged"`; the response must not present the requested configuration as observed state. Return `after: null` if it cannot be read. |
 | No reliable acknowledgment or matching readback, wrong identity, or contradictory readback. | `apply_uncertain`. Do not retry the write or roll back automatically. |
 
 An acknowledgment is enough when firmware or DHCP makes a readback unavailable.

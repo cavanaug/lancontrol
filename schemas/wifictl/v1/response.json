@@ -15,7 +15,9 @@
         {"$ref": "resources.json#/$defs/wlans"},
         {"$ref": "resources.json#/$defs/radios"},
         {"$ref": "resources.json#/$defs/clients"},
-        {"$ref": "resources.json#/$defs/survey_rows"}
+        {"$ref": "resources.json#/$defs/survey_rows"},
+        {"$ref": "resources.json#/$defs/rf_report"},
+        {"$ref": "resources.json#/$defs/regulatory"}
       ]
     },
     "error": {

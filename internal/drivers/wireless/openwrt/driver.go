@@ -3,9 +3,11 @@ package openwrt
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,6 +25,7 @@ type runner interface {
 const (
 	qualifiedBoard     = firmware.GLMT6000Board
 	qualifiedFirmware  = firmware.GLMT6000Firmware
+	qualified2GHzRadio = "radio0"
 	qualified5GHzRadio = "radio1"
 )
 
@@ -30,8 +33,9 @@ type Device struct {
 	session               runner
 	identity              wireless.Device
 	bands                 []wireless.Band
-	scanCapable           bool
-	radioWriteCapable     bool
+	radioIDs              []string
+	scanRadios            map[string]string // profile radio ID to observed PHY; PHY can be unknown
+	radioWriteRadios      map[string]bool
 	ppskCapable           bool
 	credentialVLANCapable bool
 }
@@ -131,7 +135,8 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 	if len(snapshot.radios) == 0 {
 		return nil, wireless.Unsupported("OpenWrt endpoint has no configured wireless radios")
 	}
-	if _, err := d.interfaceInfo(ctx); err != nil {
+	runtime, err := d.interfaceInfo(ctx)
+	if err != nil {
 		return nil, err
 	}
 	d.identity = wireless.Device{
@@ -143,9 +148,24 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 		d.identity.Hostname = board.Hostname
 	}
 	d.bands = snapshot.bands()
-	radio := snapshot.radios[qualified5GHzRadio]
-	d.scanCapable = radio.Band == "5g"
-	d.radioWriteCapable = radio.Band == "5g" && radio.Country == ""
+	d.radioIDs = slices.Sorted(maps.Keys(snapshot.radios))
+	d.scanRadios = make(map[string]string)
+	d.radioWriteRadios = make(map[string]bool)
+	if d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware {
+		for id, config := range snapshot.radios {
+			if config.Band == radioMutationBand(id) && config.Band != "" {
+				d.radioWriteRadios[id] = true
+			}
+			if scanRadioMatches(id, config.Band) {
+				_, operating, err := scanInterfaces(snapshot, runtime, id)
+				if err != nil {
+					d.scanRadios[id] = ""
+				} else {
+					d.scanRadios[id] = operating.phy
+				}
+			}
+		}
+	}
 	d.ppskCapable = d.probePPSK(ctx)
 	d.credentialVLANCapable = d.probeCredentialVLAN(ctx)
 	return d, nil
@@ -153,14 +173,26 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 
 func (d *Device) Device(context.Context) (wireless.Device, error) { return d.identity, nil }
 
-func (d *Device) Capabilities(context.Context) (wireless.Capabilities, error) {
+func (d *Device) Capabilities(ctx context.Context) (wireless.Capabilities, error) {
 	// These RF sources were verified on this board and exact firmware build.
 	rf := d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware
 	caps := wireless.Capabilities{
 		Bands: append([]wireless.Band{}, d.bands...),
-		WLANs: true, Radios: true, Clients: rf, Survey: rf, Neighbors: rf, Scan: rf && d.scanCapable,
+		WLANs: true, Radios: true, Clients: rf, Survey: rf, Neighbors: rf, Scan: len(d.scanRadios) != 0, Regulatory: rf,
 	}
 	d.addWriteCapabilities(&caps)
+	caps.RadioCapabilities = make(map[string]wireless.RadioCapability, len(d.radioIDs))
+	for _, id := range d.radioIDs {
+		phy, supportsScan := d.scanRadios[id]
+		radio := wireless.RadioCapability{
+			RadioWrite: caps.RadioWrite && d.radioWriteRadios[id],
+			ActiveScan: supportsScan,
+		}
+		if phy != "" {
+			radio.ScanFrequenciesMHz = scanFrequencies(d.phyInfo(ctx, phy).channels)
+		}
+		caps.RadioCapabilities[id] = radio
+	}
 	return caps, nil
 }
 

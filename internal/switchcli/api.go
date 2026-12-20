@@ -106,11 +106,12 @@ type apiEnvelope struct {
 }
 
 type apiChange struct {
-	Changed     bool  `json:"changed"`
-	DryRun      bool  `json:"dry_run"`
-	WouldChange *bool `json:"would_change,omitempty"`
-	Before      any   `json:"before"`
-	After       any   `json:"after"`
+	Changed      bool   `json:"changed"`
+	DryRun       bool   `json:"dry_run"`
+	WouldChange  *bool  `json:"would_change,omitempty"`
+	Before       any    `json:"before"`
+	After        any    `json:"after"`
+	Verification string `json:"verification,omitempty"`
 }
 
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
@@ -200,8 +201,18 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 		if request.Interface != nil && request.Interface.Force {
 			warn(forcePortAdvisory(request.Interface.Port))
 		}
+		if request.ManagementIPv4 != nil {
+			var before *switches.ManagementIPv4
+			if state, ok := result.Before.(switches.ManagementIPv4); ok {
+				before = &state
+			}
+			if advisory := managementIPv4ReconnectWarning(before, *request.ManagementIPv4); advisory.Code != "" {
+				warn(advisory)
+			}
+		}
 	}
-	change := apiChange{Changed: result.Changed, Before: result.Before, After: result.After, DryRun: options.dryRun}
+	change := apiChange{Changed: result.Changed, Before: result.Before, After: result.After, DryRun: options.dryRun,
+		Verification: result.Verification}
 	if options.dryRun {
 		change.Changed, change.WouldChange = false, &result.Changed
 	}
@@ -253,11 +264,12 @@ func apiCredentials(config switchclient.Config) switchclient.Config {
 }
 
 type apiOptions struct {
-	config   switchclient.Config
-	dryRun   bool
-	force    bool
-	data     string
-	dataFile string
+	config        switchclient.Config
+	dryRun        bool
+	force         bool
+	data          string
+	dataFile      string
+	verifyAddress string
 }
 
 func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
@@ -274,7 +286,7 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 		}
 		seen[key] = true
 		switch key {
-		case "--host", "--username", "--data", "--data-file":
+		case "--host", "--username", "--data", "--data-file", "--verify-address":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 					return options, invalidAPI("expected a value for the automation flag")
@@ -293,6 +305,8 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 				options.data = value
 			case "--data-file":
 				options.dataFile = value
+			case "--verify-address":
+				options.verifyAddress = value
 			}
 		case "--allow-http", "--verified-only", "--dry-run", "--apply", "--force":
 			if inline {
@@ -308,6 +322,10 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 	options.force = seen["--force"]
 	if !seen["--host"] {
 		return options, invalidAPI("--host is required")
+	}
+	if options.verifyAddress != "" && (route.WriteResource != "management_ipv4" || !seen["--apply"] ||
+		!switches.IPv4Host(options.verifyAddress)) {
+		return options, invalidAPI("--verify-address requires an IPv4 address and management IPv4 apply")
 	}
 	if route.WriteResource == "" {
 		if seen["--data"] || seen["--data-file"] || options.dryRun || seen["--apply"] || options.force {
@@ -383,6 +401,9 @@ func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader
 	wire, err := json.Marshal(map[string]any{"resource": route.WriteResource, "action": route.Action, route.WriteResource: fields})
 	if err != nil || json.Unmarshal(wire, &request) != nil {
 		return request, invalidAPI("invalid automation request field types")
+	}
+	if request.ManagementIPv4 != nil {
+		request.ManagementIPv4.VerifyAddress = options.verifyAddress
 	}
 	if err := switchclient.ValidateMutation(request); err != nil {
 		return request, invalidAPI("expected one valid resource change")

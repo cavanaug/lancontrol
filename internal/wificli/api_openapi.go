@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/apisession"
+	"github.com/cavanaug/switchctl/internal/wireless"
 	wifischema "github.com/cavanaug/switchctl/schemas/wifictl/v1"
 )
 
@@ -47,7 +48,7 @@ func writeOpenAPI(out io.Writer) error {
 	defs := schemas["mutationDocument"].(map[string]any)["$defs"].(map[string]any)
 	document.Paths = make(map[string]any)
 	legacy := document.CLI["operations"].(map[string]any)
-	for _, name := range []string{"device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "scan"} {
+	for _, name := range []string{"device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "rf", "regulatory", "scan"} {
 		method := "GET"
 		if name == "scan" {
 			method = "POST"
@@ -59,7 +60,9 @@ func writeOpenAPI(out io.Writer) error {
 	for _, route := range wirelessMutationRoutes {
 		body := wirelessMutationBodySchema(defs, route)
 		addWirelessOpenAPIPath(document.Paths, route.method, route.path, route.operation, "Change", route.identifier, body)
-		routes = append(routes, apisession.Route{Method: route.method, Path: route.path, Body: body})
+		if route.operation != wireless.UpdateRegulatory {
+			routes = append(routes, apisession.Route{Method: route.method, Path: route.path, Body: body})
+		}
 	}
 	document.Transport["session"] = apisession.OpenAPI(schemas, []string{"api", "session", "--host", "{host}"},
 		[][]string{{"--username", "{username}"}}, routes)
@@ -105,7 +108,11 @@ func addWirelessOpenAPIPath(paths map[string]any, method, path, operationID, dat
 	}
 	if operationID == "scan" {
 		operation["x-cli-required-args"] = []string{"--radio", "{radio_id}"}
-		operation["description"] = "Run an explicit active scan on the selected radio. Does not accept a request body or mutation mode."
+		operation["x-cli-optional-args"] = []string{"--frequency", "{frequency_mhz}"}
+		operation["description"] = "Trigger passive discovery on the radio's operating channel by default. Repeat --frequency MHZ to select frequencies explicitly. Does not accept a request body or mutation mode."
+	}
+	if operationID == "rf" {
+		operation["description"] = "Combine radio inventory, survey counters, cached neighbors and client observations. Does not trigger a scan."
 	}
 	if paths[path] == nil {
 		paths[path] = make(map[string]any)

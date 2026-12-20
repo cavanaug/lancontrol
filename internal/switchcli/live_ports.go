@@ -13,7 +13,7 @@ import (
 type portAdvisory struct {
 	Code    string   `json:"code"`
 	Message string   `json:"message"`
-	Ports   []string `json:"ports"`
+	Ports   []string `json:"ports,omitempty"`
 }
 
 func portWarning(ports []string) portAdvisory {
@@ -58,5 +58,9 @@ func printLivePortWarning(out io.Writer, ports []string) {
 }
 
 func printPortAdvisory(out io.Writer, warning portAdvisory) {
+	if len(warning.Ports) == 0 {
+		fmt.Fprintf(out, "Warning: %s\n", warning.Message)
+		return
+	}
 	fmt.Fprintf(out, "Warning: %s Ports: %s\n", warning.Message, display.Value(strings.Join(warning.Ports, ", ")))
 }

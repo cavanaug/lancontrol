@@ -141,8 +141,8 @@ func TestSODOLAManagementIPv4Read(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Session.Close()
-			if conn.Services.ManagementIPv4Read == nil || conn.Services.ManagementIPv4Plan != nil {
-				t.Fatal("expected qualified read-only management IPv4")
+			if conn.Services.ManagementIPv4Read == nil {
+				t.Fatal("expected qualified management IPv4 read")
 			}
 			got, err := conn.Services.ManagementIPv4Read.ManagementIPv4(t.Context())
 			if tc.mode == "" {

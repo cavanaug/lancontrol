@@ -101,7 +101,7 @@ dense` shows the configured and active members.
 | Start editing | `configure terminal` edits the running configuration. | `configure terminal` applies supported commands immediately; `configure session [NAME]` stages edits. |
 | Review pending edits | Ordinary configuration mode has no candidate diff. | In a configuration session, `show session-config diffs` displays what the draft would change. |
 | Apply or discard | Edits take effect as you enter them; `end` leaves configuration mode. | In live configuration, each command applies immediately. In a named session, `commit` applies and `abort` discards the draft. |
-| Assign a management IPv4 address | On the management interface, use `ip address 192.0.2.10 255.255.255.0`. | Stage `ip address 192.0.2.10/24` or `ip address dhcp` on the management interface. IPv4 changes are preview-only. |
+| Assign a management IPv4 address | On the management interface, use `ip address 192.0.2.10 255.255.255.0`. | Stage `ip address 192.0.2.10/24` or `ip address dhcp` on the management interface. Commit on profiles with a qualified writer. |
 | Set a static management gateway | On a Layer 2 Catalyst with IP routing disabled, use `ip default-gateway 192.0.2.1`. | Stage `ip route 0.0.0.0/0 192.0.2.1`. DNS uses the familiar `ip name-server` spelling. |
 | Save across a reboot | `copy running-config startup-config` saves the running configuration. | Live edits and session commits apply to running state. Persistence depends on the switch; switchctl does not currently expose a separate save command. |
 
@@ -196,7 +196,7 @@ switchctl command --host HOST --apply boot startup-config slot2
 See the [boot selection support matrix](supported-devices.md#boot-selection-qualification)
 for profile and firmware coverage.
 
-## Management IPv4 on GS308T web
+## Management IPv4
 
 Use `show ip interface` to verify the management interface name before staging
 a change. This example assumes `Vlan10` and starts from DHCP mode:
@@ -207,17 +207,17 @@ interface Vlan10
  ip address 192.0.2.10/24
  exit
 ip route 0.0.0.0/0 192.0.2.1
-ip name-server 192.0.2.53
 show session-config diffs
 commit --dry-run
-abort
 ```
 
-Use `ip address dhcp` to preview DHCP mode. To replace a static default
+Use `commit` to apply or `abort` to discard the draft. An address change
+prints a reconnect advisory with the new static address or instructions
+to find the DHCP lease. Use `ip address dhcp` to switch to DHCP. To replace a static default
 gateway, remove the old one first with `no ip route 0.0.0.0/0 OLD_GATEWAY`.
-Use `no ip name-server ADDRESS` to remove a configured IPv4 DNS server.
-Applying management IPv4 changes is unavailable until the profile's write
-and post-change verification behavior is qualified.
+DNS support varies by profile. See the
+[management IPv4 support matrix](supported-devices.md#management-ipv4-write-qualification)
+for qualified writes and limitations.
 
 ## System information and settings
 

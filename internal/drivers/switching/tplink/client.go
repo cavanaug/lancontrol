@@ -48,6 +48,7 @@ type device struct {
 	sessionLock   *flock.Flock
 	authenticated bool
 	closeOnce     sync.Once
+	credentials   switches.Credentials
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -59,7 +60,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	d := &device{origin: origin, client: client}
+	d := &device{origin: origin, client: client, credentials: credentials}
 	connected := false
 	defer func() {
 		if !connected {
@@ -132,15 +133,16 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d}
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d}
 	if !webmgmt.VerifiedOnly(ctx) {
-		services.Counters, services.ManagementIPv4Read = d, d
+		services.Counters = d
 		services.IGMP, services.IGMPConfigRead, services.IGMPGroupsRead = d, d, d
 		services.Loop, services.LoopConfigRead = d, d
 		services.SystemInfoRead = d
 	}
 	if d.mac != "" {
 		services.VLANWrite, services.VLANModeWrite, services.InterfaceWrite = d, d, d
+		services.ManagementIPv4Plan, services.ManagementIPv4Write = d, d
 		if !webmgmt.VerifiedOnly(ctx) {
 			services.ChangeSet = d
 		}

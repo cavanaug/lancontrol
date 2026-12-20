@@ -277,30 +277,35 @@ func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, e
 	return config, err
 }
 
-func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv4, int, error) {
+type nativeManagementIPv4 struct {
+	mode, retry            int
+	address, mask, gateway string
+}
+
+func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv4, nativeManagementIPv4, error) {
+	var native nativeManagementIPv4
 	data, err := d.script(ctx, systemScript)
 	if err != nil {
-		return switches.ManagementIPv4{}, 0, err
+		return switches.ManagementIPv4{}, native, err
 	}
 	var row dataRow
-	var mode, retry int
-	var address, mask, gateway string
-	if data.decode("ds_IPInfo", &row) != nil || !row.decode(&mode, &address, &mask, &gateway, &retry) || (mode != 0 && mode != 1) {
-		return switches.ManagementIPv4{}, 0, invalidData("IPv4 settings")
+	if data.decode("ds_IPInfo", &row) != nil || !row.decode(&native.mode, &native.address, &native.mask, &native.gateway, &native.retry) ||
+		(native.mode != 0 && native.mode != 1) {
+		return switches.ManagementIPv4{}, native, invalidData("IPv4 settings")
 	}
-	ip, ipErr := netip.ParseAddr(address)
-	subnet, maskErr := netip.ParseAddr(mask)
+	ip, ipErr := netip.ParseAddr(native.address)
+	subnet, maskErr := netip.ParseAddr(native.mask)
 	if ipErr != nil || maskErr != nil || !ip.Is4() || !subnet.Is4() {
-		return switches.ManagementIPv4{}, 0, invalidData("IPv4 address or netmask")
+		return switches.ManagementIPv4{}, native, invalidData("IPv4 address or netmask")
 	}
 	maskBytes := subnet.As4()
 	prefix, bits := net.IPMask(maskBytes[:]).Size()
-	if bits != 32 || (gateway != "0.0.0.0" && !switches.IPv4Host(gateway)) {
-		return switches.ManagementIPv4{}, 0, invalidData("IPv4 netmask or gateway")
+	if bits != 32 || (native.gateway != "0.0.0.0" && !switches.IPv4Host(native.gateway)) {
+		return switches.ManagementIPv4{}, native, invalidData("IPv4 netmask or gateway")
 	}
 	state, _, err := d.readVLANs(ctx)
 	if err != nil {
-		return switches.ManagementIPv4{}, 0, err
+		return switches.ManagementIPv4{}, native, err
 	}
 	result := switches.ManagementIPv4{Mode: switches.IPv4DHCP, NameServers: []string{}}
 	if state.management != 0 {
@@ -308,20 +313,20 @@ func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv
 	}
 	if ip.IsGlobalUnicast() {
 		network := switches.IPv4Network{Address: netip.PrefixFrom(ip, prefix).String()}
-		if gateway != "0.0.0.0" {
-			network.Gateway = gateway
+		if native.gateway != "0.0.0.0" {
+			network.Gateway = native.gateway
 		}
 		result.Effective = &network
 	}
-	if mode == 0 {
+	if native.mode == 0 {
 		if result.Effective == nil || prefix == 0 {
-			return switches.ManagementIPv4{}, 0, invalidData("static IPv4 address")
+			return switches.ManagementIPv4{}, native, invalidData("static IPv4 address")
 		}
 		configured := *result.Effective
 		result.Mode = switches.IPv4Static
 		result.Configured = &configured
 	}
-	return result, retry, nil
+	return result, native, nil
 }
 
 type dataRow []json.RawMessage

@@ -38,13 +38,14 @@ const (
 var profiles = map[string]int{"TEG-S50ES": 5, "TEG-S80ES": 8}
 
 type device struct {
-	origin   *url.URL
-	client   *http.Client
-	identity switches.Identity
-	mac      string
-	ports    int
-	maxVLANs int
-	trunks   int
+	origin      *url.URL
+	client      *http.Client
+	identity    switches.Identity
+	mac         string
+	ports       int
+	maxVLANs    int
+	trunks      int
+	credentials switches.Credentials
 
 	mu       sync.Mutex // Keeps Close, coherent reads, and local mutations separate.
 	loggedIn bool
@@ -62,7 +63,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	d := &device{origin: origin, client: client}
+	d := &device{origin: origin, client: client, credentials: credentials}
 	connected := false
 	defer func() {
 		if !connected {
@@ -102,7 +103,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		Session: d, Family: family, Draft: true, LoginUsername: username,
 		Services: switches.Services{
 			VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d, ManagementIPv4Plan: d, VLANWrite: d, InterfaceWrite: d, ChangeSet: d,
-			Counters: d, MAC: d, STP: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
+			ManagementIPv4Write: d,
+			Counters:            d, MAC: d, STP: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			IGMP: d, IGMPConfigRead: d, IGMPConfigWrite: d, IGMPGroupsRead: d, MirroringRead: d, MirroringWrite: d,
 		},
 	}

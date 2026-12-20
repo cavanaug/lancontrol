@@ -82,8 +82,8 @@ a qualified profile.
 - For [offline TP-Link replay](#offline-tp-link-replay), use
   `jetstream-fixture:///absolute/directory`.
 - Use `--verified-only` to exclude draft profiles and local replay.
-  The established TL-SG108E profile is still included while it awaits a
-  live retest.
+  The TL-SG108E v4.0 profile has hardware-verified inventory; some
+  fixture-qualified diagnostics are still excluded.
 
 Use device-local identifiers exactly as returned in inventory. To form a
 path, percent-encode each identifier as one UTF-8 segment, leaving the
@@ -552,8 +552,9 @@ Issue the second command after checking the apply result.
 ## Management IPv4
 
 Use `switchctl api get /management/ipv4 --host HOST` on profiles with the
-`management_ipv4` capability. The GS308T web connection also supports previews
-with `patch /management/ipv4`. `configured` and `effective`
+`management_ipv4` capability. Use `patch /management/ipv4 --apply` on
+profiles with `management_ipv4_write`; `management_ipv4_plan` indicates
+whether the same operation supports an optional `--dry-run`. `configured` and `effective`
 use the shape `{address, gateway?}`, where `address` is an IPv4 CIDR string.
 On DHCP, `configured` is absent and `effective` reports active address
 settings when available. `name_servers` lists the configured IPv4 DNS servers;
@@ -562,6 +563,11 @@ settings when available. `name_servers` lists the configured IPv4 DNS servers;
 The GS324T reports the management VLAN and IPv4 DNS settings. The
 SL-SWTGW218AS reports the mode and static configuration; its IP settings
 page has no IPv4 DNS fields or verified active DHCP lease data.
+The TL-SG108E v4.0 reports DHCP mode without an effective lease when the
+settings page cannot distinguish the active lease from fallback values.
+Both profiles support static and DHCP changes. See the
+[per-profile qualification](supported-devices.md#management-ipv4-write-qualification)
+for their hardware and fixture coverage.
 
 On OpenWrt, the read uses the active interface that owns the local IPv4
 address of the SSH session. It reports the `effective` address, an
@@ -585,8 +591,19 @@ switchctl api patch /management/ipv4 --host 192.0.2.10 --data-file - --dry-run <
 JSON
 ```
 
-Check `management_ipv4_plan` for preview support. `management_ipv4_write`
-is false; an apply request returns `unsupported` without changing the switch.
+For DHCP apply, `--verify-address ADDRESS` can name a known lease address
+for same-device readback. It is a CLI option, separate from the JSON body.
+Static apply uses the requested address for readback. For a changed apply,
+`verification: "verified"` means the driver confirmed the resulting settings
+on the same device. `verification: "acknowledged"` means the device explicitly
+accepted the request but readback is unavailable (`after: null`).
+A disconnect without either a qualified acknowledgment or matching readback,
+or contradictory readback, returns `apply_uncertain`. Find the switch and
+read its state before deciding whether to try another write. DHCP can assign
+a different IPv4 address; use the lease table and the original device MAC to
+locate it. This operation is not accepted in JSON Lines configuration sessions.
+An address-changing preview or apply includes a `management_ipv4_reconnect`
+advisory naming the new static address or explaining how to find the DHCP lease.
 
 ## Recover after an uncertain or partial apply
 

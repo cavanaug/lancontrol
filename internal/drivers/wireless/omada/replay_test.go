@@ -2,6 +2,7 @@ package omada
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,9 +31,14 @@ func TestOpenReplayEAP773V2(t *testing.T) {
 	wantCaps := wireless.Capabilities{
 		Bands: []wireless.Band{wireless.Band2GHz, wireless.Band5GHz, wireless.Band6GHz},
 		WLANs: true, Radios: true,
+		RadioCapabilities: map[string]wireless.RadioCapability{"0": {}},
 	}
 	if err != nil || !reflect.DeepEqual(caps, wantCaps) {
 		t.Fatalf("Capabilities() = %+v, %v; want %+v", caps, err, wantCaps)
+	}
+	body, err := json.Marshal(caps)
+	if err != nil || !strings.Contains(string(body), `"radio_capabilities":{"0":{"radio_write":false,"active_scan":false}}`) {
+		t.Fatalf("replay capabilities = %s, %v", body, err)
 	}
 	if _, ok := backend.(wireless.Mutator); ok {
 		t.Fatal("replay implements mutation")
@@ -124,7 +130,7 @@ func TestOpenReplayRadioEvidence(t *testing.T) {
 		}
 		defer backend.Close()
 		caps, err := backend.Capabilities(context.Background())
-		if err != nil || !caps.WLANs || caps.Radios {
+		if err != nil || !caps.WLANs || caps.Radios || len(caps.RadioCapabilities) != 0 {
 			t.Fatalf("Capabilities() = %+v, %v; want WLANs only", caps, err)
 		}
 		if _, ok := backend.(wireless.RadioReader); ok {

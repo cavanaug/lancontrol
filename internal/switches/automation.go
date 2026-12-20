@@ -211,8 +211,9 @@ type Mutation struct {
 type Result struct {
 	Changed bool `json:"changed"`
 	// Before and After hold resource values, or nil for nonexistence.
-	Before any `json:"before"`
-	After  any `json:"after"`
+	Before       any    `json:"before"`
+	After        any    `json:"after"`
+	Verification string `json:"verification,omitempty"`
 }
 
 type InventoryReader interface {
@@ -311,11 +312,17 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "arp_inspection":
 		return mutateResource(ctx, c.DAIWrite, request.DAI, apply, DAIWriter.MutateDAI)
 	case "management_ipv4":
-		if apply || c.ManagementIPv4Plan == nil {
-			return Result{}, ErrUnsupported
-		}
 		if request.Action != "update" || request.ManagementIPv4 == nil {
 			return Result{}, ErrInvalidRequest
+		}
+		if apply {
+			if c.ManagementIPv4Write == nil {
+				return Result{}, ErrUnsupported
+			}
+			return c.ManagementIPv4Write.ApplyManagementIPv4(ctx, *request.ManagementIPv4)
+		}
+		if c.ManagementIPv4Plan == nil {
+			return Result{}, ErrUnsupported
 		}
 		return c.ManagementIPv4Plan.PlanManagementIPv4(ctx, *request.ManagementIPv4)
 	}

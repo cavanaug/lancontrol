@@ -242,6 +242,11 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 		}
 		data = apiComponentRef("change")
 		properties := apiSchema{"before": snapshot, "after": snapshot}
+		if op.WriteResource == "management_ipv4" && !op.PreviewOnly {
+			operation["x-switchctl-verification-address"] = apiSchema{
+				"flag": "--verify-address", "description": "Optional IPv4 address for readback after enabling DHCP with --apply.",
+			}
+		}
 		if op.PreviewOnly {
 			operation["x-switchctl-preview-only"] = true
 			properties["dry_run"] = apiSchema{"const": true}

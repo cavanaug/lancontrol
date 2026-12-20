@@ -1,7 +1,7 @@
 # wifictl
 
 `wifictl` manages wireless resources on one standalone AP per invocation.
-It is a separate command in the **switchctl** repository — https://github.com/cavanaug/switchctl.
+It is a separate command in **lancontrol** — https://github.com/cavanaug/lancontrol.
 
 ## Interactive shell
 
@@ -25,9 +25,8 @@ disconnect
 exit
 ```
 
-For local Omada fixtures, use `connect --replay DIRECTORY`. The shell's
-`show neighbors` reads cached data. Use `scan RADIO` to request a scan
-explicitly on a profile that supports it.
+For local Omada fixtures, use `connect --replay DIRECTORY`. See
+[RF observations](#rf-observations) for the neighbor, survey, and scan commands.
 
 Run `connect` again to switch targets. A failed connection leaves the shell
 disconnected. With pending changes, `connect` requires an explicit `disconnect`;
@@ -91,6 +90,45 @@ showing passphrases; the current profiles do not attribute stations to
 individual PPSK VLANs. The bays run from 6 GHz to 5 GHz to 2.4 GHz. They
 share one width sized for the widest card. When the terminal is too narrow,
 whole bays move to the next row.
+
+### RF observations
+
+| Shell command | JSON operation | What it tells you |
+| --- | --- | --- |
+| `show neighbors` | `GET /neighbors` | Which nearby Wi-Fi networks are in the radio's cache, with frequency and signal when reported. Reading it does not start a scan. |
+| `show survey` | `GET /survey` | Which channels the driver has survey data for, with noise, active time, and busy time when reported. Busy percentage is calculated over the driver's counter window. |
+| `scan RADIO [frequency MHZ ...]` | `POST /scan --radio RADIO [--frequency MHZ ...]` | Fresh neighbor observations from a passive scan. With no frequencies specified, scan the radio's operating channel. |
+
+The GL-MT6000 profile supports scan requests on both radios. List enabled
+frequencies with `show radios` or `GET /capabilities`. Explicit off-channel
+scans can briefly interrupt clients; only the original 5180 MHz scan has
+been verified on hardware.
+
+A neighbor on a channel tells you a network was heard there. It does not
+tell you the channel's airtime load. A channel with no survey sample has
+unknown utilization.
+
+`show rf` summarizes operating channel, survey airtime, associated clients
+and their signal distribution, and nearby networks per radio. Use
+`show rf RADIO detail` for the selected radio's survey rows, cached
+neighbors, and individual clients. `GET /rf` returns the same source
+observations as JSON. The report does not start a scan.
+
+Use `show regulatory` to compare the saved country of each radio with the
+kernel's effective regulatory domain. Use `PATCH /regulatory` to configure
+the country where the AP is installed; the change reloads wireless.
+
+```sh
+wifictl command --host ssh://root@ap.example show rf
+wifictl command --host ssh://root@ap.example show rf radio1 detail
+wifictl api get /rf --host ssh://root@ap.example
+wifictl api get /neighbors --host ssh://root@ap.example
+wifictl api get /survey --host ssh://root@ap.example
+wifictl api get /regulatory --host ssh://root@ap.example
+wifictl command --host ssh://root@ap.example scan radio0 frequency 2412 2437 2462
+```
+
+## Installation
 
 Install from the repository checkout with Go 1.26 or later. Candidate CI
 archives follow `wifictl-<os>-<arch>.tar.gz`; verify the extracted package

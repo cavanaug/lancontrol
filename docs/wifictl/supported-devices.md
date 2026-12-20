@@ -26,11 +26,26 @@ The interactive `show wlan SSID passphrase` uses the same saved-key
 readback for managed WPA2 WLANs. The console command was tested with
 fixtures; it reports the saved key, not an on-air authentication result.
 
-Radio writes require idle `radio1`, fixed channels 36/40/44/48, HE20/40/80,
-and a power value within the kernel's limits. A triggered scan requires
-idle `radio1` already operating at 5180 MHz. Network reloads may interrupt
-wireless clients. See [ADR 0005](../adr/0005-openwrt-wireless-qualification.md)
-for exact evidence and constraints.
+Radio writes require an active AP-only radio and fixed-channel configuration:
+
+| Radio | Qualified scope | Evidence |
+| --- | --- | --- |
+| `radio0` (2.4 GHz) | Fixed channels 1–13 where the kernel permits AP operation, 20/40 MHz, and fixed power within the kernel limits. Width changes preserve HT or HE mode and validate both frequencies of a 40 MHz channel. | Hardware preview; native apply and readback fixture-tested. |
+| `radio1` (5 GHz) | Driver-permitted fixed channels, HE20/40/80/160, and fixed power within the live limits. DFS is supported when the effective domain allows AP operation. | Hardware apply on channels 36–48 with an idle radio; upper-channel apply and DFS-pending readback fixture-tested. |
+
+The AP-wide regulatory country setting writes both radio sections and
+verifies the effective kernel domain. `US` was previewed on hardware under
+the `00` world domain. Country apply is fixture-tested.
+
+Associated stations can briefly disconnect and reassociate during a
+wireless reload. Their presence does not block a write; the API reports
+the observed count when available. A passive scan was verified on idle `radio1`
+operating at 5180 MHz. Current-channel scans on both radios and explicit
+frequency lists are fixture-tested; off-channel behavior on hardware
+remains unverified. `GET /capabilities` lists scan support by radio and
+reports enabled frequencies when the live PHY is known. See
+[ADR 0005](../adr/0005-openwrt-wireless-qualification.md) for exact evidence
+and constraints.
 
 The [API configuration session](api-v1.md#configuration-sessions) is
 fixture-qualified on the exact GL-MT6000 profile above. It can group

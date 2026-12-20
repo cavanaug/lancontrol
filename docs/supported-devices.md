@@ -20,7 +20,7 @@
 | [TP-Link](#tp-link) | SG3428MP | Draft |
 | [TP-Link](#tp-link) | SG3428XMPP | Draft |
 | [TP-Link](#tp-link) | SG3428XPP-M2 | Draft |
-| [TP-Link](#tp-link) | TL-SG108E | Draft |
+| [TP-Link](#tp-link) | TL-SG108E | **Tested** |
 | [TP-Link](#tp-link) | TL-SG205E | Draft |
 | [TP-Link](#tp-link) | TL-SG205PE | Draft |
 | [TP-Link](#tp-link) | TL-SG208E | Draft |
@@ -214,10 +214,12 @@ MAC addresses, and management addresses from reports.
 | TL-SG3428X-M2 | `1.0` | `1.0.1 Build 20230410 Rel.67448` | Offline replay |
 
 - **TL-SG108E:** [Enable or disable 802.1Q and manage VLANs, membership, PVID, and port state](automation.md#tp-link-vlan-and-interface-writes).
+  Authenticated identity, VLAN inventory, and link status on all eight ports
+  were verified on the listed hardware and firmware. Writes are fixture-tested.
   System information includes the stock Device Description and base MAC.
   VLAN inventory is empty with 802.1Q disabled. Reads static LAG membership and
   link state on ports `1`–`8`. Stock-firmware fixtures add packet counters,
-  management IPv4, loop prevention, and IGMP configuration and groups;
+  loop prevention, and IGMP configuration and groups;
   these diagnostics are excluded by `--verified-only`. Use one session per
   client source IP.
 - **Other networked models:** Read management IPv4 and change VLANs, membership,
@@ -385,6 +387,22 @@ them. No firmware absence is claimed for the open entries.
 | TP-Link JetStream — local replays | **Replay only.** Boot-image state is not in the captures. | **Replay only.** Vendor evidence describes startup file choices; recorded selectors are not available to the replay. |
 | HRUI Smart-Web — SODOLA and Horaco | **Open.** | **Open.** |
 | OpenWrt DSA — GL-MT6000 | **Open.** | **Open.** |
+
+## Management IPv4 write qualification
+
+`management_ipv4_write` covers standalone static and DHCP changes on the
+exact profiles below. Fixture-only writes are excluded by `--verified-only`.
+Readback does not establish persistence after a reboot.
+
+| Driver and profiles | Management IPv4 write evidence |
+| --- | --- |
+| TP-Link Easy Smart — TL-SG108E `4.0` / `1.0.0 Build 20211021 Rel.58928` | **Hardware tested.** Changed DHCP to a temporary static address, read back the same switch, then restored DHCP and confirmed the lease by MAC. `ip_setting.cgi` can explicitly acknowledge a change before the replacement address is reachable. |
+| HRUI — SODOLA SL-SWTGW218AS `V1.1` / `V1.9` | **Hardware tested.** Changed the static address and restored it, switched to DHCP using an existing mapping, then restored static mode and verified the original settings. A generic HTTP response does not count as an acknowledgment. Other HRUI profiles remain open. |
+| NETGEAR JSON — GS308T `1.0.5.12` | **Fixture-qualified.** `sys_ip` preserves the management VLAN. DNS changes are preview-only. |
+| TRENDnet EdgeSmart — TEG-S50ES and TEG-S80ES `1.01.020` | **Fixture-qualified.** Native forms preserve DHCP retry settings and the driver checks the management VLAN on readback. |
+| TRENDnet REST — exact stock 3102, 3524, and 7124 profiles | **Fixture-qualified.** The matched stock IPv4 form preserves management VLAN and untouched options and uses the firmware's autosave endpoint. Demo-only builds remain open. |
+| NETGEAR HTML, TRENDnet RPC, TP-Link Easy Managed and Omada Agile, OpenWrt DSA | **Open.** Native writes are not yet qualified. |
+| TP-Link JetStream | **Local replay only.** The captures do not qualify a native address change. |
 
 ## Save and reboot qualification
 

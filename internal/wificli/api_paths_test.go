@@ -25,7 +25,8 @@ type routedAP struct {
 func (*routedAP) Capabilities(context.Context) (wireless.Capabilities, error) {
 	return wireless.Capabilities{
 		WLANWrite: true, RadioWrite: true, Scan: true, Neighbors: true, Rotate: true,
-		Bands: []wireless.Band{wireless.Band5GHz},
+		RegulatoryWrite: true,
+		Bands:           []wireless.Band{wireless.Band5GHz},
 	}, nil
 }
 
@@ -41,9 +42,9 @@ func (*routedAP) Neighbors(context.Context) (wireless.Scan, error) {
 	return wireless.Scan{Cached: true}, nil
 }
 
-func (ap *routedAP) Scan(_ context.Context, radio string) (wireless.Scan, error) {
+func (ap *routedAP) Scan(_ context.Context, radio string, frequencies ...int) (wireless.Scan, error) {
 	ap.scan = radio
-	return wireless.Scan{RadioID: radio}, nil
+	return wireless.Scan{RadioID: radio, RequestedMHz: frequencies}, nil
 }
 
 func TestCanonicalWiFiMutations(t *testing.T) {
@@ -107,6 +108,9 @@ func TestCanonicalWiFiRejectsInputBeforeConnecting(t *testing.T) {
 		{"scan GET", "GET", "/scan", []string{"--radio", "radio1"}},
 		{"scan without radio", "POST", "/scan", nil},
 		{"scan JSON body", "POST", "/scan", []string{"--radio", "radio1", "-d", `{}`}},
+		{"frequency on read", "GET", "/neighbors", []string{"--frequency", "2412"}},
+		{"invalid frequency", "POST", "/scan", []string{"--radio", "radio0", "--frequency", "6GHz"}},
+		{"duplicate frequency", "POST", "/scan", []string{"--radio", "radio0", "--frequency", "2412", "--frequency", "2412"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) {
@@ -135,6 +139,28 @@ func TestCanonicalWiFiReadsAndExplicitScan(t *testing.T) {
 	if exit := cli.Run(t.Context(), []string{"api", "POST", "/scan", "--host", "ap", "--radio", "Radio+1"}, nil, &out, io.Discard); exit != 0 ||
 		ap.scan != "Radio+1" || !strings.Contains(out.String(), `"radio_id":"Radio+1"`) {
 		t.Fatalf("scan: exit %d, radio %q: %s", exit, ap.scan, &out)
+	}
+	out.Reset()
+	if exit := cli.Run(t.Context(), []string{"api", "POST", "/scan", "--host", "ap", "--radio", "radio0",
+		"--frequency", "2412", "--frequency", "2462"}, nil, &out, io.Discard); exit != 0 ||
+		ap.scan != "radio0" || !strings.Contains(out.String(), `"requested_mhz":[2412,2462]`) {
+		t.Fatalf("selected scan: exit %d, radio %q: %s", exit, ap.scan, &out)
+	}
+}
+
+func TestRegulatoryPreviewIsOneShot(t *testing.T) {
+	ap := &routedAP{change: wireless.Change{Resource: "regulatory", Changed: true, ProposedCountry: "US"}}
+	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+	var out bytes.Buffer
+	if exit := cli.Run(t.Context(), []string{"api", "PATCH", "/regulatory", "--host", "ap", "--dry-run", "-d", `{"country":"US"}`},
+		nil, &out, io.Discard); exit != 0 || !strings.Contains(out.String(), `"proposed_country":"US"`) {
+		t.Fatalf("preview: exit %d, %s", exit, &out)
+	}
+	if ap.mutation.Regulatory == nil || ap.mutation.Regulatory.Country != "US" {
+		t.Fatalf("country did not reach driver: %+v", ap.mutation)
+	}
+	if _, err := parseSessionMutation("PATCH", "/regulatory", []byte(`{"country":"US"}`), false); err == nil {
+		t.Fatal("country changes must be applied separately from JSON Lines changesets")
 	}
 }
 

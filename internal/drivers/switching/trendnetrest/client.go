@@ -40,6 +40,7 @@ type device struct {
 	systemSettingsWrite bool
 	mac                 string
 	serial              string
+	credentials         switches.Credentials
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -56,7 +57,7 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, err
 	}
 	client.Jar = nil // The browser's REST session uses a bearer token.
-	d := &device{origin: origin, client: client}
+	d := &device{origin: origin, client: client, credentials: credentials}
 	return d.open(ctx, credentials, candidates)
 }
 
@@ -140,6 +141,9 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				services.MirroringRead, services.QoSGlobalRead, services.MSTPRead = d, d, d
 				services.ManagementUplink = d
 				services.ManagementIPv4Plan = d
+				if d.layer2DraftWrites {
+					services.ManagementIPv4Write = d
+				}
 				if p.stockPoEBudget() != 0 {
 					services.PoERead = d
 				}

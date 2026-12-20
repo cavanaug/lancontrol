@@ -37,9 +37,9 @@ func TestInterfaceInfoDoesNotAttributeUnnamedInterfaceToNamedAP(t *testing.T) {
 	interfaces, err := d.interfaceInfo(t.Context())
 	want := map[string]interfaceObservation{
 		"phy1-ap0": {phy: "phy1", mac: "02:00:00:00:00:01", mode: "AP", nativeWidth: "80 MHz",
-			channel: new(36), frequency: new(5180), width: new(80), txPower: new(20)},
+			channel: new(36), frequency: new(5180), width: new(80), center: new(5210), txPower: new(20)},
 		"phy1-ap1": {phy: "phy1", mac: "02:00:00:00:00:03", mode: "AP", nativeWidth: "80 MHz",
-			channel: new(36), frequency: new(5180), width: new(80), txPower: new(20)},
+			channel: new(36), frequency: new(5180), width: new(80), center: new(5210), txPower: new(20)},
 	}
 	if err != nil || !reflect.DeepEqual(interfaces, want) {
 		t.Fatalf("unnamed interface changed named AP observations: %+v, %v", interfaces, err)

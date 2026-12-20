@@ -140,6 +140,7 @@ type Services struct {
 	SSHCLIWrite          Mutator
 	ManagementIPv4Read   ManagementIPv4Reader
 	ManagementIPv4Plan   ManagementIPv4Planner
+	ManagementIPv4Write  ManagementIPv4Writer
 	ManagementIPv6Read   ManagementIPv6Reader
 	ManagementUplink     ManagementUplinkReader
 	SystemInfoRead       SystemInfoReader

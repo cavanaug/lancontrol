@@ -69,6 +69,7 @@ type device struct {
 	serial       string
 	verifiedOnly bool
 	systemWrite  bool
+	credentials  switches.Credentials
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -85,6 +86,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if !d.verifiedOnly {
 		conn.SyslogRead, conn.SyslogWrite = d, d
 		conn.FirmwareBootRead, conn.FirmwareBootWrite = d, d
+		if d.serial != "" {
+			conn.ManagementIPv4Write = d
+		}
 		if d.profile.vlanChangeSet {
 			conn.ChangeSet = d
 		}
@@ -108,7 +112,7 @@ func openWeb(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	d := &device{origin: origin, client: client, verifiedOnly: webmgmt.VerifiedOnly(ctx)}
+	d := &device{origin: origin, client: client, verifiedOnly: webmgmt.VerifiedOnly(ctx), credentials: credentials}
 	connected := false
 	defer func() {
 		if !connected {

@@ -26,10 +26,10 @@ const usage = `Usage:
   wifictl --version
   wifictl [shell] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
-  wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey} --host HOST
-  wifictl api POST /scan --host HOST --radio RADIO
+  wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey|rf|regulatory} --host HOST
+  wifictl api POST /scan --host HOST --radio RADIO [--frequency MHZ ...]
   wifictl api METHOD /RESOURCE --host HOST {--dry-run|--apply} [--data-file FILE|-]
-  wifictl api GET /{device|capabilities|wlans|radios} --replay DIRECTORY
+  wifictl api GET /{device|capabilities|wlans|radios|rf} --replay DIRECTORY
   wifictl api openapi
   wifictl api session --host HOST [--username USER]
 
@@ -37,7 +37,7 @@ Shell tables default to pretty on a terminal; use --output simple for classic ta
 One-shot command tables default to simple.
 
 Writes: POST /wlans; PATCH or DELETE /wlans/{ssid};
-        PATCH /wlans/{ssid}/credentials; PATCH /radios/{id}.
+        PATCH /wlans/{ssid}/credentials; PATCH /radios/{id}; PATCH /regulatory.
 Percent-encode the exact identifier as one path segment. Supply a JSON body
 with --data-file FILE, --data-file - (stdin), or -d/--data JSON. DELETE takes
 no body. Use stdin or a protected file for WLAN passphrases.
@@ -147,12 +147,16 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	}
 	var target Target
 	var radio, input, inline, dataFile string
+	var frequencies []int
 	flags := flag.NewFlagSet("api", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Func("host", "one management endpoint", singleValue(&target.Host))
 	flags.Func("username", "management username", singleValue(&target.Username))
 	flags.Func("replay", "one local Omada fixture directory", singleValue(&target.Replay))
 	flags.Func("radio", "radio to scan", singleValue(&radio))
+	flags.Func("frequency", "scan frequency in MHz (repeatable)", func(value string) error {
+		return addScanFrequency(&frequencies, value)
+	})
 	flags.Func("method", "request method", singleValue(&method))
 	flags.Func("X", "request method", singleValue(&method))
 	flags.Func("input", "read a mutation from stdin with -", singleValue(&input))
@@ -186,6 +190,9 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	}
 	if (operation == "scan") != (radio != "") {
 		return nil, invalid("only scan accepts --radio, and it requires an explicit radio")
+	}
+	if operation != "scan" && len(frequencies) != 0 {
+		return nil, invalid("only scan accepts --frequency")
 	}
 	if operation == "" || routedWrite {
 		if *preview == *apply {
@@ -248,7 +255,7 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 		}
 		return change, nil
 	}
-	data, err := runRead(ctx, backend, operation, radio, capabilities)
+	data, err := runRead(ctx, backend, operation, radio, capabilities, frequencies...)
 	if err != nil && operation == "scan" {
 		failure := oneShotFailure(err)
 		if failure.Code == "conflict" {
@@ -290,6 +297,8 @@ func mutationReadback(mutation wireless.Mutation) ([]string, []string) {
 		id = mutation.WLAN.SSID
 	case wireless.UpdateRadio:
 		collection, id = "/radios", mutation.Radio.ID
+	case wireless.UpdateRegulatory:
+		return []string{"/regulatory"}, []string{"/regulatory", "/radios"}
 	}
 	resource := wirelessResourcePath(collection, id)
 	if mutation.Operation == wireless.RotateWLAN {
@@ -340,7 +349,7 @@ func readRoutedMutation(ctx context.Context, method, path string, in io.Reader, 
 }
 
 func validLegacyWriteResource(resource string) bool {
-	return resource == "wlans" || resource == "radios" || resource == "wlans/credentials"
+	return resource == "wlans" || resource == "radios" || resource == "wlans/credentials" || resource == "regulatory"
 }
 
 func matchesLegacyMutationRoute(resource, method string, mutation wireless.Mutation) bool {
@@ -355,6 +364,8 @@ func matchesLegacyMutationRoute(resource, method string, mutation wireless.Mutat
 		return resource == "wlans/credentials" && method == "PATCH"
 	case wireless.UpdateRadio:
 		return resource == "radios" && method == "PATCH"
+	case wireless.UpdateRegulatory:
+		return resource == "regulatory" && method == "PATCH"
 	}
 	return false
 }
@@ -476,13 +487,13 @@ func checkJSONValue(d *json.Decoder, depth int) error {
 
 func validRead(operation string) bool {
 	switch operation {
-	case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "scan":
+	case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "rf", "regulatory", "scan":
 		return true
 	}
 	return false
 }
 
-func runRead(ctx context.Context, backend wireless.Backend, operation, radio string, caps wireless.Capabilities) (any, error) {
+func runRead(ctx context.Context, backend wireless.Backend, operation, radio string, caps wireless.Capabilities, frequencies ...int) (any, error) {
 	switch operation {
 	case "capabilities":
 		return caps, nil
@@ -506,9 +517,15 @@ func runRead(ctx context.Context, backend wireless.Backend, operation, radio str
 		if reader, ok := backend.(wireless.SurveyReader); ok && caps.Survey {
 			return reader.Survey(ctx)
 		}
+	case "rf":
+		return wireless.ReadRFReport(ctx, backend, caps)
+	case "regulatory":
+		if reader, ok := backend.(wireless.RegulatoryReader); ok && caps.Regulatory {
+			return reader.Regulatory(ctx)
+		}
 	case "scan":
 		if reader, ok := backend.(wireless.Scanner); ok && caps.Scan {
-			return reader.Scan(ctx, radio)
+			return reader.Scan(ctx, radio, frequencies...)
 		}
 	}
 	return nil, wireless.Unsupported("operation is not available on this profile")

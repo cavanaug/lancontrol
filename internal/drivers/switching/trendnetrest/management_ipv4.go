@@ -29,22 +29,38 @@ func (d *device) ManagementUplink(ctx context.Context) (string, error) {
 	return port, nil
 }
 
-func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
+type nativeManagementIPv4 struct {
+	VLAN       int     `json:"vlanID"`
+	Mode       string  `json:"configuration"`
+	Address    string  `json:"IP"`
+	Mask       string  `json:"submask"`
+	Gateway    *string `json:"defaultGateway"`
+	DNS1       *string `json:"dns1IP"`
+	DNS2       *string `json:"dns2IP"`
+	Uplink     string  `json:"uplinkPort"`
+	DNSSuffix  string  `json:"dnsSuffix"`
+	DHCPOption string  `json:"dhcpOption43"`
+}
+
+func (d *device) readManagementIPv4(ctx context.Context) (nativeManagementIPv4, error) {
 	var reply struct {
-		Interface struct {
-			VLAN    int     `json:"vlanID"`
-			Mode    string  `json:"configuration"`
-			Address string  `json:"IP"`
-			Mask    string  `json:"submask"`
-			Gateway *string `json:"defaultGateway"`
-			DNS1    *string `json:"dns1IP"`
-			DNS2    *string `json:"dns2IP"`
-		} `json:"mgmtInterface"`
+		Interface nativeManagementIPv4 `json:"mgmtInterface"`
 	}
 	if err := d.get(ctx, managementIPv4Path, &reply); err != nil {
+		return nativeManagementIPv4{}, err
+	}
+	return reply.Interface, nil
+}
+
+func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
+	fields, err := d.readManagementIPv4(ctx)
+	if err != nil {
 		return switches.ManagementIPv4{}, err
 	}
-	fields := reply.Interface
+	return fields.decode()
+}
+
+func (fields nativeManagementIPv4) decode() (switches.ManagementIPv4, error) {
 	if !validVLAN(fields.VLAN) || (fields.Mode != switches.IPv4Static && fields.Mode != switches.IPv4DHCP) {
 		return switches.ManagementIPv4{}, errors.New("TRENDnet returned invalid management IPv4 settings")
 	}
@@ -106,6 +122,10 @@ func (d *device) PlanManagementIPv4(ctx context.Context, intent switches.Managem
 	if err != nil {
 		return switches.Result{}, err
 	}
+	return planManagementIPv4(intent, before)
+}
+
+func planManagementIPv4(intent switches.ManagementIPv4Intent, before switches.ManagementIPv4) (switches.Result, error) {
 	if intent.Expected != nil && !before.SameConfiguration(*intent.Expected) {
 		return switches.Result{}, fmt.Errorf("%w: staged management IPv4 settings changed; abort and restage", switches.ErrConflict)
 	}

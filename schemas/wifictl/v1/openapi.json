@@ -13,7 +13,7 @@
     "target": {
       "required": ["--host", "{host}"],
       "optional": [["--username", "{username}"]],
-      "description": "Append flags after the resource path. For GET /device, /capabilities, /wlans, or /radios, --replay DIRECTORY selects a local Omada fixture instead of a host."
+      "description": "Append flags after the resource path. For GET /device, /capabilities, /wlans, /radios, or /rf, --replay DIRECTORY selects a local Omada fixture instead of a host."
     },
     "pathEncoding": {
       "description": "Percent-encode each exact identifier as one UTF-8 path segment. Encode slashes as %2F and literal percent signs as %25. The CLI splits at literal slashes and decodes identifier segments exactly once. Use %2E for each dot in a dot-only identifier. Omit query strings and fragments.",
@@ -55,19 +55,22 @@
       "Clients": {"$ref": "resources.json#/$defs/clients"},
       "Survey": {"$ref": "resources.json#/$defs/survey_rows"},
       "Scan": {"$ref": "resources.json#/$defs/scan"},
+      "RFReport": {"$ref": "resources.json#/$defs/rf_report"},
+      "Regulatory": {"$ref": "resources.json#/$defs/regulatory"},
       "Change": {"$ref": "resources.json#/$defs/change"}
     }
   },
   "x-cli": {
     "description": "Legacy resource-first and body-only forms remain supported.",
     "executable": "wifictl",
-    "target": "Append --host HOST. The device, capabilities, wlans, and radios reads also accept --replay DIRECTORY instead.",
+    "target": "Append --host HOST. The device, capabilities, wlans, radios and rf reads also accept --replay DIRECTORY instead.",
     "stdout": "Response",
     "exitCodes": {"0": "success with data", "1": "failure with error"},
     "mutationMethods": {
       "wlans": {"POST": "wlan.create", "PATCH": "wlan.update", "DELETE": "wlan.delete"},
       "wlans/credentials": {"PATCH": "wlan.rotate-credentials"},
-      "radios": {"PATCH": "radio.update"}
+      "radios": {"PATCH": "radio.update"},
+      "regulatory": {"PATCH": "regulatory.update"}
     },
     "operations": {
       "device": {"args": ["api", "device"], "data": "Device"},
@@ -77,7 +80,9 @@
       "clients": {"args": ["api", "clients"], "data": "Clients"},
       "neighbors": {"args": ["api", "neighbors"], "data": "Scan"},
       "survey": {"args": ["api", "survey"], "data": "Survey"},
-      "scan": {"args": ["api", "scan", "-X", "POST", "--radio", "{radio_id}"], "data": "Scan"},
+      "rf": {"args": ["api", "rf"], "data": "RFReport"},
+      "regulatory": {"args": ["api", "regulatory"], "data": "Regulatory"},
+      "scan": {"args": ["api", "scan", "-X", "POST", "--radio", "{radio_id}"], "optionalArgs": ["--frequency", "{frequency_mhz}"], "data": "Scan"},
       "preview": {"args": ["api", "{resource}", "-X", "{method}", "--input", "-", "--dry-run"], "stdin": "Mutation", "data": "Change"},
       "apply": {"args": ["api", "{resource}", "-X", "{method}", "--input", "-", "--apply"], "stdin": "Mutation", "data": "Change"},
       "body_only_preview": {"args": ["api", "--dry-run"], "stdin": "Mutation", "data": "Change"},

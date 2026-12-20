@@ -67,11 +67,6 @@ func writeRoute(method, path, opID, resource, idField, idType, action string) ap
 	}}
 }
 
-func previewRoute(route apiRoute) apiRoute {
-	route.PreviewOnly = true
-	return route
-}
-
 func readSystem(client *switchclient.Client, ctx context.Context) (switchclient.SystemInfo, error) {
 	info, err := client.SystemInfo(ctx)
 	if errors.Is(err, switchclient.ErrUnsupported) {
@@ -129,7 +124,7 @@ var apiRoutes = []apiRoute{
 	patchRoute("/lacp", "patchLACP", "lacp", "", ""),
 	patchRoute("/lacp/ports/{id}", "patchLACPPort", "lacp_ports", "port", "string"),
 	getRoute("/management/ipv4", "getManagementIPv4", "management_ipv4", (*switchclient.Client).ManagementIPv4),
-	previewRoute(patchRoute("/management/ipv4", "planManagementIPv4", "management_ipv4", "", "")),
+	patchRoute("/management/ipv4", "planManagementIPv4", "management_ipv4", "", ""),
 	getRoute("/management/ipv6", "getManagementIPv6", "management_ipv6", (*switchclient.Client).ManagementIPv6),
 	patchRoute("/management/telnet-cli", "patchTelnetCLI", "telnet_cli", "", ""),
 	patchRoute("/management/ssh-cli", "patchSSHCLI", "ssh_cli", "", ""),

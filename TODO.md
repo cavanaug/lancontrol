@@ -10,31 +10,36 @@ all supported switches. Qualify reads, dry-runs, and apply per profile for
 static/DHCP mode, address and prefix (netmask), default gateway, and IPv4 DNS.
 Record any fields or modes the hardware does not expose.
 
-- [ ] NETGEAR GS308T web (`1.0.5.12`, bootloader `1.0.0.1`): reads and
-  dry-runs are supported; qualify apply.
+- [ ] NETGEAR GS308T web (`1.0.5.12`, bootloader `1.0.0.1`): static and
+  DHCP apply are fixture-qualified; validate transitions and recovery on
+  hardware. DNS changes remain preview-only.
 - [x] NETGEAR GS324T web: verify static address, prefix, gateway, and IPv4
   DNS reads on firmware `1.0.0.43`, bootloader `B1.0.0.5`.
 - [ ] NETGEAR GS324T web: verify DHCP and BOOTP readback on hardware and
   qualify dry-runs and apply.
 - [ ] TRENDnet REST: management IPv4 reads are implemented for TEG-3102WS
   and the draft profiles. The TEG-3102WS read matched hardware running
-  `v1.00.16`; qualify dry-runs, apply, and DHCP lease readback.
+  `v1.00.16`. Stock IPv4 writes are fixture-qualified; verify apply and DHCP
+  lease readback on hardware. Other builds remain open.
 - [ ] TRENDnet TEG-3284WS web: verified a static management IPv4 read on the
   qualified UI, including address, gateway, and DNS. Qualify DHCP readback,
   dry-runs, and apply.
 - [ ] TRENDnet TEG-3182WS RPC: verify draft management IPv4 reads on hardware,
   then qualify dry-runs and apply.
-- [ ] TRENDnet TEG-S50ES/TEG-S80ES EdgeSmart: verify management IPv4 reads
-  and fixture-qualified previews on hardware; qualify apply with recovery.
+- [ ] TRENDnet TEG-S50ES/TEG-S80ES EdgeSmart: verify fixture-qualified
+  reads, previews, and apply with recovery on hardware.
 - [ ] TRENDnet TEG-082WS, TEG-284WS, and TEG-524WS RPC: qualify management
   interface selection and the DHCP, route, and DNS read formats before
   exposing management IPv4.
 - [x] SODOLA SL-SWTGW218AS web: verify static address, prefix, and gateway
   reads on hardware `V1.1`, firmware `V1.9`. The web form has no DNS fields.
-- [ ] SODOLA SL-SWTGW218AS web: find and verify active DHCP lease fields,
-  then qualify dry-runs and apply.
-- [ ] TP-Link TL-SG108E web: qualify reads, dry-runs, and apply when live
-  hardware is available.
+- [ ] SODOLA SL-SWTGW218AS web: static address change, DHCP transition,
+  and restoration verified on `V1.1` / `V1.9`. Find native active lease
+  fields; the management IPv4 resource still reports only DHCP mode.
+- [ ] TP-Link TL-SG108E web: the DHCP server confirmed an active lease for
+  the switch MAC. Static and DHCP apply and same-device readback passed on
+  hardware. Qualify native active lease reporting: the management IPv4
+  resource still reports only DHCP mode.
 - [ ] TP-Link Easy Managed: qualify hardware reads, then add management
   IPv4 previews and apply. Confirm manual/automatic DNS and preservation of
   the management VLAN and DHCP options.
@@ -131,8 +136,9 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   `1.00.003` stock profile.
 - [ ] TRENDnet TEG-3284WS: qualify decoding VLAN membership and PVIDs from
   the native startup image.
-- [ ] TP-Link TL-SG108E: verify the supported profile on live hardware when
-  one is available.
+- [x] TP-Link TL-SG108E: verify authenticated identity and inventory on live
+  hardware `4.0`, firmware `1.0.0 Build 20211021 Rel.58928`. The switch
+  reported eight physical ports, one VLAN, and no configured LAGs.
 
 See the [EOS CLI guide](docs/cli.md) and [supported devices guide](docs/supported-devices.md)
 for current behavior.

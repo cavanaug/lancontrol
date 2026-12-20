@@ -15,8 +15,8 @@ import (
 )
 
 type interfaceObservation struct {
-	phy, mac, mode, nativeWidth        string
-	channel, frequency, width, txPower *int
+	phy, mac, mode, nativeWidth                string
+	channel, frequency, width, center, txPower *int
 }
 
 // Different contexts may be active on one radio. Keep a radio-level
@@ -31,6 +31,7 @@ func (o *interfaceObservation) agreeWith(other interfaceObservation) {
 	o.channel = agreedValue(o.channel, other.channel)
 	o.frequency = agreedValue(o.frequency, other.frequency)
 	o.width = agreedValue(o.width, other.width)
+	o.center = agreedValue(o.center, other.center)
 	o.txPower = agreedValue(o.txPower, other.txPower)
 }
 
@@ -41,7 +42,7 @@ func agreedValue(first, second *int) *int {
 	return nil
 }
 
-var iwChannelPattern = regexp.MustCompile(`^channel ([0-9]+) \(([0-9]+) MHz\), width: ([0-9+]+) MHz`)
+var iwChannelPattern = regexp.MustCompile(`^channel ([0-9]+) \(([0-9]+) MHz\), width: ([0-9+]+) MHz(?:, center1: ([0-9]+) MHz)?`)
 
 func (d *Device) interfaceInfo(ctx context.Context) (map[string]interfaceObservation, error) {
 	text, err := d.read(ctx, "wireless interface state", "LC_ALL=C iw dev")
@@ -81,6 +82,7 @@ func (d *Device) interfaceInfo(ctx context.Context) (map[string]interfaceObserva
 			if fields := iwChannelPattern.FindStringSubmatch(line); fields != nil {
 				info.channel, info.frequency = intValue(fields[1]), intValue(fields[2])
 				info.nativeWidth, info.width = fields[3]+" MHz", intValue(fields[3])
+				info.center = intValue(fields[4])
 			}
 		case strings.HasPrefix(line, "txpower "):
 			info.txPower = roundedValue(firstField(strings.TrimPrefix(line, "txpower ")))

@@ -57,11 +57,12 @@
         "additionalProperties": false,
         "required": ["changed", "dry_run", "before", "after"],
         "properties": {
-          "changed": {"type": "boolean", "description": "Whether an applied, verified change altered the device."},
+          "changed": {"type": "boolean", "description": "Whether a change was verified or explicitly acknowledged by the device."},
           "dry_run": {"type": "boolean"},
           "would_change": {"type": "boolean", "description": "Whether a preview found a change to make."},
           "before": {"description": "State before the operation; null when no prior resource exists."},
-          "after": {"description": "Verified resulting state, or planned state for a preview; null when the resulting resource is absent."}
+          "after": {"description": "Verified resulting state, or planned state for a preview; null when absent or not observed after acknowledgment."},
+          "verification": {"enum": ["verified", "acknowledged"], "description": "Evidence for a changed management IPv4 apply."}
         },
         "if": {"properties": {"dry_run": {"const": true}}},
         "then": {"required": ["would_change"], "properties": {"changed": {"const": false}}},
@@ -89,12 +90,15 @@
         "items": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["code", "message", "ports"],
+          "required": ["code", "message"],
           "properties": {
-            "code": {"enum": ["live_port_change", "management_uplink_override", "protected_port_change", "protected_port_override"]},
+            "code": {"enum": ["live_port_change", "management_uplink_override", "protected_port_change", "protected_port_override", "management_ipv4_reconnect"]},
             "message": {"type": "string"},
             "ports": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}
-          }
+          },
+          "if": {"properties": {"code": {"const": "management_ipv4_reconnect"}}},
+          "then": {"not": {"required": ["ports"]}},
+          "else": {"required": ["ports"]}
         }
       }
     }

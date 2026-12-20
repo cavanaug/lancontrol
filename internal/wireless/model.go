@@ -31,19 +31,28 @@ type Device struct {
 }
 
 type Capabilities struct {
-	Bands          []Band `json:"bands"`
-	WLANs          bool   `json:"wlans"`
-	Radios         bool   `json:"radios"`
-	Clients        bool   `json:"clients"`
-	Neighbors      bool   `json:"neighbors"`
-	Survey         bool   `json:"survey"`
-	Scan           bool   `json:"active_scan"`
-	WLANWrite      bool   `json:"wlan_write"`
-	RadioWrite     bool   `json:"radio_write"`
-	PPSK           bool   `json:"ppsk"`
-	CredentialVLAN bool   `json:"credential_vlan"`
-	Rotate         bool   `json:"rotate_credentials"`
-	ChangeSetWrite bool   `json:"change_set_write,omitempty"`
+	Bands             []Band                     `json:"bands"`
+	WLANs             bool                       `json:"wlans"`
+	Radios            bool                       `json:"radios"`
+	Clients           bool                       `json:"clients"`
+	Neighbors         bool                       `json:"neighbors"`
+	Survey            bool                       `json:"survey"`
+	Scan              bool                       `json:"active_scan"`
+	WLANWrite         bool                       `json:"wlan_write"`
+	RadioWrite        bool                       `json:"radio_write"`
+	PPSK              bool                       `json:"ppsk"`
+	CredentialVLAN    bool                       `json:"credential_vlan"`
+	Rotate            bool                       `json:"rotate_credentials"`
+	ChangeSetWrite    bool                       `json:"change_set_write,omitempty"`
+	Regulatory        bool                       `json:"regulatory,omitempty"`
+	RegulatoryWrite   bool                       `json:"regulatory_write,omitempty"`
+	RadioCapabilities map[string]RadioCapability `json:"radio_capabilities,omitempty"`
+}
+
+type RadioCapability struct {
+	RadioWrite         bool  `json:"radio_write"`
+	ActiveScan         bool  `json:"active_scan"`
+	ScanFrequenciesMHz []int `json:"scan_frequencies_mhz,omitempty"`
 }
 
 type Credential struct {
@@ -120,6 +129,11 @@ type Channel struct {
 	Disabled      bool     `json:"disabled"`
 	NoIR          bool     `json:"no_initiating_radiation"`
 	DFS           bool     `json:"dfs"`
+	NoHT40Plus    bool     `json:"no_ht40_plus,omitempty"`
+	NoHT40Minus   bool     `json:"no_ht40_minus,omitempty"`
+	No80MHz       bool     `json:"no_80_mhz,omitempty"`
+	No160MHz      bool     `json:"no_160_mhz,omitempty"`
+	DFSState      string   `json:"dfs_state,omitempty"`
 }
 
 type Client struct {
@@ -152,15 +166,16 @@ type Survey struct {
 }
 
 type Scan struct {
-	Observer     string     `json:"observer,omitempty"`
-	RadioID      string     `json:"radio_id,omitempty"`
-	Started      time.Time  `json:"started"`
-	Finished     time.Time  `json:"finished"`
-	Cached       bool       `json:"cached"`
-	Complete     bool       `json:"complete"`
-	RequestedMHz []int      `json:"requested_mhz,omitempty"`
-	ObservedMHz  []int      `json:"observed_mhz,omitempty"`
-	Neighbors    []Neighbor `json:"neighbors"`
+	Observer              string     `json:"observer,omitempty"`
+	RadioID               string     `json:"radio_id,omitempty"`
+	Started               time.Time  `json:"started"`
+	Finished              time.Time  `json:"finished"`
+	Cached                bool       `json:"cached"`
+	Complete              bool       `json:"complete"`
+	OperatingFrequencyMHz *int       `json:"operating_frequency_mhz,omitempty"`
+	RequestedMHz          []int      `json:"requested_mhz,omitempty"`
+	ObservedMHz           []int      `json:"observed_mhz,omitempty"`
+	Neighbors             []Neighbor `json:"neighbors"`
 }
 
 type RadioUpdate struct {
@@ -170,29 +185,54 @@ type RadioUpdate struct {
 	TxPowerDBm *int   `json:"tx_power_dbm,omitempty"`
 }
 
+type RadioOperating struct {
+	Channel            int `json:"channel"`
+	FrequencyMHz       int `json:"frequency_mhz"`
+	WidthMHz           int `json:"width_mhz"`
+	CenterFrequencyMHz int `json:"center_frequency_mhz,omitempty"`
+}
+
+type Regulatory struct {
+	ConfiguredCountries map[string]string `json:"configured_countries"`
+	EffectiveCountry    string            `json:"effective_country,omitempty"`
+	PHYCountries        map[string]string `json:"phy_countries,omitempty"`
+}
+
+type RegulatoryUpdate struct {
+	Country string `json:"country"`
+}
+
 const (
-	CreateWLAN  = "wlan.create"
-	UpdateWLAN  = "wlan.update"
-	DeleteWLAN  = "wlan.delete"
-	RotateWLAN  = "wlan.rotate-credentials"
-	UpdateRadio = "radio.update"
+	CreateWLAN       = "wlan.create"
+	UpdateWLAN       = "wlan.update"
+	DeleteWLAN       = "wlan.delete"
+	RotateWLAN       = "wlan.rotate-credentials"
+	UpdateRadio      = "radio.update"
+	UpdateRegulatory = "regulatory.update"
 )
 
 type Mutation struct {
-	Version   int          `json:"api_version"`
-	Operation string       `json:"operation"`
-	SSID      string       `json:"ssid,omitempty"`
-	WLAN      *WLAN        `json:"wlan,omitempty"`
-	Radio     *RadioUpdate `json:"radio,omitempty"`
+	Version    int               `json:"api_version"`
+	Operation  string            `json:"operation"`
+	SSID       string            `json:"ssid,omitempty"`
+	WLAN       *WLAN             `json:"wlan,omitempty"`
+	Radio      *RadioUpdate      `json:"radio,omitempty"`
+	Regulatory *RegulatoryUpdate `json:"regulatory,omitempty"`
 }
 
 type Change struct {
-	Resource                   string   `json:"resource"`
-	Changed                    bool     `json:"changed"`
-	Applied                    bool     `json:"applied"`
-	SavedConfigurationVerified bool     `json:"saved_configuration_verified,omitempty"`
-	Verification               string   `json:"verification,omitempty"`
-	Steps                      []string `json:"steps,omitempty"`
+	Resource                   string          `json:"resource"`
+	Changed                    bool            `json:"changed"`
+	Applied                    bool            `json:"applied"`
+	SavedConfigurationVerified bool            `json:"saved_configuration_verified,omitempty"`
+	Verification               string          `json:"verification,omitempty"`
+	Steps                      []string        `json:"steps,omitempty"`
+	Proposed                   *RadioUpdate    `json:"proposed,omitempty"`
+	OperatingBefore            *RadioOperating `json:"operating_before,omitempty"`
+	OperatingAfter             *RadioOperating `json:"operating_after,omitempty"`
+	ProposedCountry            string          `json:"proposed_country,omitempty"`
+	DFSCACRequired             bool            `json:"dfs_cac_required,omitempty"`
+	AssociatedStations         *int            `json:"associated_stations,omitempty"`
 }
 
 // Failure is safe to serialize. A driver must translate native errors rather
@@ -231,6 +271,9 @@ type WLANPassphraseReader interface {
 type RadioReader interface {
 	Radios(context.Context) ([]Radio, error)
 }
+type RegulatoryReader interface {
+	Regulatory(context.Context) (Regulatory, error)
+}
 type ClientReader interface {
 	Clients(context.Context) ([]Client, error)
 }
@@ -241,7 +284,7 @@ type SurveyReader interface {
 	Survey(context.Context) ([]Survey, error)
 }
 type Scanner interface {
-	Scan(context.Context, string) (Scan, error)
+	Scan(context.Context, string, ...int) (Scan, error)
 }
 type Mutator interface {
 	Mutate(context.Context, Mutation, bool) (Change, error)

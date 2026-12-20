@@ -74,6 +74,17 @@ func Origin(target string, allowHTTP bool) (*url.URL, error) {
 	return origin, nil
 }
 
+// WithAddress keeps the authenticated origin's transport and port when a
+// management address changes. The caller still verifies the device identity.
+func WithAddress(origin *url.URL, address string) string {
+	next := *origin
+	next.Host = address
+	if port := origin.Port(); port != "" {
+		next.Host = net.JoinHostPort(address, port)
+	}
+	return next.String()
+}
+
 func Client(shortConnections bool) (*http.Client, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {

@@ -1,13 +1,84 @@
 package trendnetrest
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 )
+
+func TestStockManagementIPv4ApplyKeepsNativeFields(t *testing.T) {
+	models := append([]draftFixtureModel{{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}}, draftFixtureModels...)
+	for _, model := range models {
+		if model.protocol == "" {
+			continue
+		}
+		t.Run(model.model, func(t *testing.T) {
+			p := withFixtureWriteDigest(profileForFixture(t, model))
+			overrides := model.overrides(t)
+			overrides["/"] = loginPage + fmt.Sprintf(`<script src="%s"></script>`, p.writeBundle.path)
+			var mu sync.Mutex
+			mode, mask, gateway, writes := "static", "255.255.255.0", "192.0.2.1", 0
+			target, _ := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				switch r.URL.Path {
+				case p.writeBundle.path:
+					fmt.Fprint(w, fixtureBundle)
+				case managementIPv4Path:
+					fmt.Fprintf(w, `{"restful_res":{"errCode":0,"mgmtInterface":{"vlanID":1,"configuration":%q,"IP":"192.0.2.20","submask":%q,"defaultGateway":%q,"dns1IP":"192.0.2.53","dns2IP":"0.0.0.0","uplinkPort":"1","dhcpOption43":"","dnsSuffix":"fixture.example"}}}`, mode, mask, gateway)
+				case managementIPv4Path + "_autosave":
+					writes++
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+						r.Method != http.MethodPatch || r.Header.Get("Authorization") != "Bearer fixture-token" {
+						t.Errorf("invalid authenticated management PATCH: %v", err)
+					}
+					mode, mask, gateway = "static", "255.255.255.128", "192.0.2.2"
+					if writes == 2 {
+						mode = "dhcp"
+					}
+					want := map[string]any{"vlanID": float64(1), "configuration": mode, "IP": "192.0.2.20",
+						"submask": mask, "defaultGateway": gateway, "dns1IP": "192.0.2.53", "dns2IP": "0.0.0.0"}
+					if !reflect.DeepEqual(body, want) {
+						t.Errorf("body = %v, want %v", body, want)
+					}
+					fmt.Fprint(w, `{"restful_res":{"errCode":0}}`)
+				default:
+					return false
+				}
+				return true
+			})
+			connection, err := connect(t.Context(), target, true, credentials(t), []profile{p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Close()
+			for _, intent := range []*switches.ManagementIPv4Intent{
+				{Address: new("192.0.2.20/25"), Gateway: new("192.0.2.2")},
+				{Mode: new(switches.IPv4DHCP)},
+			} {
+				got, err := connection.Mutate(t.Context(), switches.Mutation{
+					Resource: "management_ipv4", Action: "update", ManagementIPv4: intent,
+				}, true)
+				if err != nil || !got.Changed || got.Verification != "verified" {
+					t.Fatalf("apply = %+v, %v", got, err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if writes != 2 {
+				t.Fatalf("writes = %d, want 2", writes)
+			}
+		})
+	}
+}
 
 func TestStockManagementIPv4Preview(t *testing.T) {
 	models := append([]draftFixtureModel{{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}}, draftFixtureModels...)

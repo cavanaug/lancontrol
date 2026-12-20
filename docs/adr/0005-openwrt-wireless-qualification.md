@@ -88,11 +88,15 @@ decoded from `iw` 6.17 VHT, HE 6 GHz and EHT operation fields. Missing or
 ambiguous native values stay unset. The lab read reported both PHY MACs
 and widths for 25 of 27 cached neighbors.
 
-Limit radio writes to idle, country-unset `radio1`, fixed channels
-36/40/44/48, HE20/40/80, and positive fixed power within the measured
-kernel limits on every constituent channel. Recheck those limits and
-station presence under the device lock. Reject DFS, no-IR and disabled
-channels.
+The original radio write qualification covered country-unset `radio1`,
+fixed channels 36/40/44/48, and HE20/40/80. The writer also supports
+fixed-channel HT/HE 20/40 MHz on `radio0`. The stock GL-MT6000 scripts
+choose the upper secondary channel below channel 7 and the lower
+secondary channel otherwise unless HT40+ or HT40- is explicit. Check
+both frequencies, directional restrictions, and the requested fixed
+power against the kernel, and repeat the checks under the device lock.
+Associated-station counts are advisory. The `radio0` writer is covered
+by fixtures and a hardware preview; a hardware apply is still unverified.
 
 The regular transport uses the existing Scrapligo-framed session. A private
 write script uses a noninteractive, host-key-verified SSH exec channel. The

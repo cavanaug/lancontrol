@@ -2,6 +2,7 @@ package openwrt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -43,7 +44,12 @@ type radioFixture struct {
 	config, saved       string
 	runtime, iw, actual string
 	channels            string
+	appliedIW           string
+	dfsStatus           string
+	regulatory          string
+	appliedRegulatory   string
 	stations            map[string]string
+	stationError        error
 	commands            []string
 	stationChecks       int
 	beforeRead          func(*radioFixture)
@@ -60,9 +66,9 @@ func newRadioFixture(t *testing.T) (*Device, *radioFixture) {
 		writeStatus: "committed",
 	}
 	return &Device{
-		session:           f,
-		identity:          wireless.Device{Board: "glinet,gl-mt6000", Firmware: "25.12.6 r33311-981c978eff"},
-		radioWriteCapable: true,
+		session:          f,
+		identity:         wireless.Device{Board: "glinet,gl-mt6000", Firmware: "25.12.6 r33311-981c978eff"},
+		radioWriteRadios: map[string]bool{"radio0": true, "radio1": true},
 	}, f
 }
 
@@ -87,9 +93,15 @@ func (f *radioFixture) Read(_ context.Context, label, command string) (string, e
 		return f.iw, nil
 	case "regulatory channel restrictions":
 		return f.channels, nil
-	case "radio mutation station check":
+	case "effective regulatory domain":
+		return f.regulatory, nil
+	case "regulatory country list":
+		return `{"results":[{"code":"US"}]}`, nil
+	case "radio radar check":
+		return f.dfsStatus, nil
+	case "radio mutation station count":
 		f.stationChecks++
-		return f.stations[command], nil
+		return f.stations[command], f.stationError
 	case "radio mutation transmit power":
 		if f.actual == "" {
 			return "\ttxpower 23.00 dBm\n", nil
@@ -102,12 +114,22 @@ func (f *radioFixture) Read(_ context.Context, label, command string) (string, e
 }
 
 func (f *radioFixture) RunTransaction(ctx context.Context, label, bootID, command string, verify func(context.Context, string)) (string, error) {
-	if label != "radio mutation apply" || bootID != mutationBootID {
+	if (label != "radio mutation apply" && label != "regulatory apply") || bootID != mutationBootID {
 		f.t.Fatalf("unexpected private operation: %q", label)
 	}
 	f.writeCommand = command
-	if f.writeStatus == "committed" {
-		f.iw = strings.ReplaceAll(f.iw, "36 (5180 MHz), width: 80 MHz", "40 (5200 MHz), width: 40 MHz")
+	if f.writeStatus == "committed" && f.appliedRegulatory != "" {
+		f.regulatory = f.appliedRegulatory
+	}
+	if f.writeStatus == "committed" && f.appliedIW != "" {
+		f.iw = f.appliedIW
+	} else if f.writeStatus == "committed" {
+		if strings.Contains(command, `"radio1", "channel", "40"`) {
+			f.iw = strings.ReplaceAll(f.iw, "36 (5180 MHz)", "40 (5200 MHz)")
+		}
+		if strings.Contains(command, `"radio1", "htmode", "HE40"`) {
+			f.iw = strings.ReplaceAll(f.iw, "width: 80 MHz, center1: 5210", "width: 40 MHz, center1: 5190")
+		}
 	}
 	if f.writeError == nil {
 		verify(ctx, f.writeStatus)
@@ -124,6 +146,64 @@ func fixtureUpdateRadio(channel, width, power *int) wireless.Mutation {
 	}
 }
 
+func TestRadio0ChangesChannelWidthAndPowerWithClients(t *testing.T) {
+	d, f := newRadioFixture(t)
+	f.config = strings.Replace(f.config, `"htmode":"HE20"`, `"htmode":"HT20","country":"US"`, 1)
+	f.channels = `	* 2432 MHz [5] (20.0 dBm)
+	* 2452 MHz [9] (18.0 dBm)
+	* 2462 MHz [11] (20.0 dBm)`
+	f.saved = strings.Replace(f.config, `"channel":"11","htmode":"HT20"`, `"channel":"5","htmode":"HT40","txpower":"17"`, 1)
+	f.appliedIW = strings.Replace(f.iw, "11 (2462 MHz), width: 20 MHz, center1: 2462 MHz", "5 (2432 MHz), width: 40 MHz, center1: 2442 MHz", 1)
+	f.actual = "\ttxpower 17.00 dBm\n"
+	f.stations["LC_ALL=C iw dev phy0-ap0 station dump"] = "Station 02:00:00:00:00:01 (on phy0-ap0)"
+	request := fixtureUpdateRadio(new(5), new(40), new(17))
+	request.Radio.ID = "radio0"
+	for _, apply := range []bool{false, true} {
+		got, err := d.Mutate(t.Context(), request, apply)
+		if err != nil || !got.Changed || got.Applied != apply || got.Proposed == nil || got.Proposed.ID != "radio0" ||
+			got.AssociatedStations == nil || *got.AssociatedStations != 1 || (f.writeCommand != "") != apply {
+			t.Fatalf("apply=%t: %+v, %v", apply, got, err)
+		}
+	}
+	if !strings.Contains(f.writeCommand, `"radio0", "htmode", "HT40"`) || strings.Contains(f.writeCommand, `c.set("wireless", "radio1"`) {
+		t.Fatal("the transaction must preserve HT mode and edit only radio0")
+	}
+}
+
+func TestRadio0RejectsInvalid40MHzCombination(t *testing.T) {
+	for _, flag := range []string{"(no IR)", "(no HT40-)", ""} {
+		t.Run("secondary "+flag, func(t *testing.T) {
+			d, f := newRadioFixture(t)
+			f.channels = `	* 2432 MHz [5] (20.0 dBm)
+	* 2452 MHz [9] (18.0 dBm) ` + flag
+			request := fixtureUpdateRadio(new(5), new(40), new(17))
+			if flag == "" {
+				request.Radio.TxPowerDBm = new(19)
+			}
+			request.Radio.ID = "radio0"
+			_, err := d.Mutate(t.Context(), request, true)
+			assertMutationCode(t, err, "unsupported")
+			if f.writeCommand != "" {
+				t.Fatal("disallowed 40 MHz block reached the write path")
+			}
+		})
+	}
+}
+
+func TestRadio0CanWriteWidthAfterCoexistenceFallback(t *testing.T) {
+	d, f := newRadioFixture(t)
+	f.config = strings.Replace(f.config, `"htmode":"HE20"`, `"htmode":"HE40"`, 1)
+	f.saved = radioFixtureConfig
+	f.channels = `	* 2442 MHz [7] (20.0 dBm)
+	* 2462 MHz [11] (20.0 dBm)`
+	request := fixtureUpdateRadio(nil, new(20), nil)
+	request.Radio.ID = "radio0"
+	got, err := d.Mutate(t.Context(), request, true)
+	if err != nil || !got.Changed || !got.Applied || !strings.Contains(f.writeCommand, `"radio0", "htmode", "HE20"`) {
+		t.Fatalf("change from coexistence fallback = %+v, %v", got, err)
+	}
+}
+
 func TestRadioMutationPreviewAndNoOp(t *testing.T) {
 	d, f := newRadioFixture(t)
 	change, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(40), new(20), new(19)), false)
@@ -136,20 +216,94 @@ func TestRadioMutationPreviewAndNoOp(t *testing.T) {
 	}
 }
 
+func TestRadioMutationNoOpWhileStationsAreAssociated(t *testing.T) {
+	d, f := newRadioFixture(t)
+	f.stations["LC_ALL=C iw dev phy1-ap1 station dump"] = "Station 02:00:00:00:00:01 (on phy1-ap1)"
+	for _, apply := range []bool{false, true} {
+		change, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(36), new(80), nil), apply)
+		if err != nil || change.Changed || change.Applied || change.Verification == "" ||
+			f.writeCommand != "" || f.stationChecks != 0 {
+			t.Fatalf("apply=%t, no-op = %+v, %v; station checks = %d", apply, change, err, f.stationChecks)
+		}
+	}
+}
+
+func TestRadioMutationPreviewsAndAppliesWithStations(t *testing.T) {
+	for _, tc := range []struct {
+		name, proposed string
+		request        wireless.Mutation
+		old, saved     string
+	}{
+		{
+			name: "channel only", proposed: `{"id":"radio1","channel":40,"width_mhz":80,"tx_power_dbm":18}`,
+			request: fixtureUpdateRadio(new(40), nil, nil), old: `"channel":"36"`, saved: `"channel":"40"`,
+		},
+		{
+			name: "power only", proposed: `{"id":"radio1","channel":36,"width_mhz":80,"tx_power_dbm":17}`,
+			request: fixtureUpdateRadio(nil, nil, new(17)), old: `"txpower":"18"`, saved: `"txpower":"17"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, f := newRadioFixture(t)
+			f.config = strings.Replace(f.config, `"htmode":"HE80"`, `"htmode":"HE80","txpower":"18"`, 1)
+			f.saved = strings.Replace(f.config, tc.old, tc.saved, 1)
+			f.actual = "\ttxpower 17.00 dBm\n"
+			f.stations["LC_ALL=C iw dev phy1-ap0 station dump"] = "Station 02:00:00:00:00:01 (on phy1-ap0)\n\tinactive time:\t0 ms"
+			change, err := d.Mutate(t.Context(), tc.request, false)
+			if err != nil || !change.Changed || change.Applied || f.writeCommand != "" || f.stationChecks != 2 {
+				t.Fatalf("busy preview = %+v, %v; station checks = %d", change, err, f.stationChecks)
+			}
+			body, err := json.Marshal(change)
+			if err != nil || !strings.Contains(string(body), `"proposed":`+tc.proposed) ||
+				!strings.Contains(string(body), `"associated_stations":1`) ||
+				strings.Contains(string(body), "02:00:00:00:00:01") {
+				t.Fatalf("preview response = %s, %v", body, err)
+			}
+			change, err = d.Mutate(t.Context(), tc.request, true)
+			if err != nil || !change.Changed || !change.Applied || !change.SavedConfigurationVerified || change.Verification == "" ||
+				change.AssociatedStations == nil || *change.AssociatedStations != 1 || f.writeCommand == "" {
+				t.Fatalf("apply with stations = %+v, %v", change, err)
+			}
+		})
+	}
+}
+
+func TestRadioMutationOmitsUnavailableAdvisoryCount(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unrecognized output", nil},
+		{"station dump failed", errors.New("fixture station read failure")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, f := newRadioFixture(t)
+			f.stations["LC_ALL=C iw dev phy1-ap0 station dump"] = "Station 02:00:00:00:00:01 (on phy1-ap0)"
+			f.stations["LC_ALL=C iw dev phy1-ap1 station dump"] = "unexpected output"
+			f.stationError = tc.err
+			f.saved = strings.ReplaceAll(strings.ReplaceAll(f.config, `"channel":"36"`, `"channel":"40"`), `"HE80"`, `"HE40"`)
+			for _, apply := range []bool{false, true} {
+				change, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(40), new(40), nil), apply)
+				if err != nil || !change.Changed || change.Applied != apply || change.AssociatedStations != nil ||
+					(f.writeCommand != "") != apply {
+					t.Fatalf("apply=%t: change = %+v, %v", apply, change, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRadioMutationRejectsUnqualifiedStateAndRequests(t *testing.T) {
 	for _, tt := range []struct {
 		name, code string
 		modify     func(*Device, *radioFixture, *wireless.RadioUpdate)
 	}{
 		{"firmware", "unsupported", func(d *Device, _ *radioFixture, _ *wireless.RadioUpdate) { d.identity.Firmware += " modified" }},
-		{"radio0", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.ID = "radio0" }},
+		{"unqualified radio", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.ID = "radio2" }},
 		{"auto target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.Channel = new(0) }},
 		{"DFS target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.Channel = new(52) }},
 		{"160 MHz target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.WidthMHz = new(160) }},
 		{"zero-power target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.TxPowerDBm = new(0) }},
-		{"country set", "unsupported", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
-			f.config = strings.Replace(f.config, `"band":"5g"`, `"band":"5g","country":"US"`, 1)
-		}},
 		{"auto saved", "unsupported", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
 			f.config = strings.Replace(f.config, `"channel":"36"`, `"channel":"auto"`, 1)
 		}},
@@ -157,19 +311,19 @@ func TestRadioMutationRejectsUnqualifiedStateAndRequests(t *testing.T) {
 			f.config = strings.Replace(f.config, `"HE80"`, `"VHT80"`, 1)
 		}},
 		{"no IR secondary", "unsupported", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
-			f.channels = strings.Replace(f.channels, `[48] (23.0 dBm)`, `[48] (23.0 dBm) (no IR)`, 1)
+			f.channels = strings.Replace(f.channels, `[36] (23.0 dBm)`, `[36] (23.0 dBm) (no IR)`, 1)
 		}},
 		{"disabled secondary", "unsupported", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
 			f.channels = strings.Replace(f.channels, `[36] (23.0 dBm)`, `[36] (disabled)`, 1)
 		}},
 		{"radar secondary", "unsupported", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
-			f.channels = strings.Replace(f.channels, `[40] (23.0 dBm)`, `[40] (23.0 dBm) (radar detection)`, 1)
+			f.channels = strings.Replace(f.channels, `[40] (23.0 dBm)`, "[40] (23.0 dBm) (radar detection)\n\t\t DFS state: unavailable", 1)
 		}},
 		{"secondary power", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) {
 			req.Channel, req.WidthMHz, req.TxPowerDBm = new(48), new(40), new(21)
 		}},
 		{"pending UCI", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) { f.config = "stale" }},
-		{"operating channel mismatch", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
+		{"inconsistent operating channel block", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
 			f.iw = strings.ReplaceAll(f.iw, "36 (5180 MHz)", "52 (5260 MHz)")
 		}},
 		{"unreported PHY interface", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
@@ -178,8 +332,9 @@ func TestRadioMutationRejectsUnqualifiedStateAndRequests(t *testing.T) {
 		{"unsafe interface", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
 			f.runtime = strings.Replace(f.runtime, "phy1-ap0", "x;bad", 1)
 		}},
-		{"active station", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
-			f.stations["LC_ALL=C iw dev phy1-ap1 station dump"] = "Station 02:00:00:00:00:01 (on phy1-ap1)"
+		{"mesh topology", "conflict", func(_ *Device, f *radioFixture, _ *wireless.RadioUpdate) {
+			f.iw = strings.Replace(f.iw, "type AP", "type mesh point", 1)
+			f.runtime = strings.Replace(f.runtime, `"ifname":"phy1-ap0","mode":"ap"`, `"ifname":"phy1-ap0","mode":"mesh"`, 1)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,8 +354,10 @@ func TestRadioMutationChecksFreshStateAndVerifiesAppliedFields(t *testing.T) {
 	d, f := newRadioFixture(t)
 	f.saved = strings.ReplaceAll(strings.ReplaceAll(f.config, `"channel":"36"`, `"channel":"40"`), `"HE80"`, `"HE40","txpower":"18"`)
 	f.actual = "\ttxpower 18.00 dBm\n"
+	f.stations["LC_ALL=C iw dev phy1-ap1 station dump"] = "Station 02:00:00:00:00:01 (on phy1-ap1)"
 	change, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(40), new(40), new(18)), true)
-	if err != nil || !change.Changed || !change.Applied || change.Verification == "" || f.stationChecks != 4 {
+	if err != nil || !change.Changed || !change.Applied || change.Verification == "" ||
+		change.AssociatedStations == nil || *change.AssociatedStations != 1 || f.stationChecks != 2 {
 		t.Fatalf("apply = %+v, %v; station checks = %d", change, err, f.stationChecks)
 	}
 	syntax := exec.Command("sh", "-n")
@@ -209,7 +366,7 @@ func TestRadioMutationChecksFreshStateAndVerifiesAppliedFields(t *testing.T) {
 		t.Fatalf("invalid transaction shell: %s, %v", out, err)
 	}
 	for _, text := range []string{
-		"/var/lock/wifictl-wireless", "station dump", "commit wireless", "/sbin/wifi reload",
+		"/var/lock/wifictl-wireless", "commit wireless", "/sbin/wifi reload",
 		`"radio1", "channel", "40"`, `"radio1", "htmode", "HE40"`, `"radio1", "txpower", "18"`,
 	} {
 		if !strings.Contains(f.writeCommand, text) {
@@ -221,9 +378,9 @@ func TestRadioMutationChecksFreshStateAndVerifiesAppliedFields(t *testing.T) {
 	}
 }
 
-func TestRadioMutationRejectsLastMinuteStationAndReportsUncertainWrite(t *testing.T) {
+func TestRadioMutationReportsPreWriteConflictsAndUncertainWrites(t *testing.T) {
 	for status, want := range map[string]string{
-		"busy": "conflict", "stale": "conflict", "stations": "conflict",
+		"busy": "conflict", "stale": "conflict",
 		"reload_failed": "apply_uncertain", "committed": "apply_uncertain", "": "apply_uncertain",
 	} {
 		t.Run(status, func(t *testing.T) {
@@ -241,25 +398,26 @@ func TestRadioMutationRejectsLastMinuteStationAndReportsUncertainWrite(t *testin
 	}
 }
 
-func TestRadioMutationRechecksStationsInFreshPlan(t *testing.T) {
+func TestRadioMutationRechecksTopologyInFreshPlan(t *testing.T) {
 	d, f := newRadioFixture(t)
+	reads := 0
 	f.beforeRead = func(f *radioFixture) {
-		if f.stationChecks == 2 {
-			f.stations["LC_ALL=C iw dev phy1-ap1 station dump"] = "Station 02:00:00:00:00:01"
+		reads++
+		if reads == 2 {
+			f.iw = strings.Replace(f.iw, "type AP", "type managed", 1)
 		}
 	}
 	_, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(40), nil, nil), true)
 	assertMutationCode(t, err, "conflict")
-	if f.writeCommand != "" || f.stationChecks != 4 {
-		t.Fatalf("fresh plan did not check every station dump before apply: %d checks", f.stationChecks)
+	if f.writeCommand != "" || reads != 2 {
+		t.Fatalf("fresh plan did not stop for a topology change: %d reads", reads)
 	}
 }
 
 func TestRadioMutationScriptRejectsChangedStateUnderLock(t *testing.T) {
 	for _, tt := range []struct {
-		name, status, channels, station, iw, afterStageIW string
+		name, status, channels, iw, afterStageIW string
 	}{
-		{name: "station appears", status: "stations\n", station: "Station 02:00:00:00:00:01"},
 		{name: "channel becomes restricted", status: "stale\n",
 			channels: strings.Replace(radioFixtureChannels, "5200 MHz [40] (23.0 dBm)", "5200 MHz [40] (23.0 dBm) (no IR)", 1)},
 		{name: "AP mode changed", status: "stale\n", iw: strings.Replace(radioFixtureIW, "type AP", "type managed", 1)},
@@ -269,13 +427,17 @@ func TestRadioMutationScriptRejectsChangedStateUnderLock(t *testing.T) {
 		{name: "width changed after staging", afterStageIW: strings.Replace(radioFixtureIW, "width: 80 MHz", "width: 40 MHz", 1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			testRadioMutationScript(t, tt.status, tt.channels, tt.station, tt.iw, tt.afterStageIW)
+			testRadioMutationScript(t, tt.status, tt.channels, "", tt.iw, tt.afterStageIW)
 		})
 	}
 }
 
 func TestRadioMutationScriptCommitsWithUnchangedLiveState(t *testing.T) {
 	testRadioMutationScript(t, "committed\n", "", "", "", "")
+}
+
+func TestRadioMutationScriptCommitsWithAssociatedStations(t *testing.T) {
+	testRadioMutationScript(t, "committed\n", "", "Station 02:00:00:00:00:01 (on phy1-ap1)\n\tinactive time:\t0 ms", "", "")
 }
 
 func testRadioMutationScript(t *testing.T, status, channels, station, iw, afterStageIW string) {
@@ -287,7 +449,7 @@ func testRadioMutationScript(t *testing.T, status, channels, station, iw, afterS
 		iw = radioFixtureIW
 	}
 	d, f := newRadioFixture(t)
-	f.writeStatus = "stations"
+	f.writeStatus = "stale"
 	_, err := d.Mutate(t.Context(), fixtureUpdateRadio(new(40), nil, nil), true)
 	assertMutationCode(t, err, "conflict")
 

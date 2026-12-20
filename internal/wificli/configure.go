@@ -89,12 +89,20 @@ func (s *console) commit(ctx context.Context, apply bool) error {
 	}
 	if apply {
 		s.draft, s.configuring = nil, false
-	} else if err := describeChange(s.out, "Preview", *s.draft); err != nil {
-		return err
+	} else {
+		description := *s.draft
+		if change.Proposed != nil {
+			description.Radio = change.Proposed
+		}
+		if err := describeChange(s.out, "Preview", description); err != nil {
+			return err
+		}
 	}
 	switch {
 	case !change.Changed:
 		fmt.Fprintln(s.out, "No changes needed.")
+	case change.Verification == "dfs_cac_pending":
+		fmt.Fprintln(s.out, "Settings saved; the radio is checking for radar before it can operate.")
 	case apply:
 		fmt.Fprintln(s.out, "Change committed.")
 	default:
@@ -102,6 +110,15 @@ func (s *console) commit(ctx context.Context, apply bool) error {
 	}
 	for _, step := range change.Steps {
 		fmt.Fprintln(s.out, " -", step)
+	}
+	if !apply && change.DFSCACRequired {
+		fmt.Fprintln(s.out, "The requested channel requires a DFS radar check before operation.")
+	}
+	if !apply && change.OperatingBefore != nil {
+		fmt.Fprintf(s.out, "Operating before change: channel %d, %d MHz wide.\n", change.OperatingBefore.Channel, change.OperatingBefore.WidthMHz)
+	}
+	if change.AssociatedStations != nil && *change.AssociatedStations > 0 {
+		fmt.Fprintf(s.out, "Associated stations before change: %d. Clients may briefly disconnect and reassociate.\n", *change.AssociatedStations)
 	}
 	return nil
 }

@@ -32,7 +32,44 @@
         "ppsk": {"type": "boolean"},
         "credential_vlan": {"type": "boolean"},
         "rotate_credentials": {"type": "boolean"},
-        "change_set_write": {"type": "boolean"}
+        "change_set_write": {"type": "boolean"},
+        "regulatory": {"type": "boolean"},
+        "regulatory_write": {"type": "boolean"},
+        "radio_capabilities": {
+          "type": "object",
+          "description": "Qualified operations by exact radio ID. Apply and scan still check live prerequisites.",
+          "additionalProperties": {"$ref": "#/$defs/radio_capability"}
+        }
+      }
+    },
+    "regulatory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configured_countries"],
+      "properties": {
+        "configured_countries": {
+          "type": "object",
+          "description": "Saved country by radio ID; a blank value means unset.",
+          "additionalProperties": {"type": "string", "pattern": "^(|00|[A-Z]{2})$"}
+        },
+        "effective_country": {"type": "string", "pattern": "^(00|[A-Z]{2})$"},
+        "phy_countries": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "pattern": "^(00|[A-Z]{2})$"}
+        }
+      }
+    },
+    "radio_capability": {
+      "type": "object",
+      "required": ["radio_write", "active_scan"],
+      "properties": {
+        "radio_write": {"type": "boolean"},
+        "active_scan": {"type": "boolean", "description": "An explicitly triggered scan is supported, subject to live prerequisites."},
+        "scan_frequencies_mhz": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1},
+          "description": "Qualified frequencies for a triggered scan."
+        }
       }
     },
     "instance": {
@@ -90,7 +127,12 @@
               "max_tx_power_dbm": {"type": "number"},
               "disabled": {"type": "boolean"},
               "no_initiating_radiation": {"type": "boolean"},
-              "dfs": {"type": "boolean"}
+              "dfs": {"type": "boolean"},
+              "no_ht40_plus": {"type": "boolean"},
+              "no_ht40_minus": {"type": "boolean"},
+              "no_80_mhz": {"type": "boolean"},
+              "no_160_mhz": {"type": "boolean"},
+              "dfs_state": {"enum": ["usable", "available", "unavailable"]}
             }
           }
         },
@@ -131,9 +173,29 @@
         "finished": {"type": "string", "format": "date-time"},
         "cached": {"type": "boolean"},
         "complete": {"type": "boolean"},
+        "operating_frequency_mhz": {"type": "integer", "minimum": 1},
         "requested_mhz": {"type": "array", "items": {"type": "integer"}},
         "observed_mhz": {"type": "array", "items": {"type": "integer"}},
         "neighbors": {"type": "array", "items": {"$ref": "#/$defs/neighbor"}}
+      }
+    },
+    "rf_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device", "radios"],
+      "properties": {
+        "device": {"$ref": "#/$defs/device"},
+        "radios": {"$ref": "#/$defs/radios"},
+        "survey": {"$ref": "#/$defs/survey_rows"},
+        "neighbors": {"$ref": "#/$defs/scan"},
+        "clients": {"$ref": "#/$defs/clients"},
+        "unavailable": {
+          "description": "Supported telemetry sections whose reads failed.",
+          "type": "array",
+          "items": {"enum": ["survey", "neighbors", "clients"]},
+          "minItems": 1,
+          "uniqueItems": true
+        }
       }
     },
     "survey": {
@@ -153,7 +215,37 @@
       "properties": {
         "resource": {"type": "string"}, "changed": {"type": "boolean"}, "applied": {"type": "boolean"},
         "saved_configuration_verified": {"type": "boolean"},
-        "verification": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}
+        "verification": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}},
+        "proposed_country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+        "dfs_cac_required": {"type": "boolean"},
+        "operating_before": {"$ref": "#/$defs/radio_operating"},
+        "operating_after": {"$ref": "#/$defs/radio_operating"},
+        "proposed": {
+          "type": "object",
+          "description": "Resolved radio settings, including values preserved from configuration. An omitted transmit power has no fixed configured value.",
+          "required": ["id", "channel", "width_mhz"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "channel": {"type": "integer", "minimum": 1},
+            "width_mhz": {"type": "integer", "minimum": 1},
+            "tx_power_dbm": {"type": "integer", "minimum": 0}
+          }
+        },
+        "associated_stations": {
+          "type": "integer", "minimum": 0,
+          "description": "Advisory count of observed station associations on the radio before a planned or attempted change."
+        }
+      }
+    },
+    "radio_operating": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "frequency_mhz", "width_mhz"],
+      "properties": {
+        "channel": {"type": "integer", "minimum": 1},
+        "frequency_mhz": {"type": "integer", "minimum": 1},
+        "width_mhz": {"type": "integer", "minimum": 1},
+        "center_frequency_mhz": {"type": "integer", "minimum": 1}
       }
     },
     "wlans": {"type": "array", "items": {"$ref": "#/$defs/wlan"}},

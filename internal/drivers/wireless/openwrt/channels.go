@@ -49,6 +49,14 @@ func parseChannelOptions(text string) []wireless.Channel {
 	for line := range strings.SplitSeq(text, "\n") {
 		match := phyChannelPattern.FindStringSubmatch(line)
 		if match == nil {
+			if last := len(channels) - 1; last >= 0 && channels[last].DFS {
+				if state, ok := strings.CutPrefix(strings.TrimSpace(line), "DFS state: "); ok {
+					switch state = firstField(state); state {
+					case "usable", "available", "unavailable":
+						channels[last].DFSState = state
+					}
+				}
+			}
 			continue
 		}
 		frequency, freqErr := strconv.Atoi(match[1])
@@ -63,6 +71,10 @@ func parseChannelOptions(text string) []wireless.Channel {
 			Disabled:     strings.Contains(flags, "disabled"),
 			NoIR:         strings.Contains(flags, "no ir"),
 			DFS:          strings.Contains(flags, "radar detection"),
+			NoHT40Plus:   strings.Contains(flags, "no ht40+"),
+			NoHT40Minus:  strings.Contains(flags, "no ht40-"),
+			No80MHz:      strings.Contains(flags, "no 80mhz") || strings.Contains(flags, "no 80 mhz"),
+			No160MHz:     strings.Contains(flags, "no 160mhz") || strings.Contains(flags, "no 160 mhz"),
 		}
 		if power := phyPowerPattern.FindStringSubmatch(flags); power != nil && !option.Disabled {
 			value, err := strconv.ParseFloat(power[1], 64)

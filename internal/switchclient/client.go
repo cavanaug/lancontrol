@@ -149,7 +149,7 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 		"ssh_cli_write":         s.SSHCLIWrite != nil,
 		"management_ipv4":       s.ManagementIPv4Read != nil,
 		"management_ipv4_plan":  s.ManagementIPv4Plan != nil,
-		"management_ipv4_write": false,
+		"management_ipv4_write": s.ManagementIPv4Write != nil,
 	}
 	// Optional capabilities are advertised only when present, so profiles
 	// unaffected by the addition keep their existing snapshot shape.

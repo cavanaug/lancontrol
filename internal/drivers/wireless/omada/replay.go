@@ -93,6 +93,7 @@ func (r *replay) WLANs(context.Context) ([]wireless.WLANState, error) { return r
 func (r *radioReplay) Capabilities(ctx context.Context) (wireless.Capabilities, error) {
 	caps, err := r.replay.Capabilities(ctx)
 	caps.Radios = true
+	caps.RadioCapabilities = map[string]wireless.RadioCapability{r.radio.ID: {}}
 	return caps, err
 }
 

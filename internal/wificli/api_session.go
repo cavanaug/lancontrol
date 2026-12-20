@@ -118,6 +118,7 @@ var wirelessMutationRoutes = []wirelessMutationRoute{
 	{"DELETE", "/wlans/{ssid}", wireless.DeleteWLAN, "", "ssid"},
 	{"PATCH", "/wlans/{ssid}/credentials", wireless.RotateWLAN, "wlan", "ssid"},
 	{"PATCH", "/radios/{id}", wireless.UpdateRadio, "radio", "id"},
+	{"PATCH", "/regulatory", wireless.UpdateRegulatory, "regulatory", ""},
 }
 
 func parseSessionMutation(method, path string, body json.RawMessage, force bool) (wireless.Mutation, error) {
@@ -127,6 +128,9 @@ func parseSessionMutation(method, path string, body json.RawMessage, force bool)
 	route, id, err := findWirelessMutationRoute(method, path)
 	if err != nil {
 		return wireless.Mutation{}, err
+	}
+	if route.operation == wireless.UpdateRegulatory {
+		return wireless.Mutation{}, wireless.Unsupported("regulatory changes require a standalone apply")
 	}
 	return route.mutation(id, body)
 }

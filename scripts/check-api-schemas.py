@@ -312,9 +312,10 @@ def check_wifictl(binary):
     contract = Contract("wifictl", binary)
     fixture = ROOT / "internal/drivers/wireless/omada/testdata/eap773-v2"
     target = ["--replay", fixture]
-    for operation in ("device", "capabilities", "wlans", "radios"):
+    for operation in ("device", "capabilities", "wlans", "radios", "rf"):
         contract.run(operation, target)
     contract.run("neighbors", target, error="unsupported")
+    contract.run("regulatory", target, error="unsupported")
     contract.run("scan", target, error="unsupported", radio_id="radio1")
     request = {"api_version": 1, "operation": "wlan.delete", "ssid": "Fixture"}
     route = {"resource": "wlans", "method": "DELETE"}

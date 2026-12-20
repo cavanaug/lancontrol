@@ -46,16 +46,23 @@ func counterSlots(values []uint64, fields int) bool {
 		!slices.ContainsFunc(values[count:], func(value uint64) bool { return value != 0 }))
 }
 
+type managementIPv4Data struct {
+	State   *int
+	VLAN    *int
+	Address []string `json:"ipStr"`
+	Mask    []string `json:"netmaskStr"`
+	Gateway []string `json:"gatewayStr"`
+}
+
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
-	var data struct {
-		State   *int
-		Address []string `json:"ipStr"`
-		Mask    []string `json:"netmaskStr"`
-		Gateway []string `json:"gatewayStr"`
-	}
-	if err := d.readData(ctx, "/IpSettingRpm.htm", "ip_ds", &data); err != nil {
+	var data managementIPv4Data
+	if err := d.readData(ctx, managementIPv4View, "ip_ds", &data); err != nil {
 		return switches.ManagementIPv4{}, err
 	}
+	return data.managementIPv4()
+}
+
+func (data managementIPv4Data) managementIPv4() (switches.ManagementIPv4, error) {
 	if data.State == nil || (*data.State != 0 && *data.State != 1) ||
 		len(data.Address) != 1 || len(data.Mask) != 1 || len(data.Gateway) != 1 {
 		return switches.ManagementIPv4{}, fmt.Errorf("invalid TP-Link management IPv4 layout")

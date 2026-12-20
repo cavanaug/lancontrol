@@ -26,7 +26,15 @@ func (m Mutation) Validate() error {
 	if m.Version != 1 {
 		return invalid("api_version must be 1")
 	}
+	if m.Regulatory != nil && m.Operation != UpdateRegulatory {
+		return invalid("country is only valid on a regulatory update")
+	}
 	switch m.Operation {
+	case UpdateRegulatory:
+		if m.Regulatory == nil || !ValidCountry(m.Regulatory.Country) || m.Radio != nil || m.WLAN != nil || m.SSID != "" {
+			return invalid("regulatory.update requires a two-letter uppercase country code")
+		}
+		return nil
 	case UpdateRadio:
 		if m.WLAN != nil || m.SSID != "" || m.Radio == nil || m.Radio.ID == "" {
 			return invalid("radio.update requires a radio id and settings")
@@ -98,9 +106,18 @@ func (w WLAN) validate(credentialsRequired bool) error {
 }
 
 func (m Mutation) CheckCapabilities(c Capabilities) error {
+	if m.Operation == UpdateRegulatory {
+		if !c.RegulatoryWrite {
+			return Unsupported("regulatory country changes are not qualified for this profile")
+		}
+		return nil
+	}
 	if m.Radio != nil {
 		if !c.RadioWrite {
 			return Unsupported("radio changes are not qualified for this profile")
+		}
+		if radio, ok := c.RadioCapabilities[m.Radio.ID]; ok && !radio.RadioWrite {
+			return Unsupported("radio changes are not qualified for this radio")
 		}
 		return nil
 	}
@@ -128,4 +145,8 @@ func (m Mutation) CheckCapabilities(c Capabilities) error {
 		}
 	}
 	return nil
+}
+
+func ValidCountry(country string) bool {
+	return len(country) == 2 && country[0] >= 'A' && country[0] <= 'Z' && country[1] >= 'A' && country[1] <= 'Z'
 }

@@ -32,6 +32,7 @@ func (d *Device) addWriteCapabilities(caps *wireless.Capabilities) {
 		caps.ChangeSetWrite = true
 		caps.PPSK = d.ppskCapable
 		caps.CredentialVLAN = d.credentialVLANCapable
+		caps.RegulatoryWrite = len(d.radioWriteRadios) == 2
 	}
 	d.addRadioWriteCapability(caps)
 }
@@ -93,6 +94,9 @@ func (d *Device) Mutate(ctx context.Context, req wireless.Mutation, apply bool) 
 	}
 	if req.Operation == wireless.UpdateRadio {
 		return d.mutateRadio(ctx, *req.Radio, apply)
+	}
+	if req.Operation == wireless.UpdateRegulatory {
+		return d.mutateRegulatory(ctx, *req.Regulatory, apply)
 	}
 	ssid, err := mutationSSID(req)
 	if err != nil {

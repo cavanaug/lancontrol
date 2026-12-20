@@ -318,12 +318,18 @@ type writeFixture struct {
 	portBasedMask        uint
 	igmpPage             string
 	identityPage         string
+	managementDHCP       bool
+	managementAddress    string
+	managementMask       string
+	managementGateway    string
+	rejectManagementRead bool
 }
 
 func newWriteFixture(t *testing.T) *writeFixture {
 	t.Helper()
 	f := &writeFixture{
 		mode: 1, pvid: 1, admin: 1, lag: 1,
+		managementAddress: "192.0.2.20", managementMask: "255.255.255.0", managementGateway: "192.0.2.1",
 		igmpPage:     `<script>var igmp_ds = {state:1,suppressionState:0,count:1,ipStr:[0xEF010203],vlanStr:[42],portStr:[0x81],lagMbrs:[0,0]};</script>`,
 		identityPage: `<script>var info_ds = {hardwareStr:["TL-SG108E 4.0"], firmwareStr:["1.0.0 Build 20211021 Rel.58928"], macStr:["02-00-00-00-00-42"], descriStr:["Lab_Switch"]};</script>`,
 	}
@@ -372,7 +378,40 @@ vids:[1,42], names:["Default",%q], tagMbrs:[0,%#x], untagMbrs:[0xff,%#x]};</scri
 var all_info = {state:[1,1,1,1,1,1,1,1,0,0], link_status:[6,0,0,0,0,0,0,0,0,0],
 pkts:[100,1,200,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]};</script>`)
 		case "/IpSettingRpm.htm":
-			fmt.Fprint(w, `<script>var ip_ds = {state:0,vlan:1,maxVlan:4094,ipStr:["192.0.2.20"],netmaskStr:["255.255.255.0"],gatewayStr:["192.0.2.1"]};</script>`)
+			if f.rejectManagementRead && f.writes != 0 {
+				http.Error(w, "disconnected", http.StatusServiceUnavailable)
+				return
+			}
+			mode := 0
+			if f.managementDHCP {
+				mode = 1
+			}
+			fmt.Fprintf(w, `<script>var ip_ds = {state:%d,vlan:1,maxVlan:4094,ipStr:[%q],netmaskStr:[%q],gatewayStr:[%q]};</script>`,
+				mode, f.managementAddress, f.managementMask, f.managementGateway)
+		case "/ip_setting.cgi":
+			f.writes++
+			q := r.URL.Query()
+			switch q.Get("dhcpSetting") {
+			case "disable":
+				if r.Method != http.MethodGet || len(q) != 4 || q.Get("ip_address") != "192.0.2.20" ||
+					q.Get("ip_netmask") != "255.255.255.128" || q.Get("ip_gateway") != "192.0.2.2" {
+					t.Errorf("unexpected static IPv4 form: %v", q)
+				}
+				if !f.ignoreWrites {
+					f.managementDHCP = false
+					f.managementAddress, f.managementMask, f.managementGateway = q.Get("ip_address"), q.Get("ip_netmask"), q.Get("ip_gateway")
+				}
+			case "enable":
+				if r.Method != http.MethodGet || len(q) != 1 {
+					t.Errorf("unexpected DHCP form: %v", q)
+				}
+				if !f.ignoreWrites {
+					f.managementDHCP = true
+				}
+			default:
+				t.Errorf("unqualified IPv4 form: %v", q)
+			}
+			fmt.Fprint(w, `<script>var tip = "Operation successful.";</script>`)
 		case "/LoopPreventionRpm.htm":
 			fmt.Fprint(w, `<script>var lpEn=1; var tip="";</script>`)
 		case "/IgmpSnoopingRpm.htm":

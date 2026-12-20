@@ -436,6 +436,11 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 		return nil
 	}
 	ctx = c.configurationWarnings(ctx, change, protectionForce)
+	if draft, ok := plan.(*managementIPv4Draft); ok {
+		if warning := managementIPv4ReconnectWarning(draft.intent.Expected, draft.request()); warning.Code != "" {
+			printPortAdvisory(c.out, warning)
+		}
+	}
 	if checkOnly {
 		c.showDraft(c.configSession != "")
 		if err := c.retryExpiredRead(ctx, func() error { return plan.Check(ctx) }); err != nil {
@@ -448,6 +453,25 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 		return nil
 	}
 	attempted, err := c.applyConfigurationPlan(ctx, plan)
+	if draft, ok := plan.(*managementIPv4Draft); ok {
+		if attempted {
+			c.disconnect()
+		}
+		if err != nil {
+			return err
+		}
+		if !attempted {
+			c.closeConfigSession()
+			_, err = fmt.Fprintln(c.out, "No management IPv4 changes.")
+			return err
+		}
+		if draft.verification == switches.IPv4Acknowledged {
+			_, err = fmt.Fprintln(c.out, "Management IPv4 change acknowledged; readback is unavailable.")
+		} else {
+			_, err = fmt.Fprintln(c.out, "Management IPv4 change verified.")
+		}
+		return err
+	}
 	if attempted {
 		if forcedPort != "" {
 			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))

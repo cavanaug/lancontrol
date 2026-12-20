@@ -315,6 +315,9 @@ func (s *console) commands() []string {
 	if s.hasVisual() {
 		commands = append(commands, "show visual")
 	}
+	if s.caps.Radios {
+		commands = append(commands, "show rf [RADIO] [detail]")
+	}
 	if s.passphrases != nil {
 		commands = append(commands, "show wlan SSID passphrase")
 	}
@@ -323,14 +326,14 @@ func (s *console) commands() []string {
 		available bool
 	}{
 		{"wlans", s.caps.WLANs}, {"radios", s.caps.Radios}, {"clients", s.caps.Clients},
-		{"neighbors", s.caps.Neighbors}, {"survey", s.caps.Survey},
+		{"neighbors", s.caps.Neighbors}, {"survey", s.caps.Survey}, {"regulatory", s.caps.Regulatory},
 	} {
 		if read.available {
 			commands = append(commands, "show "+read.operation)
 		}
 	}
 	if s.caps.Scan {
-		commands = append(commands, "scan RADIO")
+		commands = append(commands, "scan RADIO [frequency MHZ ...]")
 	}
 	if s.draft != nil {
 		commands = append(commands, "show pending", "commit", "commit --dry-run", "abort")

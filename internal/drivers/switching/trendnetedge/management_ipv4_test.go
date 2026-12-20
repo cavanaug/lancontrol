@@ -25,9 +25,6 @@ func TestStockManagementIPv4Preview(t *testing.T) {
 		after.Configured.Address != address || after.Configured.Gateway != "192.0.2.1" {
 		t.Fatalf("static preview lost retained settings or invented effective settings: %+v", after)
 	}
-	if _, err := conn.Mutate(ctx, request, true); !errors.Is(err, switches.ErrUnsupported) {
-		t.Fatalf("management IPv4 apply = %v, want unsupported", err)
-	}
 	mode := "dhcp"
 	planned, err = conn.ManagementIPv4Plan.PlanManagementIPv4(ctx, switches.ManagementIPv4Intent{Mode: &mode})
 	if err != nil || !planned.Changed {
@@ -41,6 +38,27 @@ func TestStockManagementIPv4Preview(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.writes != 0 || f.ipv4 != "[0,'192.0.2.4','255.255.255.0','192.0.2.1',7]" {
 		t.Fatal("preview changed the device")
+	}
+}
+
+func TestStockManagementIPv4Write(t *testing.T) {
+	f, target := newFixture(t, 8)
+	conn := openFixture(t, target)
+	for _, intent := range []*switches.ManagementIPv4Intent{
+		{Address: new("192.0.2.4/25"), Gateway: new("192.0.2.2")},
+		{Mode: new(switches.IPv4DHCP)},
+	} {
+		result, err := conn.Mutate(t.Context(), switches.Mutation{
+			Resource: "management_ipv4", Action: "update", ManagementIPv4: intent,
+		}, true)
+		if err != nil || !result.Changed || result.Verification != "verified" {
+			t.Fatalf("apply = %+v, %v", result, err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writes != 2 || f.ipv4 != "[1,'192.0.2.4','255.255.255.128','192.0.2.2',7]" {
+		t.Fatalf("writes = %d, IPv4 = %s", f.writes, f.ipv4)
 	}
 }
 

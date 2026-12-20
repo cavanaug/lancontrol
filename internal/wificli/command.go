@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,8 @@ import (
 
 const commandUsage = `Usage:
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
-  wifictl command [--output MODE] --host HOST [--username USER] scan RADIO
+  wifictl command [--output MODE] --host HOST [--username USER] show rf [RADIO] [detail]
+  wifictl command [--output MODE] --host HOST [--username USER] scan RADIO [frequency MHZ ...]
   wifictl command [--output MODE] --replay DIRECTORY show RESOURCE
 
 Tables default to --output simple. Use --output pretty for styled tables on a terminal.
@@ -47,8 +49,8 @@ func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error
 	if (target.Host == "") == (target.Replay == "") || target.Replay != "" && target.Username != "" {
 		return invalid("provide one --host or --replay; see command --help")
 	}
-	if operation, _, err := readCommand(flags.Args()); err != nil || operation == "pending" {
-		return invalid("expected show RESOURCE or scan RADIO; see command --help")
+	if operation, _, _, err := readCommand(flags.Args()); err != nil || operation == "pending" {
+		return invalid("expected show RESOURCE or scan RADIO [frequency MHZ ...]; see command --help")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -60,31 +62,70 @@ func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error
 	return s.read(ctx, flags.Args())
 }
 
-func readCommand(words []string) (operation, radio string, err error) {
-	if len(words) == 2 && words[0] == "scan" && words[1] != "" {
-		return "scan", words[1], nil
+func addScanFrequency(frequencies *[]int, value string) error {
+	frequency, err := strconv.Atoi(value)
+	if err != nil || frequency <= 0 || slices.Contains(*frequencies, frequency) {
+		return invalid("scan frequencies must be distinct positive integers in MHz")
+	}
+	*frequencies = append(*frequencies, frequency)
+	return nil
+}
+
+func readCommand(words []string) (operation, radio string, frequencies []int, err error) {
+	if len(words) >= 2 && words[0] == "show" && words[1] == "rf" {
+		selection := words[2:]
+		if len(selection) > 0 && selection[len(selection)-1] == "detail" {
+			selection = selection[:len(selection)-1]
+		}
+		switch {
+		case len(selection) == 0:
+			return "rf", "", nil, nil
+		case len(selection) == 1 && selection[0] != "":
+			return "rf", selection[0], nil, nil
+		default:
+			return "", "", nil, invalid("usage: show rf [RADIO] [detail]")
+		}
+	}
+	if len(words) >= 2 && words[0] == "scan" && words[1] != "" {
+		if len(words) == 2 {
+			return "scan", words[1], nil, nil
+		}
+		if len(words) > 3 && words[2] == "frequency" {
+			for _, value := range words[3:] {
+				if err := addScanFrequency(&frequencies, value); err != nil {
+					return "", "", nil, err
+				}
+			}
+			return "scan", words[1], frequencies, nil
+		}
 	}
 	if len(words) == 2 && words[0] == "show" {
 		switch words[1] {
 		case "version":
-			return "device", "", nil
+			return "device", "", nil, nil
 		case "pending":
-			return "pending", "", nil
-		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "visual":
-			return words[1], "", nil
+			return "pending", "", nil, nil
+		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "regulatory", "visual":
+			return words[1], "", nil, nil
 		}
 	}
-	return "", "", invalid("expected show RESOURCE or scan RADIO")
+	return "", "", nil, invalid("expected show RESOURCE or scan RADIO [frequency MHZ ...]")
 }
 
 func (s *console) read(ctx context.Context, words []string) error {
-	operation, radio, err := readCommand(words)
+	operation, radio, frequencies, err := readCommand(words)
 	if err != nil {
 		return err
 	}
 	switch operation {
 	case "visual":
 		return s.showVisual(ctx)
+	case "rf":
+		report, err := wireless.ReadRFReport(ctx, s.backend, s.caps)
+		if err != nil {
+			return err
+		}
+		return printRFReport(s.out, report, radio, words[len(words)-1] == "detail")
 	case "device":
 		_, err = fmt.Fprintf(s.out, "%s %s\nFirmware: %s\n",
 			display.Value(s.device.Vendor), display.Value(s.device.Model), display.Value(s.device.Firmware))
@@ -100,7 +141,7 @@ func (s *console) read(ctx context.Context, words []string) error {
 		}
 		return err
 	}
-	result, err := runRead(ctx, s.backend, operation, radio, s.caps)
+	result, err := runRead(ctx, s.backend, operation, radio, s.caps, frequencies...)
 	if err != nil {
 		return err
 	}
@@ -128,6 +169,21 @@ func (s *console) showPassphrase(ctx context.Context, args []string) error {
 func printObservation(out io.Writer, result any) error {
 	var table *shellio.Table
 	switch rows := result.(type) {
+	case wireless.Regulatory:
+		table = shellio.NewTable(out, "SCOPE", "COUNTRY")
+		if rows.EffectiveCountry != "" {
+			table.Row("Effective (global)", rows.EffectiveCountry)
+		}
+		for _, phy := range slices.Sorted(maps.Keys(rows.PHYCountries)) {
+			table.Row("Effective ("+phy+")", rows.PHYCountries[phy])
+		}
+		for _, id := range slices.Sorted(maps.Keys(rows.ConfiguredCountries)) {
+			country := rows.ConfiguredCountries[id]
+			if country == "" {
+				country = "-"
+			}
+			table.Row("Configured ("+id+")", country)
+		}
 	case []wireless.WLANState:
 		table = shellio.NewTable(out, "SSID", "SECURITY", "BANDS", "VLAN", "BSSs", "STATUS")
 		table.Column(3, shellio.Number)
@@ -195,6 +251,12 @@ func printObservation(out io.Writer, result any) error {
 	case wireless.Scan:
 		if _, err := fmt.Fprintf(out, "Cached: %t; complete: %t\n", rows.Cached, rows.Complete); err != nil {
 			return err
+		}
+		if len(rows.RequestedMHz) != 0 {
+			if _, err := fmt.Fprintf(out, "Operating frequency (MHz): %s; requested: %v; fresh neighbors heard on: %v\n",
+				number(rows.OperatingFrequencyMHz), rows.RequestedMHz, rows.ObservedMHz); err != nil {
+				return err
+			}
 		}
 		headers := []string{"SSID", "BSSID", "RADIO", "FREQUENCY (MHz)", "SIGNAL (dBm)"}
 		hasWidth := slices.ContainsFunc(rows.Neighbors, func(n wireless.Neighbor) bool { return n.WidthMHz != nil })

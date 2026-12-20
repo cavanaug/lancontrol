@@ -100,21 +100,7 @@ func (s *console) showVisual(ctx context.Context) error {
 }
 
 func visualChannelUtilization(radio wireless.Radio, surveys []wireless.Survey) *float64 {
-	if radio.ID == "" || radio.Up != nil && !*radio.Up {
-		return nil
-	}
-	var match *wireless.Survey
-	for i := range surveys {
-		row := &surveys[i]
-		if row.RadioID != radio.ID || !row.InUse || row.FrequencyMHz <= 0 ||
-			radio.FrequencyMHz != nil && row.FrequencyMHz != *radio.FrequencyMHz {
-			continue
-		}
-		if match != nil {
-			return nil // The current-channel survey is ambiguous.
-		}
-		match = row
-	}
+	match := operatingSurvey(radio, surveys)
 	if match != nil && match.Utilization != nil && *match.Utilization >= 0 && *match.Utilization <= 100 {
 		return match.Utilization
 	}

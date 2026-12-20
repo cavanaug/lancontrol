@@ -2,7 +2,9 @@ package switches
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 )
@@ -15,6 +17,87 @@ const (
 type IPv4Network struct {
 	Address string `json:"address,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
+}
+
+// PlanManagementAddress validates the common static/DHCP form used by switches
+// with a single management interface and no writable resolver settings.
+func PlanManagementAddress(intent ManagementIPv4Intent, before ManagementIPv4) (ManagementIPv4, error) {
+	if err := intent.Validate(); err != nil {
+		return ManagementIPv4{}, err
+	}
+	if intent.NameServers != nil {
+		return ManagementIPv4{}, ErrUnsupported
+	}
+	if intent.Expected != nil && !before.SameConfiguration(*intent.Expected) {
+		return ManagementIPv4{}, fmt.Errorf("%w: management IPv4 settings changed", ErrConflict)
+	}
+	after := intent.Candidate(before)
+	switch after.Mode {
+	case IPv4DHCP:
+		if intent.Address != nil || intent.Gateway != nil {
+			return ManagementIPv4{}, fmt.Errorf("%w: select static mode to set the address or gateway", ErrInvalidRequest)
+		}
+	case IPv4Static:
+		prefix, err := netip.ParsePrefix(after.Configured.Address)
+		if err != nil || prefix.Bits() < 1 || prefix.Bits() > 30 || !IPv4Host(prefix.Addr().String()) {
+			return ManagementIPv4{}, fmt.Errorf("%w: static mode requires a usable IPv4 address with a /1 to /30 prefix", ErrInvalidRequest)
+		}
+		mask := net.CIDRMask(prefix.Bits(), 32)
+		network := prefix.Masked().Addr().As4()
+		for i := range network {
+			network[i] |= ^mask[i]
+		}
+		broadcast := netip.AddrFrom4(network)
+		if prefix.Addr() == prefix.Masked().Addr() || prefix.Addr() == broadcast {
+			return ManagementIPv4{}, fmt.Errorf("%w: static address is the network or broadcast address", ErrInvalidRequest)
+		}
+		if after.Configured.Gateway != "" {
+			gateway, err := netip.ParseAddr(after.Configured.Gateway)
+			if err != nil || !prefix.Contains(gateway) || gateway == prefix.Addr() ||
+				gateway == prefix.Masked().Addr() || gateway == broadcast {
+				return ManagementIPv4{}, fmt.Errorf("%w: gateway must be a different usable host on the management subnet", ErrInvalidRequest)
+			}
+		}
+	default:
+		return ManagementIPv4{}, ErrUnsupported
+	}
+	return after, nil
+}
+
+// FinishManagementIPv4 reports the evidence after a write attempt. A driver
+// must report a positively identified wrong device or affected native settings
+// as a conflict so an acknowledgment cannot hide contradictory readback.
+func FinishManagementIPv4(before, desired, actual ManagementIPv4, acknowledged bool, readErr error) (Result, error) {
+	switch {
+	case readErr == nil && actual.SameConfiguration(desired):
+		return Result{Changed: true, Before: before, After: actual, Verification: IPv4Verified}, nil
+	case readErr == nil || errors.Is(readErr, ErrConflict):
+		return Result{}, fmt.Errorf("%w: management IPv4 readback contradicted the change", ErrApplyUncertain)
+	case acknowledged:
+		return Result{Changed: true, Before: before, Verification: IPv4Acknowledged}, nil
+	default:
+		return Result{}, fmt.Errorf("%w: management IPv4 write was neither acknowledged nor verified", ErrApplyUncertain)
+	}
+}
+
+// ManagementIPv4Destination derives the readback target and native IPv4 form
+// values after PlanManagementAddress validated the candidate. An empty
+// destination means to check the current connection.
+func ManagementIPv4Destination(intent ManagementIPv4Intent, before, after ManagementIPv4) (destination, address, mask, gateway string) {
+	if after.Configured == nil {
+		return intent.VerifyAddress, "", "", ""
+	}
+	prefix := netip.MustParsePrefix(after.Configured.Address)
+	address = prefix.Addr().String()
+	destination = address
+	if before.Configured != nil && netip.MustParsePrefix(before.Configured.Address).Addr() == prefix.Addr() {
+		destination = ""
+	}
+	gateway = after.Configured.Gateway
+	if gateway == "" {
+		gateway = "0.0.0.0"
+	}
+	return destination, address, net.IP(net.CIDRMask(prefix.Bits(), 32)).String(), gateway
 }
 
 type ManagementIPv4 struct {
@@ -35,12 +118,22 @@ type ManagementIPv4Planner interface {
 	PlanManagementIPv4(context.Context, ManagementIPv4Intent) (Result, error)
 }
 
+type ManagementIPv4Writer interface {
+	ApplyManagementIPv4(context.Context, ManagementIPv4Intent) (Result, error)
+}
+
+const (
+	IPv4Verified     = "verified"
+	IPv4Acknowledged = "acknowledged"
+)
+
 type ManagementIPv4Intent struct {
-	Mode        *string         `json:"mode,omitempty"`
-	Address     *string         `json:"address,omitempty"`
-	Gateway     *string         `json:"gateway,omitempty"`
-	NameServers *[]string       `json:"name_servers,omitempty"`
-	Expected    *ManagementIPv4 `json:"-"`
+	Mode          *string         `json:"mode,omitempty"`
+	Address       *string         `json:"address,omitempty"`
+	Gateway       *string         `json:"gateway,omitempty"`
+	NameServers   *[]string       `json:"name_servers,omitempty"`
+	Expected      *ManagementIPv4 `json:"-"`
+	VerifyAddress string          `json:"-"`
 }
 
 func IPv4Host(text string) bool {
@@ -49,6 +142,9 @@ func IPv4Host(text string) bool {
 }
 
 func (intent ManagementIPv4Intent) Validate() error {
+	if intent.VerifyAddress != "" && (!IPv4Host(intent.VerifyAddress) || intent.Mode == nil || *intent.Mode != IPv4DHCP) {
+		return fmt.Errorf("%w: a verification address must be an IPv4 host used with DHCP mode", ErrInvalidRequest)
+	}
 	if intent.Mode == nil && intent.Address == nil && intent.Gateway == nil && intent.NameServers == nil {
 		return fmt.Errorf("%w: specify a management IPv4 setting", ErrInvalidRequest)
 	}

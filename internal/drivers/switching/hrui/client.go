@@ -28,11 +28,12 @@ const (
 type Identity = switches.Identity
 
 type Device struct {
-	client   *http.Client
-	origin   *url.URL
-	identity Identity
-	mac      string
-	profile  *modelProfile
+	client      *http.Client
+	origin      *url.URL
+	identity    Identity
+	mac         string
+	profile     *modelProfile
+	credentials switches.Credentials
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -40,9 +41,13 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	return &switches.Connection{
+	connection := &switches.Connection{
 		Session: device, Family: Family, Draft: device.profile.draft, Services: device.profile.services(device),
-	}, nil
+	}
+	if device.identity == profiles[0].identity && device.mac != "" {
+		connection.ManagementIPv4Plan, connection.ManagementIPv4Write = device, device
+	}
+	return connection, nil
 }
 
 // Open identifies the login page before sending credentials, then checks the
@@ -63,7 +68,7 @@ func open(ctx context.Context, target string, allowHTTP bool, credentials switch
 	if err != nil {
 		return nil, err
 	}
-	device := &Device{origin: origin, client: client}
+	device := &Device{origin: origin, client: client, credentials: credentials}
 	if err := device.login(ctx, credentials); err != nil {
 		device.Close()
 		return nil, err

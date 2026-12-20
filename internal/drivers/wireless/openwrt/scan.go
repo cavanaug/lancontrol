@@ -2,6 +2,8 @@ package openwrt
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,73 +12,118 @@ import (
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
 
-const scanBusy = "wifictl-scan-busy"
 const scanTopologyChanged = "wifictl-scan-topology"
 
-// Scan is an explicitly triggered passive scan on the running channel of the
-// one radio qualified on hardware. It never initiates an off-channel scan.
-func (d *Device) Scan(ctx context.Context, radioID string) (wireless.Scan, error) {
-	if d.identity.Board != qualifiedBoard || d.identity.Firmware != qualifiedFirmware || radioID != qualified5GHzRadio {
-		return wireless.Scan{}, wireless.Unsupported("a triggered scan is qualified only on radio1 of the tested GL-MT6000")
-	}
-	const frequency = 5180
-	snapshot, err := d.readSnapshot(ctx)
-	if err != nil {
-		return wireless.Scan{}, err
-	}
-	runtime, err := d.interfaceInfo(ctx)
-	if err != nil {
-		return wireless.Scan{}, err
-	}
+func scanRadioMatches(id, band string) bool {
+	return id == qualified2GHzRadio && band == "2g" || id == qualified5GHzRadio && band == "5g"
+}
+
+func scanInterfaces(snapshot wirelessSnapshot, runtime map[string]interfaceObservation, radioID string) ([]string, interfaceObservation, error) {
 	var names []string
-	var phy string
+	var operating interfaceObservation
 	for _, observer := range snapshot.observers(true, false) {
 		if observer.radioID != radioID {
 			continue
 		}
 		info := runtime[observer.ifname]
-		if info.mode != "AP" || !phyNamePattern.MatchString(info.phy) || phy != "" && phy != info.phy ||
-			info.frequency == nil || *info.frequency != frequency {
-			return wireless.Scan{}, wireless.Unsupported("triggered scan requires the qualified 5180 MHz AP channel")
+		if info.mode != "AP" || !phyNamePattern.MatchString(info.phy) || info.frequency == nil ||
+			*info.frequency <= 0 || info.channel == nil || *info.channel <= 0 {
+			return nil, operating, wireless.Unavailable("could not confirm the scan radio's operating AP channel")
+		}
+		if operating.phy != "" && (info.phy != operating.phy || *info.frequency != *operating.frequency || *info.channel != *operating.channel) {
+			return nil, operating, wlanConflict("the scan interfaces do not share one operating channel")
 		}
 		names = append(names, observer.ifname)
-		phy = info.phy
+		operating = info
 	}
 	if len(names) == 0 {
-		return wireless.Scan{}, wireless.Unavailable("the scan radio has no active access point")
+		return nil, operating, wireless.Unavailable("the scan radio has no active access point")
 	}
 	for name, info := range runtime {
-		if info.phy == phy && !slices.Contains(names, name) {
-			return wireless.Scan{}, wlanConflict("the scan PHY has an interface outside the qualified AP set")
+		if info.phy == operating.phy && !slices.Contains(names, name) {
+			return nil, operating, wlanConflict("the scan PHY has an interface outside the qualified AP set")
+		}
+	}
+	return names, operating, nil
+}
+
+func scanFrequencies(channels []wireless.Channel) []int {
+	var frequencies []int
+	for _, channel := range channels {
+		// A passive scan does not initiate radiation. DFS and no-IR
+		// channels remain subject to the kernel's scan handling.
+		if !channel.Disabled {
+			frequencies = append(frequencies, channel.FrequencyMHz)
+		}
+	}
+	slices.Sort(frequencies)
+	return slices.Compact(frequencies)
+}
+
+// Scan triggers passive discovery on the current channel unless the operator
+// supplies an explicit frequency list. It does not change radio configuration.
+func (d *Device) Scan(ctx context.Context, radioID string, frequencies ...int) (wireless.Scan, error) {
+	if d.identity.Board != qualifiedBoard || d.identity.Firmware != qualifiedFirmware {
+		return wireless.Scan{}, wireless.Unsupported("this OpenWrt board and firmware are not qualified for triggered scans")
+	}
+	snapshot, err := d.readSnapshot(ctx)
+	if err != nil {
+		return wireless.Scan{}, err
+	}
+	if !scanRadioMatches(radioID, snapshot.radios[radioID].Band) {
+		return wireless.Scan{}, wireless.Unsupported("triggered scans require the GL-MT6000 2.4 GHz radio0 or 5 GHz radio1")
+	}
+	runtime, err := d.interfaceInfo(ctx)
+	if err != nil {
+		return wireless.Scan{}, err
+	}
+	names, operating, err := scanInterfaces(snapshot, runtime, radioID)
+	if err != nil {
+		return wireless.Scan{}, err
+	}
+	requested := []int{*operating.frequency}
+	if len(frequencies) != 0 {
+		allowed := scanFrequencies(d.phyInfo(ctx, operating.phy).channels)
+		if len(allowed) == 0 {
+			return wireless.Scan{}, wireless.Unavailable("could not confirm the scan radio's enabled frequencies")
+		}
+		requested = slices.Clone(frequencies)
+		slices.Sort(requested)
+		for i, frequency := range requested {
+			if i > 0 && frequency == requested[i-1] {
+				return wireless.Scan{}, &wireless.Failure{Code: "invalid_request", Message: "scan frequencies must be distinct"}
+			}
+			if _, ok := slices.BinarySearch(allowed, frequency); !ok {
+				return wireless.Scan{}, wireless.Unsupported(fmt.Sprintf("frequency %d MHz is not enabled on %s", frequency, radioID))
+			}
 		}
 	}
 	// All names came from readSnapshot's validated inventory, not user input.
-	// Recheck the PHY's interface set, mode, channel and stations at the
-	// remote trigger. Use the remote clock to recognize fresher BSS rows.
+	// Recheck the PHY's interface set, mode and channel at the trigger.
+	// Use the remote clock to separate new observations from cached rows.
+	freqArgs := make([]string, len(requested))
+	for i, frequency := range requested {
+		freqArgs[i] = strconv.Itoa(frequency)
+	}
 	command := `live=$(LC_ALL=C iw dev) || exit 1
-printf '%s\n' "$live" | awk -v phy='phy#` + strings.TrimPrefix(phy, "phy") + `' -v names='` + strings.Join(names, " ") + `' '
+printf '%s\n' "$live" | awk -v phy='phy#` + strings.TrimPrefix(operating.phy, "phy") + `' -v names='` + strings.Join(names, " ") + `' \
+  -v channel='` + strconv.Itoa(*operating.channel) + `' -v frequency='(` + strconv.Itoa(*operating.frequency) + `' '
   BEGIN { n=split(names, want, " "); for (i=1; i<=n; i++) expected[want[i]]=1 }
   /^phy#/ { target=($1==phy); name="" }
   target && $1=="Unnamed/non-netdev" { invalid=1 }
   target && $1=="Interface" { name=$2; if (!expected[name] || seen[name]++) invalid=1 }
   target && $1=="type" && $2=="AP" { ap[name]=1 }
-  target && $1=="channel" && $2==36 && $3=="(5180" { channel[name]=1 }
-  END { for (name in expected) if (!seen[name] || !ap[name] || !channel[name]) invalid=1; exit invalid }
+  target && $1=="channel" && $2==channel && $3==frequency { on_channel[name]=1 }
+  END { for (name in expected) if (!seen[name] || !ap[name] || !on_channel[name]) invalid=1; exit invalid }
 ' || { printf '%s\n' '` + scanTopologyChanged + `'; exit 0; }
-for name in ` + strings.Join(names, " ") + `; do
-  stations=$(LC_ALL=C iw dev "$name" station dump) || exit 1
-  if [ -n "$stations" ]; then printf '%s\n' '` + scanBusy + `'; exit 0; fi
-done
 read -r uptime idle < /proc/uptime || exit 1
 printf 'wifictl-scan-start %s\n' "$uptime"
-LC_ALL=C iw dev ` + names[0] + ` scan freq 5180 passive`
-	scan := wireless.Scan{Observer: d.identity.Hostname, RadioID: radioID, Started: time.Now().UTC(), RequestedMHz: []int{frequency}, Neighbors: []wireless.Neighbor{}}
+LC_ALL=C iw dev ` + names[0] + ` scan freq ` + strings.Join(freqArgs, " ") + ` passive`
+	scan := wireless.Scan{Observer: d.identity.Hostname, RadioID: radioID, Started: time.Now().UTC(),
+		OperatingFrequencyMHz: operating.frequency, RequestedMHz: requested, Neighbors: []wireless.Neighbor{}}
 	text, err := d.read(ctx, "triggered wireless scan", command)
 	if err != nil {
 		return wireless.Scan{}, err
-	}
-	if strings.TrimSpace(text) == scanBusy {
-		return wireless.Scan{}, wireless.Conflict("radio_not_idle", "scan radio has associated stations")
 	}
 	if strings.TrimSpace(text) == scanTopologyChanged {
 		return wireless.Scan{}, wlanConflict("the scan PHY or channel changed before the trigger")
@@ -94,14 +141,14 @@ LC_ALL=C iw dev ` + names[0] + ` scan freq 5180 passive`
 	// /proc/uptime truncates to centiseconds. Round the boundary up so
 	// entries just before the trigger cannot be mistaken for fresh rows.
 	started += 0.01
+	observed := make(map[int]struct{})
 	for _, neighbor := range parseNeighborDump(radioID, dump, &started) {
-		if neighbor.FrequencyMHz != nil && *neighbor.FrequencyMHz == frequency {
+		if neighbor.FrequencyMHz != nil && slices.Contains(requested, *neighbor.FrequencyMHz) {
 			scan.Neighbors = append(scan.Neighbors, neighbor)
+			observed[*neighbor.FrequencyMHz] = struct{}{}
 		}
 	}
-	if len(scan.Neighbors) != 0 {
-		scan.ObservedMHz = []int{frequency}
-	}
+	scan.ObservedMHz = slices.Sorted(maps.Keys(observed))
 	scan.Complete = true
 	return scan, nil
 }

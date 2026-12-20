@@ -146,6 +146,17 @@ var ds_SysInfo=['fixture','sample','',36000,''];`, f.ipv4)
 		}
 	case "GET /DS/Trunking.js":
 		fmt.Fprint(w, f.trunkData())
+	case "POST /cgi/set_ip.cgi":
+		f.writes++
+		_ = r.ParseForm()
+		switch r.PostForm.Encode() {
+		case "dhcp=0&dhcptm=7&gateway=192.0.2.2&ip=192.0.2.4&submask=255.255.255.128":
+			f.ipv4 = "[0,'192.0.2.4','255.255.255.128','192.0.2.2',7]"
+		case "dhcp=1&dhcptm=7&gateway=192.0.2.2&ip=192.0.2.4&submask=255.255.255.128":
+			f.ipv4 = "[1,'192.0.2.4','255.255.255.128','192.0.2.2',7]"
+		default:
+			http.Error(w, "unexpected management IPv4 form", http.StatusBadRequest)
+		}
 	case "GET /DS/PVLAN.js":
 		fmt.Fprint(w, "var ds_PVEnable=0;\nvar ds_PVLANList=[];")
 	case "GET /cgi/logout.cgi", "POST /cgi/logout.cgi":

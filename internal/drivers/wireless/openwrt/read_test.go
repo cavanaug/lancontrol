@@ -211,13 +211,13 @@ func (f privateReadFixture) RunTransaction(context.Context, string, string, stri
 	return "", nil
 }
 
-func TestRadioWriteCapabilityUsesOnlyTargetRadioCountry(t *testing.T) {
+func TestRadioWriteCapabilityIsPerRadio(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
-		want         bool
+		radio1Write  bool
 	}{
 		{"radio1 country set", `"radio0":{"type":"wifi-device","band":"2g"},
-			"radio1":{"type":"wifi-device","band":"5g","country":"US"}`, false},
+			"radio1":{"type":"wifi-device","band":"5g","country":"US"}`, true},
 		{"only radio0 country set", `"radio0":{"type":"wifi-device","band":"2g","country":"US"},
 			"radio1":{"type":"wifi-device","band":"5g"}`, true},
 		{"both countries unset", `"radio0":{"type":"wifi-device","band":"2g"},
@@ -234,10 +234,33 @@ func TestRadioWriteCapabilityUsesOnlyTargetRadioCountry(t *testing.T) {
 			}
 			defer d.Close()
 			caps, err := d.Capabilities(t.Context())
-			if err != nil || caps.RadioWrite != tc.want {
-				t.Fatalf("radio write capability = %t, %v; want %t", caps.RadioWrite, err, tc.want)
+			if err != nil || !caps.RadioWrite || !caps.Scan {
+				t.Fatalf("aggregate capabilities = %+v, %v", caps, err)
+			}
+			first, second := caps.RadioCapabilities["radio0"], caps.RadioCapabilities["radio1"]
+			if !first.RadioWrite || !first.ActiveScan || second.RadioWrite != tc.radio1Write {
+				t.Fatalf("per-radio capabilities = %+v", caps.RadioCapabilities)
 			}
 		})
+	}
+}
+
+func TestPerRadioCapabilitiesPreserveExactFirmwareGate(t *testing.T) {
+	f := newReadFixture(t)
+	f.outputs["ubus call system board"] = strings.Replace(boardFixture, "r33311-981c978eff", "r33311-0000000000", 1)
+	f.outputs[snapshotCommand] = `{"config":{"radio1":{"type":"wifi-device","band":"5g"}},"status":{}}`
+	d, err := qualify(t.Context(), privateReadFixture{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	caps, err := d.Capabilities(t.Context())
+	if err != nil || caps.RadioWrite || caps.Scan {
+		t.Fatalf("aggregate capabilities = %+v, %v", caps, err)
+	}
+	body, err := json.Marshal(caps)
+	if err != nil || !strings.Contains(string(body), `"radio_capabilities":{"radio1":{"radio_write":false,"active_scan":false}}`) {
+		t.Fatalf("unqualified firmware capabilities = %s, %v", body, err)
 	}
 }
 

@@ -806,6 +806,15 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			!reflect.DeepEqual(after["name_servers"], []any{"192.0.2.54"}) {
 			t.Fatalf("invalid preview: %v", change)
 		}
+		warnings, ok := plan["warnings"].([]any)
+		if !ok || len(warnings) != 1 {
+			t.Fatalf("expected one reconnect advisory, got %v", plan["warnings"])
+		}
+		warning := warnings[0].(map[string]any)
+		if warning["code"] != "management_ipv4_reconnect" || warning["ports"] != nil ||
+			!strings.Contains(warning["message"].(string), "192.0.2.20") {
+			t.Fatalf("invalid reconnect advisory: %v", warning)
+		}
 		envelope, _, err := callAPI(t, "patch", "/management/ipv4", "", append(applyFlags, "-d", request)...)
 		expectAPIError(t, "unsupported", envelope, err)
 		for _, setting := range []string{
@@ -822,6 +831,7 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 		args := []string{"command", "--host", server.URL, "--dry-run", block}
 		if err := run(t.Context(), args, nil, &out, &stderr); err != nil ||
 			!strings.Contains(out.String(), "+ ip address 192.0.2.20/24") ||
+			!strings.Contains(out.String(), "Reconnect to the switch at its new management address, 192.0.2.20.") ||
 			!strings.Contains(out.String(), "Commit check passed") {
 			t.Fatalf("EOS management IPv4 preview: %v, output %q, stderr %q", err, &out, &stderr)
 		}
@@ -832,8 +842,9 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 		}
 		out.Reset()
 		noOp := "configure session management\ninterface Vlan10\nip address dhcp\ncommit"
-		if err := run(t.Context(), []string{"command", "--host", server.URL, noOp}, nil, &out, &stderr); !errors.Is(err, switches.ErrUnsupported) {
-			t.Errorf("management IPv4 commit falsely succeeded for a no-op: %v, output %q", err, &out)
+		if err := run(t.Context(), []string{"command", "--host", server.URL, noOp}, nil, &out, &stderr); err != nil ||
+			!strings.Contains(out.String(), "No management IPv4 changes.") || strings.Contains(out.String(), "Reconnect") || writes.Load() != 0 {
+			t.Errorf("management IPv4 no-op: %v, output %q, writes %d", err, &out, writes.Load())
 		}
 		staticIP.Store(true)
 		out.Reset()

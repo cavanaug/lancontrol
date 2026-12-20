@@ -44,7 +44,8 @@ func (c *console) configurationCommands() []string {
 	sessionCommitMode := c.configuring && c.configSession != ""
 	if legacyCommitMode || sessionCommitMode {
 		commands = append(commands, "commit --dry-run")
-		if _, management := c.plan.(*managementIPv4Draft); !management && c.canWrite() {
+		if draft, management := c.plan.(*managementIPv4Draft); (!management && c.canWrite()) ||
+			(management && draft.writer != nil) {
 			commands = append(commands, "commit")
 		}
 		if draft, description := c.plan.(*portDescriptionDraft); description && !draft.logical {

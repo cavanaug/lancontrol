@@ -249,6 +249,22 @@ func TestConsolePreviewsAndAppliesOnlyOnCommit(t *testing.T) {
 	}
 }
 
+func TestConsoleRadioPreviewIncludesResolvedSettingsAndStationAdvisory(t *testing.T) {
+	ap := &routedAP{change: wireless.Change{
+		Resource: "radio", Changed: true,
+		Proposed:           &wireless.RadioUpdate{ID: "radio1", Channel: new(40), WidthMHz: new(80)},
+		AssociatedStations: new(1),
+	}}
+	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+	const input = "connect ap\nconfigure session\nradio radio1 channel 40\ncommit --dry-run\nabort\nexit\n"
+	var out, errOut bytes.Buffer
+	exit := cli.Run(t.Context(), []string{"shell"}, strings.NewReader(input), &out, &errOut)
+	if exit != 0 || ap.writes != 0 || !strings.Contains(out.String(), "channel 40, width 80 MHz") ||
+		!strings.Contains(out.String(), "Associated stations before change: 1. Clients may briefly disconnect and reassociate.") {
+		t.Fatalf("exit %d, writes %d, stdout %q, stderr %q", exit, ap.writes, &out, &errOut)
+	}
+}
+
 func TestShellCancellationUnblocksInput(t *testing.T) {
 	input, writer := io.Pipe()
 	defer input.Close()
@@ -356,7 +372,7 @@ func (*rfConsoleAP) Neighbors(context.Context) (wireless.Scan, error) {
 	return wireless.Scan{Cached: true, Complete: true}, nil
 }
 
-func (ap *rfConsoleAP) Scan(_ context.Context, radio string) (wireless.Scan, error) {
+func (ap *rfConsoleAP) Scan(_ context.Context, radio string, frequencies ...int) (wireless.Scan, error) {
 	ap.scans++
 	ap.radio = radio
 	return wireless.Scan{RadioID: radio, Complete: true}, nil
