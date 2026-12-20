@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cavanaug/switchctl/internal/apisession"
 	switchctlschema "github.com/cavanaug/switchctl/schemas/switchctl/v1"
 )
 
@@ -40,6 +41,7 @@ func apiOpenAPI(operations []apiOperation) ([]byte, error) {
 		components: components["schemas"].(apiSchema),
 	}
 	paths := make(map[string]apiSchema)
+	var sessionRoutes []apisession.Route
 	ids := make(map[string]bool, len(operations))
 	for _, op := range operations {
 		method := strings.ToLower(op.Method)
@@ -57,9 +59,24 @@ func apiOpenAPI(operations []apiOperation) ([]byte, error) {
 			return nil, fmt.Errorf("%s %s: %w", op.Method, op.Path, err)
 		}
 		paths[op.Path][method] = operation
+		if canStageSessionRoute(op) {
+			sessionRoute := apisession.Route{Method: op.Method, Path: op.Path, Force: op.WriteResource != "syslog"}
+			if op.IDType == "integer" {
+				sessionRoute.IDPattern = `(?:[1-9][0-9]{0,2}|[1-3][0-9]{3}|40(?:[0-8][0-9]|9[0-4]))`
+			}
+			if op.BodyRequired {
+				body := operation["requestBody"].(apiSchema)["content"].(apiSchema)["application/json"].(apiSchema)
+				sessionRoute.Body = body["schema"].(apiSchema)
+			}
+			sessionRoutes = append(sessionRoutes, sessionRoute)
+		}
 		ids[op.ID] = true
 	}
 	document["paths"] = paths
+	transport := document["x-switchctl-transport"].(apiSchema)
+	transport["session"] = apisession.OpenAPI(bundle.components,
+		[]string{"api", "session", "--host", "{host}"},
+		[][]string{{"--username", "{username}"}, {"--allow-http"}, {"--verified-only"}}, sessionRoutes)
 	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return nil, err

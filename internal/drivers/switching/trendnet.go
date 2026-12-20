@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cavanaug/switchctl/internal/changeset"
 	trendnet "github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
@@ -102,6 +103,10 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	case info.WriteUIError == nil:
 		services.VLANWrite = device
 		services.InterfaceWrite = device
+		services.PortProtectionForce = !info.Draft && info.Model == trendnet.Model
+		if info.VLANChangeSet {
+			services.ChangeSet = device
+		}
 		if info.MemberLAGDescriptionWrite {
 			services.LogicalDescEdit = device
 		}
@@ -291,31 +296,9 @@ func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, err
 
 func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
 	if v := request.VLAN; v != nil {
-		intent := trendnet.VLANIntent{ID: v.ID}
-		if v.Expected != nil {
-			tagged, err := d.physicalPorts(&v.Expected.Tagged)
-			if err != nil {
-				return switches.Result{}, err
-			}
-			untagged, err := d.physicalPorts(&v.Expected.Untagged)
-			if err != nil {
-				return switches.Result{}, err
-			}
-			intent.Expected = &trendnet.VLAN{ID: v.Expected.ID, Name: v.Expected.Name, Tagged: *tagged, Untagged: *untagged}
-		}
-		if request.Action != "delete" {
-			if v.Name != nil {
-				intent.Name = *v.Name
-			}
-			var err error
-			intent.Tagged, err = d.physicalPorts(v.Tagged)
-			if err != nil {
-				return switches.Result{}, err
-			}
-			intent.Untagged, err = d.physicalPorts(v.Untagged)
-			if err != nil {
-				return switches.Result{}, err
-			}
+		intent, err := d.vlanIntent(v, request.Action)
+		if err != nil {
+			return switches.Result{}, err
 		}
 		change, err := d.client.ChangeVLAN(ctx, intent, request.Action, apply)
 		if err != nil {
@@ -326,6 +309,9 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 	in := request.Interface
 	if in != nil && d.memberLAGDescriptions {
 		if id, ok := trendnetLogicalPort(in.Port); ok {
+			if switches.PortProtectionFromContext(ctx).Force {
+				return switches.Result{}, switches.ErrUnsupported
+			}
 			if !in.DescriptionOnly() || in.Force {
 				return switches.Result{}, switches.ErrInvalidRequest
 			}
@@ -352,6 +338,90 @@ func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, 
 		return switches.Result{}, trendnetError(err)
 	}
 	return normalizeChange(change, trendnetInterface), nil
+}
+
+func (d *trendnetDevice) vlanIntent(v *switches.VLANIntent, action string) (trendnet.VLANIntent, error) {
+	intent := trendnet.VLANIntent{ID: v.ID}
+	if v.Expected != nil {
+		tagged, err := d.physicalPorts(&v.Expected.Tagged)
+		if err != nil {
+			return intent, err
+		}
+		untagged, err := d.physicalPorts(&v.Expected.Untagged)
+		if err != nil {
+			return intent, err
+		}
+		intent.Expected = &trendnet.VLAN{ID: v.Expected.ID, Name: v.Expected.Name, Tagged: *tagged, Untagged: *untagged}
+	}
+	if action != "delete" {
+		if v.Name != nil {
+			intent.Name = *v.Name
+		}
+		var err error
+		intent.Tagged, err = d.physicalPorts(v.Tagged)
+		if err != nil {
+			return intent, err
+		}
+		intent.Untagged, err = d.physicalPorts(v.Untagged)
+		if err != nil {
+			return intent, err
+		}
+	}
+	return intent, nil
+}
+
+func (d *trendnetDevice) PreviewChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeset.Preview, error) {
+	native, err := d.vlanChangeSetOperations(ops)
+	if err != nil {
+		return changeset.Preview{}, err
+	}
+	preview, err := d.client.PreviewVLANChangeSet(ctx, native)
+	normalizeTRENDnetChangeSet(preview.Steps)
+	return preview, trendnetError(err)
+}
+
+func (d *trendnetDevice) CommitChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview) (changeset.Result, error) {
+	native, err := d.vlanChangeSetOperations(ops)
+	if err != nil {
+		result := changeset.Result{Steps: make([]changeset.Step, len(ops))}
+		for i, op := range ops {
+			result.Steps[i] = changeset.Step{Step: op.Step, Status: "not_attempted"}
+		}
+		result.Steps[len(native)].Status = "failed_before_write"
+		return result, err
+	}
+	result, err := d.client.CommitVLANChangeSet(ctx, native, preview)
+	normalizeTRENDnetChangeSet(result.Steps)
+	return result, trendnetError(err)
+}
+
+func (d *trendnetDevice) vlanChangeSetOperations(ops []changeset.Operation[switches.Mutation]) ([]changeset.Operation[trendnet.VLANChange], error) {
+	native := make([]changeset.Operation[trendnet.VLANChange], 0, len(ops))
+	for _, op := range ops {
+		mutation := op.Mutation
+		if mutation.Resource != "vlan" || mutation.VLAN == nil {
+			return native, fmt.Errorf("step %d: %w: TRENDnet change sets support static VLAN edits", op.Step, switches.ErrUnsupported)
+		}
+		intent, err := d.vlanIntent(mutation.VLAN, mutation.Action)
+		if err != nil {
+			return native, fmt.Errorf("step %d: %w", op.Step, err)
+		}
+		native = append(native, changeset.Operation[trendnet.VLANChange]{
+			Step: op.Step, Force: op.Force, Mutation: trendnet.VLANChange{Action: mutation.Action, Intent: intent},
+		})
+	}
+	return native, nil
+}
+
+func normalizeTRENDnetChangeSet(steps []changeset.Step) {
+	for i := range steps {
+		if vlan, ok := steps[i].Before.(*trendnet.VLAN); ok {
+			steps[i].Before = trendnetVLAN(*vlan)
+		}
+		if vlan, ok := steps[i].After.(*trendnet.VLAN); ok {
+			steps[i].After = trendnetVLAN(*vlan)
+		}
+	}
 }
 
 func normalizeChange[T, U any](change trendnet.Transition[T], normalize func(T) U) switches.Result {

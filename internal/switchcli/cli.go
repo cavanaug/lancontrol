@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -20,7 +21,7 @@ import (
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.4.4"
+const baseVersion = "v0.4.5"
 
 // DevVersion is the version used by local switchctl builds.
 const DevVersion = baseVersion + "+dev"
@@ -56,22 +57,34 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 	output := flags.String("output", string(shellio.Pretty), "table output: simple or pretty")
 	flags.Bool("apply", false, "") // Legacy shell flag; commit now authorizes the write.
 	flags.Usage = func() {
-		fmt.Fprintln(errOut, `Usage:
+		fmt.Fprintln(errOut, `Program:
   switchctl --version
+
+Interactive shell:
   switchctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE]
   switchctl [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE] connect HOST [USERNAME]
+  Editing modes are auto (from $EDITOR), emacs, and vi.
+  Use --output simple for classic tables; terminal tables default to pretty.
+
+One-shot command:
   switchctl command [--dry-run] [--output MODE] --host HOST COMMAND
-  switchctl api RESOURCE --host HOST -X METHOD --input - {--dry-run|--apply} < mutation.json
-  switchctl api {snapshot|device|vlans|interfaces|lags|management_ipv4} --host HOST
+  Place one-shot options before COMMAND. Tables default to simple.
+  See switchctl command --help.
+
+Automation API:
+  switchctl api openapi
+  switchctl api session --host HOST [CONNECTION OPTIONS]
+  switchctl api METHOD /RESOURCE --host HOST [API OPTIONS]
+  Put all API request options after METHOD /RESOURCE. See switchctl api --help.
+  The offline OpenAPI contract describes paths, JSON schemas, and process arguments.
+
+Offline backup inspection:
   switchctl show config --model MODEL --file BACKUP
 
 Bare hosts detect HTTP or HTTPS. Use an explicit http:// or https:// URL to force the scheme.
 OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
-JetStream local replay uses jetstream-fixture:///absolute/directory.
-Editing modes are auto (from $EDITOR), emacs, and vi.
-Shell tables default to pretty on a terminal; use --output simple for classic tables.
-One-shot command tables default to simple.
-See command --help or api --help for details.`)
+Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web authentication.
+JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -143,6 +156,8 @@ type console struct {
 	promptHost    string
 	promptUser    string
 	configuring   bool
+	liveConfig    bool
+	liveLogical   bool
 	plan          switches.Plan
 	configMode    string
 	configSession string
@@ -215,8 +230,10 @@ func (c *console) connect(ctx context.Context, args []string) error {
 	} else if err := panel.run(ctx); err != nil {
 		fmt.Fprintf(c.out, "Connected to %s. Front panel unavailable: %v\n", c.device.Identity().Model, err)
 	}
-	if c.canConfigure() {
-		fmt.Fprintln(c.out, "Configuration is staged until commit. Enter ? for commands.")
+	if c.canWrite() {
+		fmt.Fprintln(c.out, "Use configure terminal for immediate changes or configure session to stage changes. Enter ? for commands.")
+	} else if c.canConfigure() {
+		fmt.Fprintln(c.out, "Use configure session to preview changes. Enter ? for commands.")
 	} else {
 		fmt.Fprintln(c.out, "Staged shell edits are unavailable. Enter ? or show capabilities.")
 	}
@@ -238,19 +255,17 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		c.disconnect()
 	}
 	var loginUsername, loginPassword string
+	configuredUsername := usernameFromEnvironment(args[0])
+	if len(args) == 2 {
+		configuredUsername = args[1]
+	}
 	options := switching.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true}
 	options.OpenWrtSSH = func(bool) (string, string, error) {
-		if len(args) == 2 {
-			return args[1], "", nil
-		}
-		return "", "", nil
+		return configuredUsername, "", nil
 	}
 	device, err := switching.Open(ctx, args[0], options, func(usernameRequired bool) (string, string, error) {
-		username := ""
-		switch {
-		case len(args) == 2:
-			username = args[1]
-		case usernameRequired:
+		username := configuredUsername
+		if usernameRequired && username == "" && len(args) == 1 {
 			if !term.IsTerminal(int(c.stdin.Fd())) {
 				return "", "", errors.New("provide a username when running without a terminal")
 			}
@@ -299,6 +314,16 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		c.promptUser = device.LoginUsername
 	}
 	return nil
+}
+
+func usernameFromEnvironment(target string) string {
+	if switching.IsSSH(target) {
+		// An explicit SSH login takes precedence; the driver validates the URL.
+		if origin, err := url.Parse(target); err == nil && origin.User != nil {
+			return ""
+		}
+	}
+	return strings.TrimSpace(os.Getenv("SWITCHCTL_USERNAME"))
 }
 
 func (c *console) password(ctx context.Context) (string, error) {

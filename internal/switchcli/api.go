@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/cavanaug/switchctl/internal/apisession"
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 const (
@@ -23,21 +27,73 @@ const (
 
 var errAPIReported = errors.New("automation request failed")
 
-const apiUsage = `Usage:
-  switchctl api get /RESOURCE --host HOST [--username USER] [--allow-http] [--verified-only]
-  switchctl api {post|patch|delete} /RESOURCE --host HOST {--dry-run|--apply} [--data JSON | --data-file FILE]
-  switchctl api openapi
+const apiUsage = `Automation API v1 (local process; no HTTP server)
 
-Use -d for --data, or --data-file - to read a request object from stdin.
-Encode slash in an interface ID as %2F, for example /interfaces/1%2F0%2F7.
-Set SWITCHCTL_PASSWORD for password-authenticated targets. Use an ssh://
-target and SSH keys on OpenWrt. See api openapi for paths and payloads.
+Before constructing an API call, export the complete OpenAPI 3.1 contract:
+  switchctl api openapi > switchctl-openapi.json
+
+This works offline, without a target or credentials. In the document:
+  paths                  Methods, resource paths, and path parameters
+  requestBody            JSON fields and constraints for each write
+  responses              Success, warning, and error schemas
+  x-switchctl-transport  Argument arrays, input sources, and exit codes
+
+For example, look up paths["/vlans/{id}"].patch before updating /vlans/10.
+
+Usage:
+  switchctl api openapi
+  switchctl api session TARGET
+  switchctl api get /RESOURCE TARGET
+  switchctl api {post|patch} /RESOURCE TARGET MODE BODY
+  switchctl api delete /RESOURCE/ID TARGET MODE
+
+Put all API request options after METHOD /RESOURCE, in any order.
+
+Target and connection (TARGET, required for all resource requests):
+  --host HOST [--username USER] [--allow-http] [--verified-only]
+  Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web
+  authentication. Use an ssh:// target and SSH keys on OpenWrt.
+
+Mutation controls (MODE, writes only):
+  --dry-run | --apply
+  Choose one. Dry runs never write, and preview-only operations require
+  --dry-run. Inspect warnings and data.would_change before applying.
+  A verified apply confirms running state. Firmware may save automatically;
+  apply does not verify startup configuration.
+  --force is available for VLAN or interface writes when the target
+  advertises port_protection_force.
+
+Request body (BODY, POST and PATCH only):
+  -d JSON | --data JSON | --data-file FILE
+  Choose one input source. Use --data-file - to read JSON from stdin.
+  POST creates a resource. PATCH changes only the fields in the JSON object.
+  GET and DELETE take no body; DELETE takes its ID from the path.
+
+Examples:
+  switchctl api get /capabilities --host switch.example
+  switchctl api get /interfaces/1%2F0%2F7 --host switch.example
+  switchctl api patch /vlans/10 --host switch.example --dry-run -d '{"name":"Guest"}'
+
+In the PATCH example, --host selects the switch, --dry-run previews the
+change, and -d supplies the requested fields.
+Use /capabilities to check support on the selected switch. Encode each
+resource ID as one path segment: a slash within an ID is %2F.
+
+Resource requests emit one JSON result on stdout. Exit 0 means success;
+exit 1 means a structured error. Use error.code to handle failures. On
+apply_uncertain, reread live state before retrying.
+
+The session reads one JSON request per line and returns one response per
+request. A commit can use the returned preview_id to require the same baseline.
 `
 
 type apiFailure struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Outcome string `json:"outcome,omitempty"`
+	Code              string   `json:"code"`
+	Message           string   `json:"message"`
+	Outcome           string   `json:"outcome,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	AffectedResources []string `json:"affected_resources,omitempty"`
+	SuggestedReadback []string `json:"suggested_readback,omitempty"`
 }
 
 func (e *apiFailure) Error() string { return e.Message }
@@ -58,8 +114,9 @@ type apiChange struct {
 }
 
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	if asksForHelp(args) {
-		_, err := io.WriteString(out, apiUsage)
+	if asksForHelp(args) || len(args) > 0 && args[0] == "session" && asksForHelp(args[1:]) {
+		_, err := io.WriteString(out, apiUsage+apisession.Example("switchctl", "switch.example",
+			`{"op":"stage","method":"patch","path":"/vlans/10","body":{"name":"Guest"}}`))
 		return err
 	}
 	if len(args) == 1 && args[0] == "openapi" {
@@ -69,6 +126,9 @@ func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) err
 		}
 		_, err = out.Write(spec)
 		return err
+	}
+	if len(args) > 0 && args[0] == "session" {
+		return runAPISession(ctx, args[1:], in, out)
 	}
 	var warnings []portAdvisory
 	data, err := executeAPI(ctx, args, in, func(warning portAdvisory) {
@@ -94,7 +154,7 @@ func writeAPIResponse(out io.Writer, data any, err error, warnings ...portAdviso
 
 func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(portAdvisory)) (any, error) {
 	if len(args) < 2 {
-		return nil, invalidAPI("provide a method and resource path; see api --help")
+		return nil, invalidAPI("provide a method and resource path; see api openapi for the API contract")
 	}
 	route, id, err := findAPIRoute(args[0], args[1])
 	if err != nil {
@@ -114,7 +174,7 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 			return nil, err
 		}
 	}
-	options.config.Password = os.Getenv("SWITCHCTL_PASSWORD")
+	options.config = apiCredentials(options.config)
 	if options.config.Password == "" && switching.RequiresPassword(options.config.Host) {
 		return nil, invalidAPI("set SWITCHCTL_PASSWORD in the environment")
 	}
@@ -127,6 +187,7 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 		return route.read(client, ctx, id)
 	}
 	ports := client.LiveMutationPorts(ctx, request)
+	ctx = withPortWarnings(ctx, options.force, warn)
 	run := client.Apply
 	if options.dryRun {
 		run = client.Plan
@@ -144,12 +205,57 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 	if options.dryRun {
 		change.Changed, change.WouldChange = false, &result.Changed
 	}
+	if errors.Is(err, switchclient.ErrConflict) && !errors.Is(err, switchclient.ErrApplyUncertain) {
+		return nil, mutationConflict(err, route, id, request)
+	}
 	return change, err
+}
+
+func mutationConflict(err error, route apiRoute, id string, request switchclient.Mutation) *apiFailure {
+	failure := reportAPIError(err)
+	vlanPath := func(id int) string { return "/vlans/" + strconv.Itoa(id) }
+	path := strings.Replace(route.Path, "{id}", url.PathEscape(id), 1)
+	if request.VLAN != nil {
+		path = vlanPath(request.VLAN.ID)
+	}
+	failure.AffectedResources = []string{path}
+	if _, _, err := findAPIRoute("get", path); err == nil {
+		failure.SuggestedReadback = []string{path}
+	} else if parent, ok := strings.CutSuffix(route.Path, "/{id}"); ok {
+		if _, _, err := findAPIRoute("get", parent); err == nil {
+			failure.SuggestedReadback = []string{parent}
+		}
+	}
+	var conflict *switches.ConflictError
+	if errors.As(err, &conflict) {
+		if conflict.Port != "" {
+			port := "/interfaces/" + url.PathEscape(conflict.Port)
+			if port != path {
+				failure.AffectedResources = append(failure.AffectedResources, port)
+			}
+			failure.SuggestedReadback = append(failure.SuggestedReadback, port+"/vlan")
+		}
+		if conflict.VLAN != 0 {
+			vlan := vlanPath(conflict.VLAN)
+			failure.AffectedResources = append(failure.AffectedResources, vlan)
+			failure.SuggestedReadback = append(failure.SuggestedReadback, vlan)
+		}
+	}
+	return failure
+}
+
+func apiCredentials(config switchclient.Config) switchclient.Config {
+	if config.Username == "" {
+		config.Username = usernameFromEnvironment(config.Host)
+	}
+	config.Password = os.Getenv("SWITCHCTL_PASSWORD")
+	return config
 }
 
 type apiOptions struct {
 	config   switchclient.Config
 	dryRun   bool
+	force    bool
 	data     string
 	dataFile string
 }
@@ -188,7 +294,7 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 			case "--data-file":
 				options.dataFile = value
 			}
-		case "--allow-http", "--verified-only", "--dry-run", "--apply":
+		case "--allow-http", "--verified-only", "--dry-run", "--apply", "--force":
 			if inline {
 				return options, invalidAPI("automation toggle flags do not take values")
 			}
@@ -199,17 +305,21 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 	options.config.AllowHTTP = seen["--allow-http"]
 	options.config.VerifiedOnly = seen["--verified-only"]
 	options.dryRun = seen["--dry-run"]
+	options.force = seen["--force"]
 	if !seen["--host"] {
 		return options, invalidAPI("--host is required")
 	}
 	if route.WriteResource == "" {
-		if seen["--data"] || seen["--data-file"] || options.dryRun || seen["--apply"] {
+		if seen["--data"] || seen["--data-file"] || options.dryRun || seen["--apply"] || options.force {
 			return options, invalidAPI("GET does not accept request data or mutation flags")
 		}
 		return options, nil
 	}
 	if options.dryRun == seen["--apply"] {
 		return options, invalidAPI("mutations require exactly one of --dry-run or --apply")
+	}
+	if options.force && route.WriteResource != "vlan" && route.WriteResource != "interface" {
+		return options, invalidAPI("--force requires a VLAN or interface mutation")
 	}
 	if route.BodyRequired && seen["--data"] == seen["--data-file"] {
 		return options, invalidAPI("provide one JSON object with --data or --data-file")
@@ -324,6 +434,7 @@ func invalidAPI(message string) *apiFailure {
 func reportAPIError(err error) *apiFailure {
 	var failure *apiFailure
 	var outdated *firmware.Outdated
+	var conflict *switches.ConflictError
 	switch {
 	case errors.As(err, &failure):
 		return failure
@@ -338,7 +449,11 @@ func reportAPIError(err error) *apiFailure {
 	case errors.Is(err, switchclient.ErrUnsupported):
 		return &apiFailure{Code: "unsupported", Message: "This switch profile, operation, or field is unsupported."}
 	case errors.Is(err, switchclient.ErrConflict):
-		return &apiFailure{Code: "conflict", Message: "The change conflicts with running state, a switch safety guard, or another apply."}
+		reason := "state_conflict"
+		if errors.As(err, &conflict) && conflict.Reason != "" {
+			reason = conflict.Reason
+		}
+		return &apiFailure{Code: "conflict", Reason: reason, Message: "The change conflicts with running state, a switch safety guard, or another apply."}
 	default:
 		return &apiFailure{Code: "unavailable", Message: "Could not connect to, authenticate with, or read the switch."}
 	}

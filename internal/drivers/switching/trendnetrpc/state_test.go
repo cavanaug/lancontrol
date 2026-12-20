@@ -60,11 +60,11 @@ func TestWriteGuardsAllowLivePortsAndRejectAggregatedOrProtectedPorts(t *testing
 		LAGs: []LAG{{ID: 1, Members: []int{3}}},
 	}
 	for _, port := range []int{1, 3, 5} {
-		if err := stock.checkPorts(state, []int{port}); err == nil {
+		if err := stock.checkPorts(state, []int{port}, nil); err == nil {
 			t.Errorf("guard accepted port %d", port)
 		}
 	}
-	if err := stock.checkPorts(state, []int{2, 4}); err != nil {
+	if err := stock.checkPorts(state, []int{2, 4}, nil); err != nil {
 		t.Fatalf("live and disconnected standalone ports: %v", err)
 	}
 }

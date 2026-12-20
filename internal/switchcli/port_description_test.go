@@ -215,7 +215,7 @@ func TestStagedLogicalDescriptionRestrictedToQualifiedEditor(t *testing.T) {
 		t.Fatalf("stale apply: error=%v, writes=%d, pending=%t", err, f.writes, c.pending())
 	}
 	for _, command := range []string{
-		"abort", "configure terminal", "interface t8", "exit", "configure terminal",
+		"abort", "configure session label", "interface t8", "exit",
 		"interface 8", "switchport pvid 2",
 	} {
 		if err := run(command); err != nil {
@@ -224,5 +224,30 @@ func TestStagedLogicalDescriptionRestrictedToQualifiedEditor(t *testing.T) {
 	}
 	if change := c.plan.Change(); change.AfterPort == nil || change.AfterPort.Port != "8" || change.AfterPort.PVID != 2 {
 		t.Fatalf("expected the existing physical editor after exiting the logical interface: %+v", change)
+	}
+}
+
+func TestConfigureTerminalKeepsLogicalInterfaceAfterApply(t *testing.T) {
+	f := &logicalDescriptionSessionFixture{description: "Old"}
+	c := console{out: &bytes.Buffer{}, device: &switches.Connection{
+		Session:  testReadOnlySwitch{},
+		Services: switches.Services{LogicalDescEdit: f, InterfaceWrite: f},
+	}}
+	run := func(command string) {
+		t.Helper()
+		if err := c.execute(t.Context(), strings.Fields(command)); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	run("configure terminal")
+	run("interface t8")
+	run("description Live")
+	if f.description != "Live" || f.writes != 1 || c.pending() ||
+		!slices.Contains(c.configurationCommands(), "no description") {
+		t.Fatalf("first edit: description %q, writes %d, pending %t", f.description, f.writes, c.pending())
+	}
+	run("no description")
+	if f.description != "" || f.writes != 2 || c.pending() {
+		t.Fatalf("second edit: description %q, writes %d, pending %t", f.description, f.writes, c.pending())
 	}
 }

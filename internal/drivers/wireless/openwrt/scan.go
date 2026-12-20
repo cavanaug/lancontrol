@@ -76,7 +76,7 @@ LC_ALL=C iw dev ` + names[0] + ` scan freq 5180 passive`
 		return wireless.Scan{}, err
 	}
 	if strings.TrimSpace(text) == scanBusy {
-		return wireless.Scan{}, &wireless.Failure{Code: "conflict", Message: "scan radio has associated stations"}
+		return wireless.Scan{}, wireless.Conflict("radio_not_idle", "scan radio has associated stations")
 	}
 	if strings.TrimSpace(text) == scanTopologyChanged {
 		return wireless.Scan{}, wlanConflict("the scan PHY or channel changed before the trigger")

@@ -72,6 +72,7 @@ type Info struct {
 	MACTable                                    bool
 	MemberLAGDescriptions                       bool
 	MemberLAGDescriptionWrite                   bool
+	VLANChangeSet                               bool // Fixture-qualified, not enabled by --verified-only.
 	// WriteUIError is nil for the qualified web UI, wraps ErrUnsupportedProfile
 	// for an unrecognized revision, or holds the error that prevented the probe.
 	WriteUIError error

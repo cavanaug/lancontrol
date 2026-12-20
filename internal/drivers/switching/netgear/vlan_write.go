@@ -146,20 +146,7 @@ func (d *device) mutateVLAN(ctx context.Context, request switches.Mutation, appl
 func runConfigurationSteps[T any](ctx context.Context, d *device, before T, steps []configurationStep[T],
 	affected []string, apply bool, token string, read func(context.Context) (T, error), equal func(T, T) bool) (T, error) {
 	for i, step := range steps {
-		if !validFormToken(token) {
-			return before, configurationError(i, errors.New("NETGEAR did not issue a configuration form token"))
-		}
-		if err := d.checkWritePorts(ctx, affected); err != nil {
-			return before, configurationError(i, err)
-		}
-		current, err := read(ctx)
-		if err != nil {
-			return before, configurationError(i, err)
-		}
-		if !equal(before, current) {
-			return before, configurationError(i, fmt.Errorf("%w: NETGEAR configuration changed during validation", switches.ErrConflict))
-		}
-		if err := d.checkWritePorts(ctx, affected); err != nil {
+		if err := validateConfigurationStep(ctx, d, before, affected, token, read, equal); err != nil {
 			return before, configurationError(i, err)
 		}
 		if !apply {
@@ -168,15 +155,42 @@ func runConfigurationSteps[T any](ctx context.Context, d *device, before T, step
 		if err := ctx.Err(); err != nil {
 			return before, configurationError(i, err)
 		}
-		var ack struct{ Status, XSRF string }
-		writeErr := d.postForm(ctx, step.command, step.form.Encode(), token, &ack)
-		actual, readErr := read(ctx)
-		if writeErr != nil || ack.Status != "ok" || readErr != nil || !equal(step.after, actual) {
-			return before, fmt.Errorf("%w: could not verify NETGEAR configuration change", switches.ErrApplyUncertain)
+		actual, nextToken, err := writeConfigurationStep(ctx, d, step, token, read, equal)
+		if err != nil {
+			return before, err
 		}
-		token, before = ack.XSRF, actual
+		token, before = nextToken, actual
 	}
 	return before, nil
+}
+
+func validateConfigurationStep[T any](ctx context.Context, d *device, before T, affected []string,
+	token string, read func(context.Context) (T, error), equal func(T, T) bool) error {
+	if !validFormToken(token) {
+		return errors.New("NETGEAR did not issue a configuration form token")
+	}
+	if err := d.checkWritePorts(ctx, affected); err != nil {
+		return err
+	}
+	current, err := read(ctx)
+	if err != nil {
+		return err
+	}
+	if !equal(before, current) {
+		return fmt.Errorf("%w: NETGEAR configuration changed during validation", switches.ErrConflict)
+	}
+	return d.checkWritePorts(ctx, affected)
+}
+
+func writeConfigurationStep[T any](ctx context.Context, d *device, step configurationStep[T],
+	token string, read func(context.Context) (T, error), equal func(T, T) bool) (T, string, error) {
+	var ack struct{ Status, XSRF string }
+	writeErr := d.postForm(ctx, step.command, step.form.Encode(), token, &ack)
+	actual, readErr := read(ctx)
+	if writeErr != nil || ack.Status != "ok" || readErr != nil || !equal(step.after, actual) {
+		return actual, "", fmt.Errorf("%w: could not verify NETGEAR configuration change", switches.ErrApplyUncertain)
+	}
+	return actual, ack.XSRF, nil
 }
 
 func configurationError(completed int, err error) error {

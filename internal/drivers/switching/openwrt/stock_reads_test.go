@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/changeset"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
@@ -23,18 +24,31 @@ case "$remote" in
     [ -n "$FIXTURE_SYSLOG_STATE" ] || exit 1
     ready=${remote#*wifictl-ready-}
     ready=${ready%%\'*}
-    printf 'wifictl-ready-%s 12345678-1234-4321-abcd-0123456789ab\n' "$ready"
+    printf 'wifictl-ready-%s %s\n' "$ready" "${FIXTURE_SYSLOG_EXEC_BOOT:-12345678-1234-4321-abcd-0123456789ab}"
     IFS= read -r callback || exit 1
     frame=${callback#*wifictl-result-}
     frame=${frame%%\'*}
-    action=
+    action= host=
     while IFS= read -r line; do
       case "$line" in
-        'stage set "$work/system.cfg01.log_ip=collector.example"'*) action=add;;
-        'stage delete "$work/system.cfg01.log_ip"'*) action=delete;;
+        'stage set "$work/system.cfg01.log_ip='*)
+          [ -z "$action" ] || exit 1
+          action=set
+          host=${line#*=}
+          host=${host%%\"*}
+          case "$host" in collector.example|replacement.example) ;; *) exit 1;; esac;;
+        'stage delete "$work/system.cfg01.log_ip"'*)
+          [ -z "$action" ] || exit 1
+          action=delete;;
         'report committed')
+          if [ -n "$FIXTURE_SYSLOG_WRITES" ]; then
+            printf '%s %s\n' "$action" "$host" >> "$FIXTURE_SYSLOG_WRITES"
+          fi
           case "$action" in
-            add) printf '%s\n' collector.example > "$FIXTURE_SYSLOG_STATE";;
+            set)
+              if [ -z "$FIXTURE_SYSLOG_SAVED_STUCK" ]; then
+                printf '%s\n' "$host" > "$FIXTURE_SYSLOG_STATE"
+              fi;;
             delete) rm "$FIXTURE_SYSLOG_STATE";;
             *) exit 1;;
           esac
@@ -60,10 +74,10 @@ while IFS= read -r input; do
     *'uci -q -C "" -X show /etc/config/system'*)
       log_options="system.cfg01.log_remote='0'"
       if [ -n "$FIXTURE_SYSLOG_STATE" ]; then
-        log_options="system.cfg01.log_remote='1'"
+        log_options="system.cfg01.log_remote='${FIXTURE_SYSLOG_REMOTE:-1}'"
         if [ -f "$FIXTURE_SYSLOG_STATE" ]; then
           log_options="$log_options
-system.cfg01.log_ip='collector.example'"
+system.cfg01.log_ip='$(cat "$FIXTURE_SYSLOG_STATE")'"
         fi
       fi
       data="12345678-1234-4321-abcd-0123456789ab
@@ -75,8 +89,10 @@ $log_options
     *'ubus call service list'*'"name":"log"'*)
       data='{"log":{"instances":{"logd":{"running":true}}}}'
       if [ -f "$FIXTURE_SYSLOG_STATE" ] || [ -n "$FIXTURE_SYSLOG_STUCK" ]; then
-        data='{"log":{"instances":{"logd":{"running":true},"logremote":
-          {"running":true,"command":["/sbin/logread","-f","-h","fixture","-r","collector.example","514","-p","/var/run/logread.2.pid","-u"]}}}}'
+        host=collector.example
+        if [ -z "$FIXTURE_SYSLOG_STUCK" ]; then host=$(cat "$FIXTURE_SYSLOG_STATE"); fi
+        data="{\"log\":{\"instances\":{\"logd\":{\"running\":true},\"logremote\":
+          {\"running\":true,\"command\":[\"/sbin/logread\",\"-f\",\"-h\",\"fixture\",\"-r\",\"$host\",\"514\",\"-p\",\"/var/run/logread.2.pid\",\"-u\"]}}}}"
       fi;;
     *'/proc/sys/kernel/hostname'*'/lib/functions/system.sh'*'get_mac_label'*'ubus call system info'*)
       data="${FIXTURE_HOSTNAME-fixture-current}
@@ -219,7 +235,7 @@ done`
 			t.Fatal(err)
 		}
 		t.Cleanup(verified.Close)
-		if verified.SyslogRead != nil || verified.SyslogWrite != nil {
+		if verified.SyslogRead != nil || verified.SyslogWrite != nil || verified.ChangeSet != nil {
 			t.Fatal("draft syslog operations advertised in verified-only mode")
 		}
 	})
@@ -244,6 +260,191 @@ done`
 		config, err := conn.SyslogRead.Syslog(t.Context())
 		if err != nil || len(config.Destinations) != 0 {
 			t.Fatalf("delete did not update UCI configuration: %+v, %v", config, err)
+		}
+	})
+	step := func(number int, action, host string) changeset.Operation[switches.Mutation] {
+		return changeset.Operation[switches.Mutation]{Step: number, Mutation: switches.Mutation{
+			Resource: "syslog", Action: action, Syslog: &switches.SyslogIntent{Host: host},
+		}}
+	}
+	setupSyslogChangeSet := func(t *testing.T, host string) (changeset.Service[switches.Mutation], string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		saved, writes := filepath.Join(dir, "destination"), filepath.Join(dir, "writes")
+		t.Setenv("FIXTURE_SYSLOG_STATE", saved)
+		t.Setenv("FIXTURE_SYSLOG_WRITES", writes)
+		if host != "" {
+			if err := os.WriteFile(saved, []byte(host+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conn := connect(t)
+		if conn.ChangeSet == nil {
+			t.Fatal("stock OpenWrt did not expose its syslog change set")
+		}
+		return conn.ChangeSet, saved, writes
+	}
+	assertNoSyslogWrites := func(t *testing.T, writes string) {
+		t.Helper()
+		if data, err := os.ReadFile(writes); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no native writes: %q, %v", data, err)
+		}
+	}
+	t.Run("syslog replacement previews both steps and writes log_ip once", func(t *testing.T) {
+		backend, saved, writes := setupSyslogChangeSet(t, "collector.example")
+		ops := []changeset.Operation[switches.Mutation]{
+			step(2, "delete", "collector.example"), step(4, "create", "replacement.example"),
+		}
+		preview, err := backend.PreviewChangeSet(t.Context(), ops)
+		if err != nil || len(preview.Steps) != 2 {
+			t.Fatalf("preview = %+v, %v", preview, err)
+		}
+		old := preview.Steps[0].Before.(switches.SyslogConfig)
+		empty := preview.Steps[0].After.(switches.SyslogConfig)
+		newConfig := preview.Steps[1].After.(switches.SyslogConfig)
+		if len(old.Destinations) != 1 || old.Destinations[0].Host != "collector.example" ||
+			len(empty.Destinations) != 0 || !reflect.DeepEqual(empty, preview.Steps[1].Before) ||
+			len(newConfig.Destinations) != 1 || newConfig.Destinations[0].Host != "replacement.example" {
+			t.Fatalf("unexpected projected steps: %+v", preview.Steps)
+		}
+		for _, step := range preview.Steps {
+			if step.Status != "planned" || step.Persistence != nil || len(step.Warnings) == 0 {
+				t.Fatalf("unexpected preview step %+v", step)
+			}
+		}
+		assertNoSyslogWrites(t, writes)
+		if data, err := os.ReadFile(saved); err != nil || string(data) != "collector.example\n" {
+			t.Fatalf("preview changed the startup source: %q, %v", data, err)
+		}
+
+		result, err := backend.CommitChangeSet(t.Context(), ops, &preview)
+		if err != nil || !result.Attempted || len(result.Steps) != 2 {
+			t.Fatalf("commit = %+v, %v", result, err)
+		}
+		wantPersistence := changeset.Persistence{SaveMode: "automatic"}
+		for i, resultStep := range result.Steps {
+			if resultStep.Step != ops[i].Step || resultStep.Status != "verified" ||
+				resultStep.Persistence == nil || *resultStep.Persistence != wantPersistence {
+				t.Fatalf("unexpected result step %+v", resultStep)
+			}
+		}
+		if data, err := os.ReadFile(writes); err != nil || string(data) != "set replacement.example\n" {
+			t.Fatalf("native transactions = %q, %v", data, err)
+		}
+		if data, err := os.ReadFile(saved); err != nil || string(data) != "replacement.example\n" {
+			t.Fatalf("startup source = %q, %v", data, err)
+		}
+	})
+	t.Run("syslog replacement rejects a stale preview and broader sets", func(t *testing.T) {
+		backend, saved, writes := setupSyslogChangeSet(t, "collector.example")
+		ops := []changeset.Operation[switches.Mutation]{
+			step(1, "delete", "collector.example"), step(2, "create", "replacement.example"),
+		}
+		preview, err := backend.PreviewChangeSet(t.Context(), ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		differentDraft := []changeset.Operation[switches.Mutation]{ops[0], step(2, "create", "different.example")}
+		if result, err := backend.CommitChangeSet(t.Context(), differentDraft, &preview); !errors.Is(err, switches.ErrConflict) || result.Attempted {
+			t.Fatalf("commit against a preview for a different draft = %+v, %v", result, err)
+		}
+		for _, unsupported := range [][]changeset.Operation[switches.Mutation]{
+			{ops[1], ops[0]},
+			{ops[0], step(2, "create", "COLLECTOR.example")},
+			{ops[0], ops[1], step(3, "delete", "replacement.example")},
+			{ops[0], {Step: 2, Mutation: switches.Mutation{Resource: "vlan", Action: "create"}}},
+		} {
+			if result, err := backend.CommitChangeSet(t.Context(), unsupported, nil); !errors.Is(err, switches.ErrUnsupported) || result.Attempted {
+				t.Fatalf("commit of an unqualified change set = %+v, %v", result, err)
+			}
+		}
+		if err := os.WriteFile(saved, []byte("outside.example\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := backend.CommitChangeSet(t.Context(), ops, &preview); !errors.Is(err, switches.ErrConflict) || result.Attempted {
+			t.Fatalf("stale commit = %+v, %v", result, err)
+		}
+		if result, err := backend.CommitChangeSet(t.Context(), ops, nil); !errors.Is(err, switches.ErrConflict) || result.Attempted {
+			t.Fatalf("commit deleting a missing destination = %+v, %v", result, err)
+		}
+		assertNoSyslogWrites(t, writes)
+	})
+	t.Run("syslog replacement honors the native boot guard", func(t *testing.T) {
+		t.Setenv("FIXTURE_SYSLOG_EXEC_BOOT", "12345678-1234-4321-abcd-1123456789ab")
+		backend, _, writes := setupSyslogChangeSet(t, "collector.example")
+		ops := []changeset.Operation[switches.Mutation]{
+			step(1, "delete", "collector.example"), step(2, "create", "replacement.example"),
+		}
+		result, err := backend.CommitChangeSet(t.Context(), ops, nil)
+		if !errors.Is(err, switches.ErrConflict) || result.Attempted || len(result.Steps) != 2 ||
+			result.Steps[0].Status != "failed_before_write" || result.Steps[1].Status != "not_attempted" {
+			t.Fatalf("commit on changed boot = %+v, %v", result, err)
+		}
+		assertNoSyslogWrites(t, writes)
+	})
+	t.Run("grouped syslog replacement cannot also enable remote logging", func(t *testing.T) {
+		t.Setenv("FIXTURE_SYSLOG_REMOTE", "0")
+		backend, _, writes := setupSyslogChangeSet(t, "collector.example")
+		ops := []changeset.Operation[switches.Mutation]{
+			step(1, "delete", "collector.example"), step(2, "create", "replacement.example"),
+		}
+		if result, err := backend.CommitChangeSet(t.Context(), ops, nil); !errors.Is(err, switches.ErrUnsupported) || result.Attempted {
+			t.Fatalf("commit of replacement with remote logging disabled = %+v, %v", result, err)
+		}
+		assertNoSyslogWrites(t, writes)
+	})
+	t.Run("one-step syslog reports save mode and checks saved and running state", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, stuck string
+		}{
+			{"verified", ""},
+			{"running readback mismatch", "FIXTURE_SYSLOG_STUCK"},
+			{"saved readback mismatch", "FIXTURE_SYSLOG_SAVED_STUCK"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.stuck != "" {
+					t.Setenv(tc.stuck, "1")
+				}
+				backend, _, writes := setupSyslogChangeSet(t, "")
+				ops := []changeset.Operation[switches.Mutation]{step(1, "create", "replacement.example")}
+				result, err := backend.CommitChangeSet(t.Context(), ops, nil)
+				wantStatus := "verified"
+				if tc.stuck != "" {
+					wantStatus = "uncertain"
+					if !errors.Is(err, switches.ErrApplyUncertain) {
+						t.Fatalf("commit error = %v; want uncertain apply", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				wantPersistence := changeset.Persistence{SaveMode: "automatic"}
+				if !result.Attempted || len(result.Steps) != 1 || result.Steps[0].Status != wantStatus ||
+					result.Steps[0].Persistence == nil || *result.Steps[0].Persistence != wantPersistence {
+					t.Fatalf("commit = %+v; want %s with %+v", result, wantStatus, wantPersistence)
+				}
+				if data, err := os.ReadFile(writes); err != nil || string(data) != "set replacement.example\n" {
+					t.Fatalf("native transactions = %q, %v", data, err)
+				}
+				if tc.stuck == "" {
+					result, err := backend.CommitChangeSet(t.Context(), ops, nil)
+					if err != nil || result.Attempted || len(result.Steps) != 1 ||
+						result.Steps[0].Status != "unchanged" || result.Steps[0].Persistence != nil {
+						t.Fatalf("no-op commit = %+v, %v", result, err)
+					}
+					if data, err := os.ReadFile(writes); err != nil || string(data) != "set replacement.example\n" {
+						t.Fatalf("no-op sent a native write: %q, %v", data, err)
+					}
+					ops[0] = step(2, "delete", "replacement.example")
+					result, err = backend.CommitChangeSet(t.Context(), ops, nil)
+					if err != nil || !result.Attempted || len(result.Steps) != 1 || result.Steps[0].Status != "verified" ||
+						result.Steps[0].Persistence == nil || *result.Steps[0].Persistence != wantPersistence {
+						t.Fatalf("delete commit = %+v, %v", result, err)
+					}
+					if data, err := os.ReadFile(writes); err != nil || string(data) != "set replacement.example\ndelete \n" {
+						t.Fatalf("native transactions after delete = %q, %v", data, err)
+					}
+				}
+			})
 		}
 	})
 	t.Run("netdevice errors and discards are distinct", func(t *testing.T) {
@@ -403,7 +604,7 @@ done`
 			t.Fatal(err)
 		}
 		if conn.IGMP != nil || conn.SystemInfoRead != nil || conn.ManagementIPv6Read != nil ||
-			conn.ManagementIPv4Read == nil || inventory.Interfaces[0].Enabled != nil || inventory.Interfaces[0].Isolated != nil {
+			conn.ManagementIPv4Read == nil || conn.ChangeSet != nil || inventory.Interfaces[0].Enabled != nil || inventory.Interfaces[0].Isolated != nil {
 			t.Fatalf("unqualified stock observations: %+v", inventory.Interfaces)
 		}
 		entries, err := conn.MAC.MACTable(t.Context())

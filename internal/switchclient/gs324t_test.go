@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,28 +25,31 @@ const gs324tLogin = `<title>NETGEAR GS324T</title>
 <input type="hidden" name="err_flag" value="0"><input type="hidden" name="err_msg" value="">
 <input type="hidden" name="submt" value=""></form>`
 
+var gs324tFixtureSerial = fmt.Sprintf("FixtureSerial%d", os.Getpid())
+
 func gs324tFixture(t *testing.T, login, firmware, defaultMembers string, extraVLANRows ...string) (switchclient.Config, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	return gs324tFixtureWithWrite(t, login, firmware, defaultMembers, nil, extraVLANRows...)
 }
 
 type gs324tWriteFixture struct {
-	withMember atomic.Bool
-	writes     atomic.Int32
-	management int
-	linkUp     bool
-	lateLink   bool
-	pvidTarget bool
-	selected   atomic.Bool
-	forbidden  bool
-	ignore     bool
-	failWrite  bool
-	native     string
-	nativeDone atomic.Bool
-	portDone   atomic.Bool
-	lagTarget  bool
-	lagUp      bool
-	lagDrift   bool
+	withMember          atomic.Bool
+	writes              atomic.Int32
+	management          int
+	linkUp              bool
+	lateLink            bool
+	pvidTarget          bool
+	selected            atomic.Bool
+	forbidden           bool
+	ignore              bool
+	failWrite           bool
+	native              string
+	nativeDone          atomic.Bool
+	portDone            atomic.Bool
+	lagTarget           bool
+	lagUp               bool
+	lagDrift            bool
+	lagDriftAfterCreate bool
 }
 
 func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string, state *gs324tWriteFixture, extraVLANRows ...string) (switchclient.Config, *atomic.Int32, *atomic.Int32) {
@@ -77,14 +81,14 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /base/system/management/sysInfo.html":
-			fmt.Fprintf(w, `<table><tr><td aid="1_10_1_left">Serial Number</td><td aid="1_10_1_right">FixtureSerial</td></tr>
+			fmt.Fprintf(w, `<table><tr><td aid="1_10_1_left">Serial Number</td><td aid="1_10_1_right">%s</td></tr>
 <tr><td>Model Name</td><td>Boot Version</td><td>Software Version</td></tr>
-<tr><td>GS324T</td><td>B1.0.0.6</td><td>%s</td></tr></table>`, firmware)
+<tr><td>GS324T</td><td>B1.0.0.6</td><td>%s</td></tr></table>`, gs324tFixtureSerial, firmware)
 		case "GET /vlanStatus.html":
 			members := "g1, lag 1"
 			vlanName := "Lab &amp; Test"
 			var extra string
-			if state != nil && state.withMember.Load() {
+			if state != nil && state.native != "create" && state.withMember.Load() {
 				members = "g1, g6, lag 1"
 				if state.lagTarget {
 					members = "g1, lag 1, lag 2"
@@ -94,7 +98,11 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 				switch state.native {
 				case "create", "delete":
 					if (state.native == "create") == state.nativeDone.Load() {
-						extra = gs324tRow("1", "99", "2", "Fixture", "3", "Static", "4", "None")
+						newMembers := "None"
+						if state.native == "create" && state.withMember.Load() {
+							newMembers = "g5, lag 2"
+						}
+						extra = gs324tRow("1", "99", "2", "Fixture", "3", "Static", "4", newMembers)
 					}
 				case "rename":
 					if state.nativeDone.Load() {
@@ -151,6 +159,9 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 				if i == 1 || (i == 6 && state != nil && !state.lagTarget && state.withMember.Load()) {
 					tagged = "42"
 				}
+				if i == 5 && state != nil && state.native == "create" && state.withMember.Load() {
+					tagged = "99"
+				}
 				if i == 24 && state != nil && state.lagDrift && state.withMember.Load() {
 					untagged = "None"
 				}
@@ -171,6 +182,9 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 				}
 				if i == 2 && state != nil && state.lagTarget && state.withMember.Load() {
 					tagged = "42"
+					if state.native == "create" {
+						tagged = "99"
+					}
 				}
 				io.WriteString(w, gs324tRow("1", fmt.Sprint("l", i), "4", "1", "5", "AdmitUntaggedOnly", "6", "Disable", "8", "0",
 					"10", "Disable", "11", untagged, "12", tagged, "13", "None", "14", "None"))
@@ -229,6 +243,9 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 			if state != nil && state.lagTarget {
 				if i == 2 {
 					members = "g24 g25"
+					if state.lagDriftAfterCreate && state.nativeDone.Load() {
+						members = "g24"
+					}
 				}
 			} else if i == 1 {
 				members = "g25"
@@ -283,7 +300,7 @@ func TestGS324TSystemInventory(t *testing.T) {
 	}
 	defer client.Close()
 	info, err := client.SystemInfo(t.Context())
-	if err != nil || info.Device.Model != "GS324T" || info.SerialNumber != "FixtureSerial" {
+	if err != nil || info.Device.Model != "GS324T" || info.SerialNumber != gs324tFixtureSerial {
 		t.Fatalf("system information = %+v, %v", info, err)
 	}
 }
@@ -385,6 +402,10 @@ func (s *gs324tWriteFixture) membership(t *testing.T, w http.ResponseWriter, r *
 		"ignoreMouseUp": {""}, "mouseX": {""}, "mouseY": {""}, "processedClick": {""}, "unitRowState": {"1"},
 	}
 	tagged, untagged := "0/1,", "3/1,"
+	if s.native == "create" && s.lagTarget {
+		s.createdVLANMembership(t, w, r)
+		return
+	}
 	if r.Method == http.MethodPost {
 		vid, text = "42", "Lab &amp; Test"
 		if r.FormValue("submt") == "16" {
@@ -423,6 +444,43 @@ func (s *gs324tWriteFixture) membership(t *testing.T, w http.ResponseWriter, r *
 	if vid == "1" {
 		kind = "Default"
 	}
+	gs324tMembershipForm(w, action, vid, text, kind, tagged, untagged, mask)
+}
+
+func (s *gs324tWriteFixture) createdVLANMembership(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	const action = "/switching/dot1q/vlan_port_cfg_rw.html"
+	const emptyMask = "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+	const taggedMask = "0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,"
+	switch r.FormValue("vlanId") {
+	case "", "1":
+		gs324tMembershipForm(w, action, "1", "Default", "Default", "", "", emptyMask)
+	case "99":
+		if !s.nativeDone.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		if r.FormValue("submt") == "16" {
+			s.writes.Add(1)
+			if r.FormValue("hiddenMem") != taggedMask || r.FormValue("vlan_name") != "Fixture" {
+				t.Errorf("incorrect membership write: %v", r.PostForm)
+				http.Error(w, "wrong bitmap or VLAN", http.StatusBadRequest)
+				return
+			}
+			if !s.ignore {
+				s.withMember.Store(true)
+			}
+		}
+		mask, tagged := emptyMask, ""
+		if s.withMember.Load() {
+			mask, tagged = taggedMask, "0/5,3/2,"
+		}
+		gs324tMembershipForm(w, action, "99", "Fixture", "Static", tagged, "", mask)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func gs324tMembershipForm(w io.Writer, action, vid, text, kind, tagged, untagged, mask string) {
 	fmt.Fprintf(w, `<form method="post" action="%s">
 <select name="vlanId"><option selected value="%s"></option></select>
 <select id="groupOpera" name="select"><option selected value="UntagAll"></option></select>
@@ -573,6 +631,77 @@ func TestGS324TTaggedLAGMembership(t *testing.T) {
 			vlans, err = client.VLANs(t.Context())
 			if err != nil || len(vlans) != 2 || !reflect.DeepEqual(vlans[1].Tagged, tagged) {
 				t.Fatalf("remaining VLANs = %+v, %v", vlans, err)
+			}
+		})
+	}
+}
+
+func TestGS324TCreateVLANWithTaggedLAG(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		verifiedOnly  bool
+		missingLAG    bool
+		topologyDrift bool
+		ignore        bool
+	}{
+		{name: "verified readback"},
+		{name: "verified-only excludes draft LAG writes", verifiedOnly: true},
+		{name: "LAG must exist before creation", missingLAG: true},
+		{name: "LAG changes after Add", topologyDrift: true},
+		{name: "membership not applied", ignore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &gs324tWriteFixture{management: 1, native: "create", lagTarget: !tc.missingLAG,
+				lagDriftAfterCreate: tc.topologyDrift, ignore: tc.ignore}
+			defaultMembers := "g1 - g23, g26"
+			if tc.missingLAG {
+				defaultMembers = "g1 - g24, g26"
+			}
+			config, _, _ := gs324tFixtureWithWrite(t, gs324tLogin, "1.0.0.43", defaultMembers, state)
+			config.VerifiedOnly = tc.verifiedOnly
+			client, err := switchclient.Connect(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			want := switchclient.VLAN{ID: 99, Name: "Fixture", Tagged: []string{"g5", "l2"}, Untagged: []string{}}
+			intent := switchclient.VLANIntent{ID: want.ID, Name: &want.Name, Tagged: &want.Tagged}
+			request := switchclient.Mutation{Resource: "vlan", Action: "create", VLAN: &intent}
+
+			plan, err := client.Plan(t.Context(), request)
+			if tc.verifiedOnly || tc.missingLAG {
+				if !errors.Is(err, switchclient.ErrConflict) || state.writes.Load() != 0 {
+					t.Fatalf("rejected plan = %v, writes = %d", err, state.writes.Load())
+				}
+				if _, err := client.Apply(t.Context(), request); !errors.Is(err, switchclient.ErrConflict) || state.writes.Load() != 0 {
+					t.Fatalf("rejected apply = %v, writes = %d", err, state.writes.Load())
+				}
+				return
+			}
+			if err != nil || !plan.Changed || plan.Before != nil || !reflect.DeepEqual(plan.After, want) || state.writes.Load() != 0 {
+				t.Fatalf("plan = %+v, %v, writes = %d", plan, err, state.writes.Load())
+			}
+
+			result, err := client.Apply(t.Context(), request)
+			if tc.topologyDrift || tc.ignore {
+				writes := int32(2)
+				if tc.topologyDrift {
+					writes = 1
+				}
+				if !errors.Is(err, switchclient.ErrApplyUncertain) || state.writes.Load() != writes {
+					t.Fatalf("expected incomplete apply: %+v, %v, writes = %d", result, err, state.writes.Load())
+				}
+				return
+			}
+			if err != nil || !result.Changed || result.Before != nil || !reflect.DeepEqual(result.After, want) || state.writes.Load() != 2 {
+				t.Fatalf("apply = %+v, %v, writes = %d", result, err, state.writes.Load())
+			}
+			vlans, err := client.VLANs(t.Context())
+			if err != nil || len(vlans) != 3 || !reflect.DeepEqual(vlans[2], want) {
+				t.Fatalf("VLAN readback = %+v, %v", vlans, err)
+			}
+			if _, err := client.Apply(t.Context(), request); !errors.Is(err, switchclient.ErrConflict) || state.writes.Load() != 2 {
+				t.Fatalf("repeated create = %v, writes = %d", err, state.writes.Load())
 			}
 		})
 	}

@@ -9,16 +9,7 @@ import (
 )
 
 func (d *Device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
-	var plan *Plan
-	var err error
-	switch request.Resource {
-	case "vlan":
-		plan, err = d.planVLAN(ctx, request.Action, request.VLAN)
-	case "interface":
-		plan, err = d.planInterface(ctx, request.Action, request.Interface)
-	default:
-		return switches.Result{}, switches.ErrUnsupported
-	}
+	plan, err := d.planMutation(request, func() (switchState, error) { return d.snapshot(ctx) })
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -60,7 +51,18 @@ func (d *Device) interfaceStatus(ctx context.Context, port string) (switches.Por
 	return switches.PortStatus{}, fmt.Errorf("%s status is missing port %s", d.identity.Model, port)
 }
 
-func (d *Device) planVLAN(ctx context.Context, action string, intent *switches.VLANIntent) (*Plan, error) {
+func (d *Device) planMutation(request switches.Mutation, readState func() (switchState, error)) (*Plan, error) {
+	switch request.Resource {
+	case "vlan":
+		return d.planVLAN(request.Action, request.VLAN, readState)
+	case "interface":
+		return d.planInterface(request.Action, request.Interface, readState)
+	default:
+		return nil, switches.ErrUnsupported
+	}
+}
+
+func (d *Device) planVLAN(action string, intent *switches.VLANIntent, readState func() (switchState, error)) (*Plan, error) {
 	if intent == nil || !validVID(intent.ID) {
 		return nil, switches.ErrInvalidRequest
 	}
@@ -77,17 +79,18 @@ func (d *Device) planVLAN(ctx context.Context, action string, intent *switches.V
 	default:
 		return nil, switches.ErrInvalidRequest
 	}
-	plan, err := d.EditVLAN(ctx, intent.ID, action == "delete")
+	before, err := readState()
 	if err != nil {
 		return nil, err
 	}
-	_, exists := plan.before.vlans[intent.ID]
+	_, exists := before.vlans[intent.ID]
 	if action == "create" && exists {
 		return nil, switches.ErrConflict
 	}
 	if action == "update" && !exists {
 		return nil, switches.ErrNotFound
 	}
+	plan := d.vlanPlan(before, intent.ID, action == "delete")
 	if action == "delete" {
 		return plan, nil
 	}
@@ -114,7 +117,7 @@ func (d *Device) planVLAN(ctx context.Context, action string, intent *switches.V
 	return plan, nil
 }
 
-func (d *Device) planInterface(ctx context.Context, action string, intent *switches.InterfaceIntent) (*Plan, error) {
+func (d *Device) planInterface(action string, intent *switches.InterfaceIntent, readState func() (switchState, error)) (*Plan, error) {
 	if action != "update" || intent == nil {
 		return nil, switches.ErrInvalidRequest
 	}
@@ -125,10 +128,11 @@ func (d *Device) planInterface(ctx context.Context, action string, intent *switc
 	if err != nil || port < 1 || port > d.profile.ports || strconv.Itoa(port) != intent.Port {
 		return nil, switches.ErrInvalidRequest
 	}
-	plan, err := d.EditPort(ctx, port)
+	before, err := readState()
 	if err != nil {
 		return nil, err
 	}
+	plan := d.portPlan(before, intent.Port)
 	if intent.PVID != nil {
 		if err := plan.SetPVID(*intent.PVID); err != nil {
 			return nil, fmt.Errorf("%w: %s", switches.ErrInvalidRequest, err)
@@ -151,13 +155,15 @@ func (p *Plan) automationResult(beforeStatus, afterStatus switches.PortStatus) s
 		result.After = switches.InterfaceFromPort(*p.port, afterStatus)
 		return result
 	}
-	if vlan, ok := p.before.vlans[p.vlanID]; ok {
-		vlan.Tagged, vlan.Untagged = append([]string{}, vlan.Tagged...), append([]string{}, vlan.Untagged...)
-		result.Before = vlan
-	}
-	if vlan, ok := after.vlans[p.vlanID]; ok {
-		vlan.Tagged, vlan.Untagged = append([]string{}, vlan.Tagged...), append([]string{}, vlan.Untagged...)
-		result.After = vlan
-	}
+	result.Before = p.before.vlanResource(p.vlanID)
+	result.After = after.vlanResource(p.vlanID)
 	return result
+}
+
+func (s switchState) vlanResource(id int) any {
+	if vlan, ok := s.vlans[id]; ok {
+		vlan.Tagged, vlan.Untagged = append([]string{}, vlan.Tagged...), append([]string{}, vlan.Untagged...)
+		return vlan
+	}
+	return nil
 }

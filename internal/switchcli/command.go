@@ -21,11 +21,11 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	flags := flag.NewFlagSet("switchctl command", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	host := flags.String("host", "", "switch management target")
-	username := flags.String("username", "", "switch username")
+	username := flags.String("username", "", "switch username (overrides SWITCHCTL_USERNAME)")
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
-	force := flags.Bool("force", false, "allow a description-only edit on a supported management uplink")
+	force := flags.Bool("force", false, "allow a supported protected-port change")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Usage: switchctl command [OPTIONS] COMMAND
@@ -127,11 +127,8 @@ Legacy one-command writes:
 		if err != nil {
 			return err
 		}
-		if *force {
-			if request.Interface == nil || !request.Interface.DescriptionOnly() {
-				return errors.New("--force requires a description-only edit")
-			}
-			request.Interface.Force = true
+		if *force && request.VLAN == nil && request.Interface == nil {
+			return errors.New("--force requires a VLAN or interface mutation")
 		}
 		if err := switchclient.ValidateMutation(request); err != nil {
 			return errors.New("invalid write command fields; see command --help")
@@ -157,6 +154,16 @@ Legacy one-command writes:
 	if read {
 		return c.execute(ctx, words)
 	}
+	protectionForce := *force && c.device.PortProtectionForce
+	if *force && !protectionForce {
+		if request.Interface == nil || !request.Interface.DescriptionOnly() {
+			return errors.New("--force requires a description-only edit on this switch profile")
+		}
+		request.Interface.Force = true
+	}
+	ctx = withPortWarnings(ctx, protectionForce, func(warning portAdvisory) {
+		printPortAdvisory(errOut, warning)
+	})
 	if request.MSTPInstance != nil {
 		if err := c.retryExpiredRead(ctx, func() error { return c.stageMSTConfig(ctx, request) }); err != nil {
 			return err
@@ -168,7 +175,7 @@ Legacy one-command writes:
 		printLivePortWarning(errOut, live)
 	}
 	result, err := c.device.Mutate(ctx, request, !*dryRun)
-	if *force && (result.Changed || errors.Is(err, switches.ErrApplyUncertain)) {
+	if *force && !protectionForce && (result.Changed || errors.Is(err, switches.ErrApplyUncertain)) {
 		printPortAdvisory(errOut, forcePortAdvisory(request.Interface.Port))
 	}
 	if err != nil {

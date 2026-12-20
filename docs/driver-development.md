@@ -14,7 +14,11 @@ define the behavior to preserve.
    [support matrix](supported-devices.md), [candidate catalog](candidate-devices.md),
    [follow-up work](../TODO.md), registry, and nearest family’s implementation
    and fixtures. Check the vendor ADR before adding models that may already
-   be covered. Keep the change to the requested profile and operations.
+   be covered. For a new capability, inventory every registered driver in the
+   device class, implement it through a shared typed contract, and test each
+   driver's native path. Mark a verified firmware limitation `FW_Unsupported`
+   in the support matrix. Record missing evidence or driver implementation
+   as open work.
 2. Record the exact model, hardware revision, firmware, bootloader/UI
    revision when material, and physical and logical port layout. Record the
    observed management mode, source URLs, and CLI classification for new
@@ -136,6 +140,18 @@ and vendor firmware out of the repo. Select cases that exercise the profile:
 | Inventory | Exact layout, malformed/incomplete responses, and consistent direct reads and snapshots. Capabilities match the services offered. |
 | Staging and apply | No writes during plan/no-op; stale or protected state rejected before a write; smallest supported delta; successful native readback. |
 | Uncertain apply | Lost write response, unchanged or divergent readback, and failure between steps are reported as uncertain after an attempted write. |
+
+For save and reboot qualification, compare the intended and observed
+`api get /snapshot` captures offline:
+
+```sh
+go run ./internal/switchrecovery expected.json observed.json
+```
+
+This checks VLAN names, tagged and untagged membership, and PVIDs. Missing
+evidence cannot pass, and link status is ignored. The comparator does not
+establish snapshot origin, fresh boot, or which startup image the device
+used; establish those independently in the lab test.
 
 Use the examples below rather than building a generic abstraction before
 you have a second proven consumer:

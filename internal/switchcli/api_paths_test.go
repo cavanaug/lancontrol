@@ -84,6 +84,8 @@ func TestAPIRejectsAmbiguousPathsAndWritesBeforeConnect(t *testing.T) {
 		{[]string{"get", "/interfaces/1/0/7"}, "not_found"},
 		{[]string{"get", "/vlans/4095"}, "invalid_request"},
 		{[]string{"post", "/interfaces"}, "method_not_allowed"},
+		{[]string{"get", "/device", "--force"}, "invalid_request"},
+		{[]string{"patch", "/interfaces/9/poe", "--force", "--apply", "-d", `{"enabled":false}`}, "invalid_request"},
 		{[]string{"patch", "/interfaces/9", "-d", `{"enabled":null}`, "--apply"}, "invalid_request"},
 		{[]string{"patch", "/interfaces/9", "-d", `{"port":"10","enabled":false}`, "--apply"}, "invalid_request"},
 		{[]string{"patch", "/interfaces/9", "-d", `{"enabled":false}`, "--data-file", "-", "--apply"}, "invalid_request"},
@@ -98,6 +100,26 @@ func TestAPIRejectsAmbiguousPathsAndWritesBeforeConnect(t *testing.T) {
 		if err == nil || json.Unmarshal(out.Bytes(), &envelope) != nil ||
 			envelope.Error == nil || envelope.Error.Code != tc.code {
 			t.Errorf("%v: %v, %s; want %s", tc.args, err, &out, tc.code)
+		}
+	}
+}
+
+func TestAPIVLANConflictIdentifiesBlockingPVID(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	response, _, err := callAPI(t, "delete", "/vlans/20", "", "--host", host, "--apply")
+	failure, _ := response["error"].(map[string]any)
+	if err == nil || failure["code"] != "conflict" || failure["reason"] != "vlan_in_use_as_pvid" ||
+		!reflect.DeepEqual(failure["affected_resources"], []any{"/vlans/20", "/interfaces/1%2F0%2F7"}) ||
+		!reflect.DeepEqual(failure["suggested_readback"], []any{"/vlans/20", "/interfaces/1%2F0%2F7/vlan"}) {
+		t.Fatalf("delete VLAN in use: %v, %v", response, err)
+	}
+	for _, path := range []string{"/vlans/20", "/interfaces/1%2F0%2F7/vlan"} {
+		if readback, _, err := callAPI(t, "get", path, "", "--host", host); err != nil {
+			t.Fatalf("GET %s: %v, %v", path, readback, err)
 		}
 	}
 }

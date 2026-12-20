@@ -144,8 +144,20 @@ func (s syslogState) plan(action string, intent switches.SyslogIntent) (switches
 	return intent.Plan(action, s.config, s.defaults)
 }
 
+func (d *device) supportsSyslog(ctx context.Context) bool {
+	return matchesGLMT6000Stock(d.identity) && !webmgmt.VerifiedOnly(ctx)
+}
+
+func (d *device) readCleanSyslog(ctx context.Context) (syslogState, error) {
+	state, err := d.readSyslog(ctx)
+	if err == nil && !state.clean {
+		err = fmt.Errorf("%w: OpenWrt has uncommitted system settings", switches.ErrConflict)
+	}
+	return state, err
+}
+
 func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
-	if request.Resource != "syslog" || !matchesGLMT6000Stock(d.identity) || webmgmt.VerifiedOnly(ctx) {
+	if request.Resource != "syslog" || !d.supportsSyslog(ctx) {
 		return switches.Result{}, switches.ErrUnsupported
 	}
 	if err := request.Syslog.Validate(request.Action); err != nil {
@@ -153,18 +165,23 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state, err := d.readSyslog(ctx)
+	state, err := d.readCleanSyslog(ctx)
 	if err != nil {
 		return switches.Result{}, err
-	}
-	if !state.clean {
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt has uncommitted system settings", switches.ErrConflict)
 	}
 	result, err := state.plan(request.Action, *request.Syslog)
 	if err != nil || !result.Changed || !apply {
 		return result, err
 	}
-	after := result.After.(switches.SyslogConfig)
+	if err := d.applySyslog(ctx, state, result.After.(switches.SyslogConfig)); err != nil {
+		return switches.Result{}, err
+	}
+	return result, nil
+}
+
+// applySyslog runs one native transaction. The caller holds d.mu.
+// The saved file and running service are both read while the remote lock is held.
+func (d *device) applySyslog(ctx context.Context, state syslogState, after switches.SyslogConfig) error {
 	verified := false
 	status, err := d.session.RunTransaction(ctx, "syslog apply", state.boot, state.writeScript(after), func(ctx context.Context, status string) {
 		if status != "committed" {
@@ -174,19 +191,24 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 		if err != nil || !actual.clean || actual.boot != state.boot || !reflect.DeepEqual(actual.config, after) {
 			return
 		}
+		// readSyslog reads the exact /etc/config/system used at startup,
+		// bypassing UCI overlays. The native transaction also compared the
+		// entire committed package to the staged package before reloading.
 		runtime, err := d.session.Read(ctx, "syslog service state", syslogService)
 		verified = err == nil && syslogServiceMatches(runtime, after)
 	})
 	switch status {
 	case "not_started":
-		return switches.Result{}, err
-	case "busy", "stale":
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt system settings changed or are locked", switches.ErrConflict)
+		return err
+	case "busy":
+		return &switches.ConflictError{Reason: switches.ConflictApplyInProgress, Message: "OpenWrt syslog configuration is locked"}
+	case "stale":
+		return &switches.ConflictError{Reason: switches.ConflictStateChanged, Message: "OpenWrt system settings changed before apply"}
 	}
 	if err != nil || !verified {
-		return switches.Result{}, fmt.Errorf("%w: could not verify OpenWrt remote syslog configuration and log service", switches.ErrApplyUncertain)
+		return fmt.Errorf("%w: could not verify OpenWrt remote syslog configuration and log service", switches.ErrApplyUncertain)
 	}
-	return result, nil
+	return nil
 }
 
 func (s syslogState) writeScript(after switches.SyslogConfig) string {
@@ -195,7 +217,7 @@ func (s syslogState) writeScript(after switches.SyslogConfig) string {
 	switch {
 	case len(after.Destinations) == 0:
 		fmt.Fprintf(&change, "stage delete \"$work/system.%s.log_ip\" || exit 1\n", s.section)
-	case len(s.config.Destinations) == 0:
+	case len(s.config.Destinations) == 0 || s.config.Destinations[0].Host != after.Destinations[0].Host:
 		fmt.Fprintf(&change, "stage set \"$work/system.%s.log_ip=%s\" || exit 1\n", s.section, after.Destinations[0].Host)
 	}
 	if *s.config.Enabled != *after.Enabled {

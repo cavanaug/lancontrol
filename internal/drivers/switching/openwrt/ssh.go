@@ -17,7 +17,6 @@ import (
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 var sshName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]*$`)
@@ -102,18 +101,12 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		return nil, err
 	}
 	d := &device{session: session, bridge: bridge}
-	board, err := d.session.Read(ctx, "board identity", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
+	identity, release, localIP, err := d.readBoard(ctx)
 	if err != nil {
 		d.Close()
 		return nil, err
 	}
-	endpoints, board, _ := strings.Cut(board, "\n")
-	d.localIP = sshLocalAddress(endpoints)
-	identity, release, err := decodeIdentity(board)
-	if err != nil {
-		d.Close()
-		return nil, err
-	}
+	d.localIP = localIP
 	d.identity = identity
 	firmware.WarnOpenWrt(ctx, release)
 	if _, err := d.Inventory(ctx); err != nil {
@@ -125,8 +118,9 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	if matchesGLMT6000Stock(d.identity) {
 		services.IGMP = d
 		services.SystemInfoRead = d
-		if !webmgmt.VerifiedOnly(ctx) {
+		if d.supportsSyslog(ctx) {
 			services.SyslogRead, services.SyslogWrite = d, d
+			services.ChangeSet = d
 		}
 		if d.localIP.IsValid() {
 			services.ManagementIPv6Read = d
@@ -136,6 +130,16 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		services.ManagementIPv4Read = d
 	}
 	return &switches.Connection{Session: d, Family: "OpenWrt DSA", LoginUsername: user, Services: services}, nil
+}
+
+func (d *device) readBoard(ctx context.Context) (switches.Identity, string, netip.Addr, error) {
+	text, err := d.session.Read(ctx, "board identity", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
+	if err != nil {
+		return switches.Identity{}, "", netip.Addr{}, err
+	}
+	endpoints, board, _ := strings.Cut(text, "\n")
+	identity, release, err := decodeIdentity(board)
+	return identity, release, sshLocalAddress(endpoints), err
 }
 
 func sshLocalAddress(endpoints string) netip.Addr {

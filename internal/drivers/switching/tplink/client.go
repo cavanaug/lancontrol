@@ -141,6 +141,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if d.mac != "" {
 		services.VLANWrite, services.VLANModeWrite, services.InterfaceWrite = d, d, d
+		if !webmgmt.VerifiedOnly(ctx) {
+			services.ChangeSet = d
+		}
 	}
 	connected = true
 	conn := &switches.Connection{Session: d, Family: family, Services: services}

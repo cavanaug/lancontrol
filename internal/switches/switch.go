@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cavanaug/switchctl/internal/changeset"
 	"github.com/cavanaug/switchctl/internal/firmware"
 )
 
@@ -62,11 +63,13 @@ type Connection struct {
 // Services are bound by the exact device profile. A nil interface is
 // unavailable, even if the underlying family has code for that operation.
 type Services struct {
+	ChangeSet            changeset.Service[Mutation]
 	VLAN                 VLANReader
 	PortVLAN             PortVLANReader
 	VLANEdit             VLANEditor
 	PortEdit             PortEditor
 	PortDescriptionForce bool
+	PortProtectionForce  bool
 	Status               StatusReader
 	InterfaceDescRead    InterfaceDescriptionReader
 	LogicalDescEdit      LogicalPortDescriptionEditor

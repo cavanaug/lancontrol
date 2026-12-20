@@ -50,31 +50,45 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 }
 
 func (d *device) withConfigurationSession(ctx context.Context, apply bool, run func(string) (switches.Result, error)) (switches.Result, error) {
-	if strings.TrimSpace(d.serial) == "" {
-		return switches.Result{}, errors.New("NETGEAR did not report a serial number for configuration changes")
+	token, unlock, err := d.beginConfigurationSession(ctx, apply)
+	if err != nil {
+		return switches.Result{}, err
 	}
+	defer unlock()
+	return run(token)
+}
+
+func (d *device) beginConfigurationSession(ctx context.Context, apply bool) (string, func(), error) {
+	if strings.TrimSpace(d.serial) == "" {
+		return "", nil, errors.New("NETGEAR did not report a serial number for configuration changes")
+	}
+	unlock := func() {}
 	if apply {
 		lock, err := lockDeviceWrite(d.serial)
 		if err != nil {
-			return switches.Result{}, err
+			return "", nil, err
 		}
-		defer lock.Unlock()
+		unlock = func() { lock.Unlock() }
 		identity, err := d.readIdentity(ctx)
 		if err != nil {
-			return switches.Result{}, err
+			unlock()
+			return "", nil, err
 		}
 		if !d.profile.matches(identity) {
-			return switches.Result{}, fmt.Errorf("%w: NETGEAR identity changed", switches.ErrConflict)
+			unlock()
+			return "", nil, fmt.Errorf("%w: NETGEAR identity changed", switches.ErrConflict)
 		}
 	}
 	var home homeInfo
 	if err := d.get(ctx, "home_home", &home); err != nil {
-		return switches.Result{}, err
+		unlock()
+		return "", nil, err
 	}
 	if home.Model != d.profile.identity.Model || home.Serial != d.serial {
-		return switches.Result{}, fmt.Errorf("%w: NETGEAR identity changed", switches.ErrConflict)
+		unlock()
+		return "", nil, fmt.Errorf("%w: NETGEAR identity changed", switches.ErrConflict)
 	}
-	return run(home.XSRF)
+	return home.XSRF, unlock, nil
 }
 
 func (d *device) mutateCLIAccess(ctx context.Context, command, action string, setting *switches.CLIAccessIntent, apply bool, token string) (switches.Result, error) {

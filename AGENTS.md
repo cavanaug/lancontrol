@@ -11,6 +11,13 @@
   For operating a switch from an agent or integration, use the
   [Automation API v1 guide](docs/automation.md). Use its typed resources;
   do not automate by scraping console text or passing through native commands.
+- Implement each new device capability across every registered driver for
+  that device class. For example, a switch reboot capability covers every
+  switch driver. Use a shared typed contract, test each driver's native
+  implementation, and track coverage by profile. Keep the capability open
+  until driver coverage is complete. List verified firmware limitations as
+  `FW_Unsupported` in the support matrix and return `unsupported` for them
+  at runtime. Missing evidence or driver implementation remains open.
 - Add an exact **profile** to an existing **family** when the login
   fingerprint and protocol match. Qualify authenticated model, hardware,
   firmware, and bootloader where relevant; record the verified port layout.

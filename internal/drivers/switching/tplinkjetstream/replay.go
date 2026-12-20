@@ -38,52 +38,68 @@ func (r *replayMutator) Mutate(ctx context.Context, req switches.Mutation, apply
 	if err != nil {
 		return switches.Result{}, err
 	}
-	var result switches.Result
-	var steps []replayStep
-	switch req.Resource {
-	case "vlan":
-		result, steps, err = before.planVLAN(req.Action, req.VLAN)
-	case "interface":
-		result, steps, err = before.planInterface(req.Action, req.Interface)
-	default:
-		err = switches.ErrUnsupported
-	}
+	result, steps, err := before.planReplayMutation(req)
 	if err != nil || !apply || len(steps) == 0 {
 		return result, err
 	}
-	current, err := r.snapshot(ctx)
+	current, err := r.revalidateReplayState(ctx, before)
 	if err != nil {
 		return switches.Result{}, err
-	}
-	if !sameSnapshotState(before, current) {
-		return switches.Result{}, fmt.Errorf("%w: TP-Link replay changed before apply", switches.ErrConflict)
 	}
 
 	attempted := false
 	for _, step := range steps {
-		err := ctx.Err()
-		if err == nil {
-			attempted = true
-			err = r.send(ctx, step.request)
-		}
-		if err == nil {
-			current, err = r.snapshot(ctx)
-			if err == nil && !sameSnapshotState(step.want, current) {
-				err = fmt.Errorf("TP-Link replay readback differed from expected configuration")
-			}
-		}
+		next, sent, err := r.applyReplayStep(ctx, step)
+		attempted = attempted || sent
 		if err != nil {
 			if attempted {
 				err = fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
 			}
 			return switches.Result{}, err
 		}
+		current = next
 	}
 	if req.Interface != nil && req.Resource == "interface" {
 		port := req.Interface.Port
 		result.After = current.ports[port].iface(port)
 	}
 	return result, nil
+}
+
+func (s snapshotState) planReplayMutation(req switches.Mutation) (switches.Result, []replayStep, error) {
+	switch req.Resource {
+	case "vlan":
+		return s.planVLAN(req.Action, req.VLAN)
+	case "interface":
+		return s.planInterface(req.Action, req.Interface)
+	default:
+		return switches.Result{}, nil, switches.ErrUnsupported
+	}
+}
+
+func (r *replayMutator) revalidateReplayState(ctx context.Context, expected snapshotState) (snapshotState, error) {
+	current, err := r.snapshot(ctx)
+	if err != nil {
+		return snapshotState{}, err
+	}
+	if !sameSnapshotState(expected, current) {
+		return snapshotState{}, fmt.Errorf("%w: TP-Link replay changed before apply", switches.ErrConflict)
+	}
+	return current, nil
+}
+
+func (r *replayMutator) applyReplayStep(ctx context.Context, step replayStep) (snapshotState, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return snapshotState{}, false, err
+	}
+	if err := r.send(ctx, step.request); err != nil {
+		return snapshotState{}, true, err
+	}
+	current, err := r.snapshot(ctx)
+	if err == nil && !sameSnapshotState(step.want, current) {
+		err = fmt.Errorf("TP-Link replay readback differed from expected configuration")
+	}
+	return current, true, err
 }
 
 func (r *replayMutator) snapshot(ctx context.Context) (snapshotState, error) {
@@ -223,13 +239,13 @@ func (p profile) intentMembers(current []string, request *[]string) ([]string, e
 
 func (s snapshotState) guardVLAN(id int, before, next switches.VLAN) error {
 	if s.protectedVLAN(id) {
-		return fmt.Errorf("%w: VLAN %d is System VLAN 1 or has an IPv4 interface", switches.ErrConflict, id)
+		return &switches.ConflictError{Reason: switches.ConflictProtectedVLAN, Message: fmt.Sprintf("VLAN %d is System VLAN 1 or has an IPv4 interface", id)}
 	}
 	for label, port := range s.ports {
 		wasUntagged, willBeUntagged := slices.Contains(before.Untagged, label), slices.Contains(next.Untagged, label)
 		wasTagged, willBeTagged := slices.Contains(before.Tagged, label), slices.Contains(next.Tagged, label)
 		if port.pvid == id && (next.ID == 0 || wasUntagged && !willBeUntagged || wasTagged && !willBeTagged && !willBeUntagged) {
-			return fmt.Errorf("%w: VLAN %d is the PVID of port %s", switches.ErrConflict, id, label)
+			return &switches.ConflictError{Reason: switches.ConflictVLANInUseAsPVID, Port: label, Message: fmt.Sprintf("VLAN %d is the PVID of port %s", id, label)}
 		}
 	}
 	return nil
@@ -271,7 +287,7 @@ func (s snapshotState) planInterface(action string, intent *switches.InterfaceIn
 		}
 		vlan, exists := s.vlans[id]
 		if !exists || s.protectedVLAN(id) || !slices.Contains(vlan.Untagged, intent.Port) {
-			return switches.Result{}, nil, fmt.Errorf("%w: new PVID requires a qualified untagged VLAN membership", switches.ErrConflict)
+			return switches.Result{}, nil, &switches.ConflictError{Reason: switches.ConflictPVIDMembership, VLAN: id, Message: "new PVID requires a qualified untagged VLAN membership"}
 		}
 		vlanChanges["pvid"], middle.pvid = id, id
 	}
@@ -310,7 +326,7 @@ func (s snapshotState) planInterface(action string, intent *switches.InterfaceIn
 	}
 	disruptive := len(vlanChanges) > 1 || before.enabled != next.enabled
 	if disruptive && s.protectedPort(intent.Port, before) {
-		return switches.Result{}, nil, fmt.Errorf("%w: port %s carries a protected VLAN", switches.ErrConflict, intent.Port)
+		return switches.Result{}, nil, &switches.ConflictError{Reason: switches.ConflictProtectedPort, Message: fmt.Sprintf("port %s carries a protected VLAN", intent.Port)}
 	}
 	result := switches.Result{Before: before.iface(intent.Port), After: next.iface(intent.Port), Changed: before != next}
 	var steps []replayStep

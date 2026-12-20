@@ -95,13 +95,17 @@ func (d *Device) EditVLAN(ctx context.Context, id int, remove bool) (*Plan, erro
 	if err != nil {
 		return nil, err
 	}
+	return d.vlanPlan(before, id, remove), nil
+}
+
+func (d *Device) vlanPlan(before switchState, id int, remove bool) *Plan {
 	plan := &Plan{device: d, before: before, vlanID: id}
 	if !remove {
 		vlan := before.vlans[id]
 		vlan.ID = id
 		plan.vlan = &vlan
 	}
-	return plan, nil
+	return plan
 }
 
 func (d *Device) EditPort(ctx context.Context, port int) (*Plan, error) {
@@ -112,8 +116,12 @@ func (d *Device) EditPort(ctx context.Context, port int) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	value := before.ports[strconv.Itoa(port)]
-	return &Plan{device: d, before: before, port: &value}, nil
+	return d.portPlan(before, strconv.Itoa(port)), nil
+}
+
+func (d *Device) portPlan(before switchState, port string) *Plan {
+	value := before.ports[port]
+	return &Plan{device: d, before: before, port: &value}
 }
 
 func (p *Plan) SetName(name string) error {
@@ -232,7 +240,7 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 		old := p.before.ports[p.port.Port]
 		requiresUntagged := p.port.PVID != old.PVID || p.port.Admission != "Tag-only"
 		if requiresUntagged && !slices.Contains(p.before.vlans[p.port.PVID].Untagged, p.port.Port) {
-			return "", nil, nil, fmt.Errorf("%w: PVID VLAN must have the port as an untagged member", switches.ErrConflict)
+			return "", nil, nil, &switches.ConflictError{Reason: switches.ConflictPVIDMembership, VLAN: p.port.PVID, Message: "PVID VLAN must have the port as an untagged member"}
 		}
 		port, _ := strconv.Atoi(p.port.Port)
 		admission, ok := map[string]string{"All": "0", "Tag-only": "1", "Untag-only": "2"}[p.port.Admission]
@@ -254,9 +262,9 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 		}
 	}
 	if p.vlan == nil {
-		for _, port := range p.before.ports {
+		for label, port := range p.before.ports {
 			if port.PVID == p.vlanID {
-				return "", nil, nil, fmt.Errorf("%w: cannot delete a VLAN in use as a PVID", switches.ErrConflict)
+				return "", nil, nil, &switches.ConflictError{Reason: switches.ConflictVLANInUseAsPVID, Port: label, Message: "cannot delete a VLAN in use as a PVID"}
 			}
 		}
 		affected := slices.Concat(old.Tagged, old.Untagged)
@@ -271,7 +279,7 @@ func (p *Plan) writeForm() (string, url.Values, []string, error) {
 		form.Set(fmt.Sprintf("vlanPort_%d", port-1), after)
 		if before != after {
 			if before == "0" && p.before.ports[label].PVID == p.vlanID {
-				return "", nil, nil, fmt.Errorf("%w: move port %s's PVID before changing its untagged membership", switches.ErrConflict, label)
+				return "", nil, nil, &switches.ConflictError{Reason: switches.ConflictVLANInUseAsPVID, Port: label, Message: fmt.Sprintf("move port %s's PVID before changing its untagged membership", label)}
 			}
 			affected = append(affected, label)
 		}
@@ -295,13 +303,8 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	identity, mac, err := p.device.readSystemInfo(ctx)
-	if err != nil {
+	if err := p.device.checkWriteIdentity(ctx); err != nil {
 		return "", nil, err
-	}
-	profile, err := matchProfile(profiles, p.device.profile.title, identity)
-	if err != nil || profile != p.device.profile || p.device.mac == "" || mac != p.device.mac {
-		return "", nil, fmt.Errorf("%w: could not verify the original %s identity", switches.ErrConflict, p.device.identity.Model)
 	}
 	if len(affected) != 0 {
 		if err := p.device.checkWritePorts(ctx, affected); err != nil {
@@ -315,9 +318,21 @@ func (p *Plan) prepare(ctx context.Context) (string, url.Values, error) {
 		return "", nil, err
 	}
 	if !p.before.equal(current) {
-		return "", nil, fmt.Errorf("%w: stale plan: running VLANs or PVIDs changed; stage a fresh plan", switches.ErrConflict)
+		return "", nil, &switches.ConflictError{Reason: switches.ConflictStateChanged, Message: "stale plan: running VLANs or PVIDs changed; stage a fresh plan"}
 	}
 	return path, form, nil
+}
+
+func (d *Device) checkWriteIdentity(ctx context.Context) error {
+	identity, mac, err := d.readSystemInfo(ctx)
+	if err != nil {
+		return err
+	}
+	profile, err := matchProfile(profiles, d.profile.title, identity)
+	if err != nil || profile != d.profile || d.mac == "" || mac != d.mac {
+		return fmt.Errorf("%w: could not verify the original %s identity", switches.ErrConflict, d.identity.Model)
+	}
+	return nil
 }
 
 // Apply sends at most one write, then verifies the entire modeled VLAN/PVID state.
@@ -334,23 +349,35 @@ func (p *Plan) Apply(ctx context.Context) (attempted bool, err error) {
 }
 
 func (p *Plan) apply(ctx context.Context, lockDir string) (bool, error) {
-	if err := os.MkdirAll(lockDir, 0700); err != nil {
-		return false, fmt.Errorf("create apply lock directory: %w", err)
+	lock, err := p.device.lockApply(lockDir)
+	if err != nil {
+		return false, err
 	}
-	lockName := "hrui-" + strings.ReplaceAll(p.device.mac, ":", "") + ".lock"
-	if p.device.identity.Model == "SL-SWTGW218AS" {
+	defer lock.Unlock()
+	return p.applyLocked(ctx)
+}
+
+func (d *Device) lockApply(lockDir string) (*flock.Flock, error) {
+	if err := os.MkdirAll(lockDir, 0700); err != nil {
+		return nil, fmt.Errorf("create apply lock directory: %w", err)
+	}
+	lockName := "hrui-" + strings.ReplaceAll(d.mac, ":", "") + ".lock"
+	if d.identity.Model == "SL-SWTGW218AS" {
 		// Keep coordinating with older switchctl builds on this controller.
 		lockName = "sodola-apply.lock"
 	}
 	lock := flock.New(filepath.Join(lockDir, lockName))
 	locked, err := lock.TryLock()
 	if err != nil {
-		return false, fmt.Errorf("take apply lock: %w", err)
+		return nil, fmt.Errorf("take apply lock: %w", err)
 	}
 	if !locked {
-		return false, fmt.Errorf("%w: another commit is in progress for this switch", switches.ErrConflict)
+		return nil, &switches.ConflictError{Reason: switches.ConflictApplyInProgress, Message: "another commit is in progress for this switch"}
 	}
-	defer lock.Unlock()
+	return lock, nil
+}
+
+func (p *Plan) applyLocked(ctx context.Context) (bool, error) {
 	path, form, err := p.prepare(ctx)
 	if err != nil || path == "" {
 		return false, err

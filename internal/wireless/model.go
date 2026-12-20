@@ -43,6 +43,7 @@ type Capabilities struct {
 	PPSK           bool   `json:"ppsk"`
 	CredentialVLAN bool   `json:"credential_vlan"`
 	Rotate         bool   `json:"rotate_credentials"`
+	ChangeSetWrite bool   `json:"change_set_write,omitempty"`
 }
 
 type Credential struct {
@@ -197,15 +198,20 @@ type Change struct {
 // Failure is safe to serialize. A driver must translate native errors rather
 // than placing native command output or request data in Message.
 type Failure struct {
-	Code    string  `json:"code"`
-	Message string  `json:"message"`
-	Change  *Change `json:"change,omitempty"`
+	Code           string  `json:"code"`
+	Message        string  `json:"message"`
+	Change         *Change `json:"change,omitempty"`
+	ConflictReason string  `json:"-"`
 }
 
 func (f *Failure) Error() string { return f.Message }
 
 func Unavailable(message string) error { return &Failure{Code: "unavailable", Message: message} }
 func Unsupported(message string) error { return &Failure{Code: "unsupported", Message: message} }
+
+func Conflict(reason, message string) error {
+	return &Failure{Code: "conflict", Message: message, ConflictReason: reason}
+}
 
 type Backend interface {
 	Device(context.Context) (Device, error)

@@ -185,10 +185,11 @@ func (d *Device) readMutationRuntime(ctx context.Context) (mutationRuntimeState,
 
 func runtimeHasWLAN(state mutationRuntimeState, expected map[string]wlanInstance, ssid string) bool {
 	var seen int
+	section := ownedWLANSection(ssid, qualified5GHzRadio)
 	for radio, status := range state {
 		target, wanted := expected[radio]
 		for _, iface := range status.Interfaces {
-			if iface.SSID != ssid && (target.section == "" || iface.Section != target.section) {
+			if iface.SSID != ssid && iface.Section != section && (target.section == "" || iface.Section != target.section) {
 				continue
 			}
 			if !wanted || iface.Section != target.section || iface.SSID != ssid ||
@@ -236,14 +237,14 @@ func singleRuntimeNetwork(native any, network string) bool {
 	}
 }
 
-func runtimePreserved(candidate wlanCandidate, state mutationRuntimeState, ssid string) bool {
-	for radio, baseline := range candidate.runtime {
+func runtimePreserved(before, state mutationRuntimeState, ssids map[string]bool) bool {
+	for radio, baseline := range before {
 		now, exists := state[radio]
 		if !exists {
 			return false
 		}
 		for _, iface := range baseline.Interfaces {
-			if iface.SSID == ssid || iface.IfName == "" || !*baseline.Up || *baseline.Pending {
+			if ssids[iface.SSID] || iface.IfName == "" || !*baseline.Up || *baseline.Pending {
 				continue
 			}
 			if !*now.Up || *now.Pending || !slices.ContainsFunc(now.Interfaces, func(observed mutationRuntimeInterface) bool {
@@ -256,6 +257,10 @@ func runtimePreserved(candidate wlanCandidate, state mutationRuntimeState, ssid 
 			}
 		}
 	}
+	return true
+}
+
+func runtimeRemovedWLANsAbsent(candidate wlanCandidate, state mutationRuntimeState) bool {
 	// Look for removed sections even if the runtime SSID field was lost or
 	// changed, including instances removed from only one of several radios.
 	for radio, prior := range candidate.current {
@@ -348,7 +353,7 @@ guard() {
 	}
 	script.WriteString(`}
 guard || { report stale; exit 0; }
-ucode -e '` + wlanStageScript + `' <<'WIFICTL_PAYLOAD' 2>/dev/null || exit 1
+ucode -e '` + wlanStageScript + `' <<'WIFICTL_PAYLOAD' 2>/dev/null || { report stage_failed; exit 0; }
 `)
 	// Keep each physical line short for the BusyBox shell editor. The quoted
 	// here-document feeds stdin; the encoded payload never enters process argv.
@@ -360,7 +365,7 @@ ucode -e '` + wlanStageScript + `' <<'WIFICTL_PAYLOAD' 2>/dev/null || exit 1
 	}
 	script.WriteString(encoded + `
 WIFICTL_PAYLOAD
-expected=$(uci -q -C "" -t "$lock" -X show wireless) || exit 1
+expected=$(uci -q -C "" -t "$lock" -X show wireless) || { report stage_failed; exit 0; }
 guard || { report stale; exit 0; }
 uci -q -C "" -t "$lock" commit wireless || exit 1
 persisted=$(uci -q -C "" -X show wireless) || exit 1

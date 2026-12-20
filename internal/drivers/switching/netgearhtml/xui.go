@@ -22,6 +22,7 @@ type xuiStep struct {
 	path  string
 	after writeState
 	form  func(*goquery.Selection, url.Values) error
+	lags  []switches.LAG // Pin logical membership targets when creating a VLAN.
 }
 
 func (d *device) runXUISteps(ctx context.Context, before writeState, steps []xuiStep, affected []int, apply bool) (writeState, error) {
@@ -77,10 +78,8 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 			return writeState{}, fmt.Errorf("%w: NETGEAR port configuration changed before submission", switches.ErrConflict)
 		}
 		topology.status = status
-		for _, port := range affected {
-			if err := topology.checkPort(port); err != nil {
-				return writeState{}, err
-			}
+		if err := d.checkXUILAGState(ctx, expected, topology, affected, step.lags); err != nil {
+			return writeState{}, err
 		}
 	}
 	if !apply {
@@ -94,7 +93,25 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 	if writeErr != nil || !xuiAck(response, step.path) || readErr != nil || !step.after.sameConfig(actual) {
 		return writeState{}, fmt.Errorf("%w: could not verify NETGEAR %s change", switches.ErrApplyUncertain, step.path)
 	}
+	if step.lags != nil {
+		if err := d.checkXUILAGState(ctx, expected, actual, affected, step.lags); err != nil {
+			return writeState{}, fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
+		}
+	}
 	return actual, nil
+}
+
+func (d *device) checkXUILAGState(ctx context.Context, before, current writeState, affected []int, groups []switches.LAG) error {
+	if groups != nil {
+		fresh, err := d.LinkAggregation(ctx)
+		if err != nil {
+			return err
+		}
+		if !sameLAGConfiguration(groups, fresh) || !sameLAGMemberVLANs(before, current, affected, groups) {
+			return fmt.Errorf("%w: NETGEAR LAG or member VLAN state changed during VLAN creation", switches.ErrConflict)
+		}
+	}
+	return current.checkMembershipPorts(affected, groups)
 }
 
 func xuiAck(page *goquery.Document, path string) bool {

@@ -9,12 +9,69 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 )
+
+func TestUsernameEnvironmentWebLogin(t *testing.T) {
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login.cgi":
+			if r.Method == http.MethodGet {
+				io.WriteString(w, `<title>SL-SWTGW218AS</title><form method="post" name="login" action="login.cgi">
+					<input name="username"><input name="password"><input name="Response"></form>`)
+			} else if r.FormValue("username") != "fixture-admin" || r.FormValue("password") != "fixture-password" {
+				http.Error(w, "wrong credentials", http.StatusUnauthorized)
+			} else {
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "fixture", Path: "/"})
+				io.WriteString(w, "<html>Signed in</html>")
+			}
+		case "/info.cgi":
+			io.WriteString(w, `<table>
+				<tr><th>Device Model:</th><td>SL-SWTGW218AS</td></tr>
+				<tr><th>Hardware Version:</th><td>V1.1</td></tr>
+				<tr><th>Firmware Version:</th><td>V1.9</td></tr>
+				<tr><th>MAC Address:</th><td>02:00:00:00:00:01</td></tr></table>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"shell", []string{"connect", server.URL}},
+		{"command", []string{"command", "--host", server.URL, "show", "version"}},
+		{"api", []string{"api", "get", "/device", "--host", server.URL}},
+		{"shell explicit override", []string{"connect", server.URL, "fixture-admin"}},
+		{"command explicit override", []string{"command", "--host", server.URL, "--username", "fixture-admin", "show", "version"}},
+		{"api explicit override", []string{"api", "get", "/device", "--host", server.URL, "--username", "fixture-admin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := "fixture-admin"
+			if strings.Contains(tc.name, "override") {
+				user = "other-user"
+			}
+			t.Setenv("SWITCHCTL_USERNAME", user)
+			var out bytes.Buffer
+			if err := run(t.Context(), tc.args, in, &out, io.Discard); err != nil || !strings.Contains(out.String(), "SL-SWTGW218AS") {
+				t.Fatalf("device login failed: %v, %s", err, &out)
+			}
+		})
+	}
+}
 
 func TestConsoleReauthenticatesSODOLAOnSessionExpiry(t *testing.T) {
 	for _, tc := range []struct {

@@ -25,7 +25,10 @@
       "properties": {
         "code": {"enum": ["invalid_request", "unsupported", "not_found", "conflict", "authentication_failed", "unavailable", "apply_uncertain"]},
         "message": {"type": "string"},
-        "change": {"$ref": "resources.json#/$defs/change"}
+        "change": {"$ref": "resources.json#/$defs/change"},
+        "reason": {"type": "string", "description": "Safe machine-readable conflict detail; state_conflict is the generic reason."},
+        "affected_resources": {"type": "array", "items": {"type": "string", "pattern": "^/"}},
+        "suggested_readback": {"type": "array", "items": {"type": "string", "pattern": "^/"}, "description": "Read these paths with GET on the same target."}
       }
     }
   },

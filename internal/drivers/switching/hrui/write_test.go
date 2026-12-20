@@ -62,24 +62,27 @@ func openWriteFixture(t *testing.T, state *writeSwitch) (*switches.Connection, *
 }
 
 type writeSwitch struct {
-	mu             sync.Mutex
-	profile        writeFixtureProfile
-	posts          int
-	vlanName       string
-	untagged       bool
-	pvid           int
-	admission      string
-	active         bool
-	alterPVID      bool
-	ignoreWrite    bool
-	editAtLinkRead bool
-	riseAtVLANRead bool
-	linkRead       bool
-	missingPort    bool
-	configuredLAG  bool
-	replacedMAC    bool
-	editAfterVLAN  bool
-	validatedVLAN  bool
+	mu               sync.Mutex
+	profile          writeFixtureProfile
+	posts            int
+	vlanName         string
+	untagged         bool
+	pvid             int
+	admission        string
+	active           bool
+	alterPVID        bool
+	ignoreWrite      bool
+	editAtLinkRead   bool
+	riseAtVLANRead   bool
+	linkRead         bool
+	missingPort      bool
+	configuredLAG    bool
+	replacedMAC      bool
+	replaceAfterVLAN bool
+	alterAfterVLAN   bool
+	ignorePortWrite  bool
+	editAfterVLAN    bool
+	validatedVLAN    bool
 }
 
 func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +101,7 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 			sodolaWriteFixture.hardware, s.profile.hardware,
 			sodolaWriteFixture.firmware, s.profile.firmware,
 		).Replace(systemPage)
-		if s.replacedMAC {
+		if s.replacedMAC || s.replaceAfterVLAN && s.vlanName != "" {
 			page = strings.Replace(page, "00:11:22:33:44:55", "02:00:00:00:00:02", 1)
 		}
 		io.WriteString(w, page)
@@ -120,6 +123,9 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 			if !s.ignoreWrite {
 				s.vlanName = r.FormValue("name")
 				s.untagged = membership == "0"
+				if s.alterAfterVLAN {
+					s.alterPVID = true
+				}
 			}
 			io.WriteString(w, "<html>Applied</html>")
 			return
@@ -165,7 +171,11 @@ func (s *writeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if !s.ignoreWrite {
+			if pvid == 120 && (s.vlanName == "" || !s.untagged) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !s.ignoreWrite && !s.ignorePortWrite {
 				s.pvid, s.admission = pvid, admission
 			}
 			io.WriteString(w, "<html>Applied</html>")

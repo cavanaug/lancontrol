@@ -146,6 +146,7 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	// Optional capabilities are advertised only when present, so profiles
 	// unaffected by the addition keep their existing snapshot shape.
 	for key, available := range map[string]bool{
+		"port_protection_force":  s.PortProtectionForce,
 		"system_info":            s.SystemInfoRead != nil,
 		"system_settings_write":  s.SystemSettingsWrite != nil,
 		"syslog":                 s.SyslogRead != nil,
@@ -210,6 +211,7 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 		"interface_status":       s.Status != nil,
 		"interface_counters":     s.Counters != nil,
 		"port_isolation_write":   s.PortIsolationWrite,
+		"change_set_write":       s.ChangeSet != nil,
 	} {
 		if available {
 			capabilities[key] = true

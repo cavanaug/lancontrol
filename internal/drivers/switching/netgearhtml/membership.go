@@ -20,7 +20,12 @@ const (
 	membershipAction = "/switching/dot1q/vlan_port_cfg_rw.html"
 )
 
-func (d *device) mutateMembership(ctx context.Context, intent switches.VLANIntent, apply bool) (switches.Result, error) {
+type lagMembershipBaseline struct {
+	state  writeState
+	groups []switches.LAG
+}
+
+func (d *device) mutateMembership(ctx context.Context, intent switches.VLANIntent, apply bool, baseline *lagMembershipBaseline) (switches.Result, error) {
 	before, err := d.readWriteState(ctx)
 	if err != nil {
 		return switches.Result{}, err
@@ -44,7 +49,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 	if !result.Changed {
 		return result, nil
 	}
-	logicalChange := slices.ContainsFunc(affected, func(index int) bool { return index >= physicalPorts })
+	logicalChange := hasLogicalMemberChange(affected)
 	var groups []switches.LAG
 	if logicalChange {
 		groups, err = d.LinkAggregation(ctx)
@@ -54,6 +59,10 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 		if err := before.checkMembershipPorts(affected, groups); err != nil {
 			return switches.Result{}, err
 		}
+	}
+	if baseline != nil && (!baseline.state.sameConfig(before) || !sameLAGConfiguration(baseline.groups, groups) ||
+		!sameLAGMemberVLANs(baseline.state, before, affected, baseline.groups)) {
+		return switches.Result{}, fmt.Errorf("%w: NETGEAR LAG or VLAN state changed before membership validation", switches.ErrConflict)
 	}
 	current, err := d.readWriteState(ctx)
 	if err != nil {
@@ -71,6 +80,15 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 	}
 	bitmap, _ := strings.CutSuffix(form.Get("hiddenMem"), ",")
 	slots := strings.Split(bitmap, ",")
+	if baseline != nil {
+		// Apply submits the whole bitmap. A multi-step operation must pin
+		// untouched slots too, since a stale slot could change another port.
+		for i, port := range current.ports {
+			if !sameMembershipSlot(slots[i], membershipSlot(oldVLAN, port.Port)) {
+				return switches.Result{}, fmt.Errorf("%w: NETGEAR membership bitmap disagrees with port inventory", switches.ErrConflict)
+			}
+		}
+	}
 	for _, index := range affected {
 		label := current.ports[index].Port
 		if !sameMembershipSlot(slots[index], membershipSlot(oldVLAN, label)) {
@@ -127,6 +145,10 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 	}
 	result.After = actual.vlans[index]
 	return result, nil
+}
+
+func hasLogicalMemberChange(affected []int) bool {
+	return slices.ContainsFunc(affected, func(index int) bool { return index >= physicalPorts })
 }
 
 func (s writeState) planMembership(before switches.VLAN, intent switches.VLANIntent, allowTaggedLAG bool) (switches.VLAN, []int, error) {

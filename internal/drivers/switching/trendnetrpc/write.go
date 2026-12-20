@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
@@ -123,104 +124,48 @@ func (c *Client) SetVLAN(ctx context.Context, input VLANIntent, create bool) (VL
 // ChangeVLAN previews or applies one VLAN edit with identical switch-side
 // validation. An empty Name on update means preserve the current name.
 func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string, apply bool) (Transition[VLAN], error) {
+	change := VLANChange{Action: action, Intent: input}
+	if err := change.validate(); err != nil {
+		return Transition[VLAN]{}, err
+	}
 	var result Transition[VLAN]
-	if action == "delete" {
-		return c.changeDeleteVLAN(ctx, input.ID, apply, input.Expected)
-	}
-	create := action == "create"
-	if !create && action != "update" {
-		return result, ErrInvalidIntent
-	}
-	if !validVID(input.ID) || (create || input.Name != "") && !printable(input.Name, 1, 32) {
-		return result, fmt.Errorf("%w: VLAN ID must be 1–4094 and name must be 1–32 printable ASCII characters", ErrInvalidIntent)
-	}
 	err := c.change(ctx, apply, func(s *session, before State) error {
-		old, present := before.VLANs[input.ID]
-		if input.Expected != nil && !vlanEqual(old, *input.Expected) {
-			return fmt.Errorf("%w: staged VLAN changed; abort and restage", ErrConflict)
+		plan, err := s.profile.planVLANWrite(before, change)
+		if action != "delete" {
+			result = plan.transition
 		}
-		if present && create {
-			return fmt.Errorf("%w: VLAN already exists; import it instead of creating it", ErrConflict)
-		}
-		if !present && !create {
-			return fmt.Errorf("%w: VLAN no longer exists; refresh before applying", ErrNotFound)
-		}
-		name := input.Name
-		if name == "" {
-			name = old.Name
-		}
-		if input.ID == 1 && old.Name != name {
-			return fmt.Errorf("%w: the default VLAN cannot be renamed", ErrConflict)
-		}
-		desired := VLAN{ID: input.ID, Name: name, Tagged: old.Tagged, Untagged: old.Untagged}
-		if input.Tagged != nil {
-			desired.Tagged = slices.Clone(*input.Tagged)
-			slices.Sort(desired.Tagged)
-		}
-		if input.Untagged != nil {
-			desired.Untagged = slices.Clone(*input.Untagged)
-			slices.Sort(desired.Untagged)
-		}
-		if err := s.profile.validateMembers(desired); err != nil {
+		if err != nil || !plan.transition.Changed {
 			return err
 		}
-		if present {
-			result.Before = &old
-		}
-		result.Changed, result.After = !vlanEqual(old, desired), &desired
-		if !result.Changed {
-			return nil
-		}
-		if !printable(desired.Name, 1, 32) {
-			return fmt.Errorf("%w: existing VLAN name cannot be sent in a write", ErrConflict)
-		}
-		for _, port := range old.Untagged {
-			if !slices.Contains(desired.Untagged, port) && before.Interfaces[port].PVID == input.ID {
-				return fmt.Errorf("%w: move the PVID on port %d before removing its untagged membership", ErrConflict, port)
-			}
-		}
-		affected := s.profile.changedPorts(old, desired)
-		if err := s.preflight(ctx, before, affected); err != nil {
+		allowed, err := s.preflight(ctx, before, plan.affected, plan.taggedAdditions)
+		if err != nil {
 			return err
 		}
-		if s.profile.draft {
-			if err := s.checkVLANBinding(ctx, desired.ID); err != nil {
+		if action == "delete" || s.profile.draft {
+			if err := s.checkVLANBinding(ctx, input.ID); err != nil {
 				return err
 			}
 		}
+		result = plan.transition
 		if !apply {
 			return nil
 		}
-		row := map[string]string{
-			"dot1qVlanStaticVlanId": strconv.Itoa(desired.ID), "dot1qVlanStaticName": desired.Name,
-			"dot1qVlanStaticEgressPorts":   encodePorts(slices.Concat(desired.Tagged, desired.Untagged)),
-			"dot1qVlanStaticUntaggedPorts": encodePorts(desired.Untagged),
+		err = s.sendVLANWrite(ctx, plan, func() error {
+			return s.checkFresh(ctx, before, plan.affected, allowed)
+		})
+		if err != nil {
+			return err
 		}
-		// Creating a VLAN takes two BatchPost calls in the stock UI: reserve
-		// the ID with CreateVlanAndWait, then set fields with TaggedVLAN_Add.
-		if create {
-			if err := s.action(ctx, "CreateVlanAndWait", map[string]string{"dot1qVlanStaticVlanId": row["dot1qVlanStaticVlanId"]}, true); err != nil {
-				return attempted(err)
-			}
-			// A reserved ID is invisible to dot1qVlanStaticEntry until Add
-			// activates it. Running VLAN and interface state should still
-			// match the baseline; recheck link/LAG safety before activation.
-			if err := s.checkFresh(ctx, before, affected); err != nil {
-				return attempted(fmt.Errorf("VLAN %d may still be reserved but invisible: %w", desired.ID, err))
-			}
-		}
-		action := "TaggedVLAN_Mod"
-		if create {
-			action = "TaggedVLAN_Add"
-		}
-		if err := s.action(ctx, action, row, true); err != nil {
-			return attempted(err)
+		if action == "delete" {
+			delete(before.VLANs, input.ID)
+			_, err = s.verify(ctx, before)
+			return err
 		}
 		after, err := s.read(ctx)
 		if err != nil {
 			return attempted(err)
 		}
-		if !matchesVLANWrite(before, after, old, desired) {
+		if !matchesVLANWrite(before, after, before.VLANs[input.ID], *result.After) {
 			return attempted(errors.New("VLAN readback diverged from the requested change"))
 		}
 		verified := after.VLANs[input.ID]
@@ -231,47 +176,8 @@ func (c *Client) ChangeVLAN(ctx context.Context, input VLANIntent, action string
 }
 
 func (c *Client) DeleteVLAN(ctx context.Context, id int) error {
-	_, err := c.changeDeleteVLAN(ctx, id, true, nil)
+	_, err := c.ChangeVLAN(ctx, VLANIntent{ID: id}, "delete", true)
 	return err
-}
-
-func (c *Client) changeDeleteVLAN(ctx context.Context, id int, apply bool, expected *VLAN) (Transition[VLAN], error) {
-	var result Transition[VLAN]
-	if !validVID(id) || id == 1 {
-		return result, fmt.Errorf("%w: only non-default VLAN IDs 2–4094 can be deleted", ErrInvalidIntent)
-	}
-	err := c.change(ctx, apply, func(s *session, before State) error {
-		old, exists := before.VLANs[id]
-		if expected != nil && !vlanEqual(old, *expected) {
-			return fmt.Errorf("%w: staged VLAN changed; abort and restage", ErrConflict)
-		}
-		if !exists {
-			return nil
-		}
-		for _, port := range before.Interfaces {
-			if port.PVID == id {
-				return fmt.Errorf("%w: VLAN is still used as a PVID on port %d", ErrConflict, port.Port)
-			}
-		}
-		if err := s.preflight(ctx, before, slices.Concat(old.Tagged, old.Untagged)); err != nil {
-			return err
-		}
-		if err := s.checkVLANBinding(ctx, id); err != nil {
-			return err
-		}
-		result.Changed, result.Before = true, &old
-		if !apply {
-			return nil
-		}
-		// Unlike other VLAN actions, TaggedVLAN_Del takes an object, not rows.
-		if err := s.action(ctx, "TaggedVLAN_Del", map[string]string{"dot1qVlanStaticVlanId": strconv.Itoa(id)}, false); err != nil {
-			return attempted(err)
-		}
-		delete(before.VLANs, id)
-		_, err := s.verify(ctx, before)
-		return err
-	})
-	return result, err
 }
 
 func (c *Client) SetInterface(ctx context.Context, in InterfaceIntent) (Interface, error) {
@@ -346,7 +252,8 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 				return fmt.Errorf("%w: port must be an untagged member of the requested PVID VLAN", ErrConflict)
 			}
 		}
-		if err := s.preflight(ctx, before, []int{in.Port}); err != nil {
+		allowed, err := s.preflight(ctx, before, []int{in.Port}, nil)
+		if err != nil {
 			return err
 		}
 		writesPhysical := current.Description != desired.Description || current.Enabled != desired.Enabled
@@ -403,7 +310,7 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 		}
 		if current != desired {
 			var err error
-			verified, err = s.setPhysical(ctx, before, current, desired)
+			verified, err = s.setPhysical(ctx, before, current, desired, allowed)
 			if err != nil {
 				var writeErr *AttemptedError
 				if writesVLANPolicy && !errors.As(err, &writeErr) {
@@ -419,8 +326,8 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 	return result, err
 }
 
-func (s *session) setPhysical(ctx context.Context, before State, current, desired Interface) (State, error) {
-	if err := s.checkFresh(ctx, before, []int{current.Port}); err != nil {
+func (s *session) setPhysical(ctx context.Context, before State, current, desired Interface, allowed []int) (State, error) {
+	if err := s.checkFresh(ctx, before, []int{current.Port}, allowed); err != nil {
 		return State{}, err
 	}
 	fields, err := s.physicalFields(ctx, current, desired)
@@ -537,14 +444,55 @@ func (s *session) webUIPage(ctx context.Context) ([]byte, error) {
 	return page, nil
 }
 
-func (s *session) preflight(ctx context.Context, before State, ports []int) error {
+func (s *session) preflight(ctx context.Context, before State, ports, taggedAdditions []int) ([]int, error) {
+	if err := s.checkWritePrerequisites(ctx); err != nil {
+		return nil, err
+	}
+	fresh, err := s.freshConfig(ctx, before)
+	if err != nil {
+		return nil, err
+	}
+	return s.profile.guardPorts(fresh, ports, taggedAdditions, switches.PortProtectionFromContext(ctx))
+}
+
+func (s *session) checkWritePrerequisites(ctx context.Context) error {
 	if err := s.qualifyWriteUI(ctx); err != nil {
 		return err
 	}
-	if _, err := s.startupBackup(ctx); err != nil {
-		return err
+	_, err := s.startupBackup(ctx)
+	return err
+}
+
+func (p *profile) guardPorts(fresh State, ports, taggedAdditions []int, options switches.PortProtectionOptions) ([]int, error) {
+	var allowed []int
+	var advisory, forced []string
+	if p == &stock {
+		for _, port := range p.protectedPorts {
+			if !slices.Contains(ports, port) {
+				continue
+			}
+			if slices.Contains(taggedAdditions, port) {
+				advisory = append(advisory, strconv.Itoa(port))
+			} else if options.Force {
+				forced = append(forced, strconv.Itoa(port))
+			} else {
+				continue
+			}
+			allowed = append(allowed, port)
+		}
 	}
-	return s.checkFresh(ctx, before, ports)
+	if err := p.checkPorts(fresh, ports, allowed); err != nil {
+		return nil, err
+	}
+	if options.Warn != nil {
+		if len(advisory) > 0 {
+			options.Warn(advisory, false)
+		}
+		if len(forced) > 0 {
+			options.Warn(forced, true)
+		}
+	}
+	return allowed, nil
 }
 
 // NativeBackup downloads the currently selected startup slot.
@@ -557,19 +505,31 @@ func (c *Client) NativeBackup(ctx context.Context) ([]byte, error) {
 	})
 }
 
-func (s *session) checkVLANBinding(ctx context.Context, id int) error {
+func (s *session) vlanBindings(ctx context.Context) ([]int, error) {
 	var bindings []struct {
 		VLAN number `json:"multiIfIpBindVlanId"`
 	}
 	// multiIfMainEntry contains VLANs bound to management/L3 interfaces.
 	if err := s.get(ctx, "multiIfMainEntry", &bindings); err != nil {
+		return nil, err
+	}
+	ids := make([]int, len(bindings))
+	for i, row := range bindings {
+		ids[i] = int(row.VLAN)
+	}
+	return ids, nil
+}
+
+func (s *session) checkVLANBinding(ctx context.Context, id int) error {
+	bindings, err := s.vlanBindings(ctx)
+	if err != nil {
 		return err
 	}
 	if s.profile.draft && len(bindings) == 0 {
 		return fmt.Errorf("%w: missing TRENDnet management VLAN bindings", ErrConflict)
 	}
-	for _, row := range bindings {
-		if row.VLAN == 0 || int(row.VLAN) == id || s.profile.draft && !validVID(int(row.VLAN)) {
+	for _, vid := range bindings {
+		if vid == 0 || vid == id || s.profile.draft && !validVID(vid) {
 			return fmt.Errorf("%w: cannot change a VLAN bound to an IP interface or with an unknown binding", ErrConflict)
 		}
 	}
@@ -612,12 +572,12 @@ func validateStartupBackup(image []byte, model string) error {
 	return nil
 }
 
-func (s *session) checkFresh(ctx context.Context, before State, ports []int) error {
+func (s *session) checkFresh(ctx context.Context, before State, ports, allowed []int) error {
 	fresh, err := s.freshConfig(ctx, before)
 	if err != nil {
 		return err
 	}
-	return s.profile.checkPorts(fresh, ports)
+	return s.profile.checkPorts(fresh, ports, allowed)
 }
 
 func (s *session) freshConfig(ctx context.Context, before State) (State, error) {
@@ -636,11 +596,17 @@ func (s *session) freshConfig(ctx context.Context, before State) (State, error) 
 	return fresh, nil
 }
 
-func (p *profile) checkPorts(fresh State, ports []int) error {
+func (p *profile) checkPorts(fresh State, ports, allowed []int) error {
 	for _, port := range ports {
-		if slices.Contains(p.protectedPorts, port) || !fresh.Interfaces[port].LinkKnown ||
+		if !fresh.Interfaces[port].LinkKnown ||
 			slices.ContainsFunc(fresh.LAGs, func(l LAG) bool { return slices.Contains(l.Members, port) }) {
-			return fmt.Errorf("%w: cannot change aggregated or protected port %d or a port with unknown link state", ErrConflict, port)
+			return fmt.Errorf("%w: cannot change aggregated port %d or a port with unknown link state", ErrConflict, port)
+		}
+		if slices.Contains(p.protectedPorts, port) && !slices.Contains(allowed, port) {
+			return fmt.Errorf("%w: %w", ErrConflict, &switches.ConflictError{
+				Reason: switches.ConflictProtectedPort, Port: strconv.Itoa(port),
+				Message: fmt.Sprintf("cannot change protected port %d without an applicable override", port),
+			})
 		}
 	}
 	return nil

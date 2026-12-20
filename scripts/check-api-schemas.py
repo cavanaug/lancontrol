@@ -320,9 +320,38 @@ def check_wifictl(binary):
     contract.run("apply", ["--host", "192.0.2.10"], {**request, "api_version": 2}, error="invalid_request", **route)
 
 
+def check_change_set_protocol(binary, stage):
+    code, document = run_cli(binary, ["api", "openapi"])
+    assert code == 0
+    validate(document)
+    session = document["x-switchctl-transport"]["session"]
+    requests = [stage, {"op": "unstage", "step": 1}, {"op": "exit"}]
+    for request in requests:
+        schema_validator(document, session["request"]).validate(request)
+    args = [arg.format(host="192.0.2.10") for arg in session["argv"]]
+    result = subprocess.run(
+        [binary, *args],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0 and not result.stderr, (result.stdout, result.stderr)
+    replies = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [reply.get("data") for reply in replies] == [{"step": 1}, {"step": 1}, {"exited": True}]
+    for reply in replies:
+        schema_validator(document, session["response"]).validate(reply)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(f"usage: {sys.argv[0]} SWITCHCTL WIFICTL")
     check_switchctl(sys.argv[1])
     check_wifictl(sys.argv[2])
+    check_change_set_protocol(sys.argv[1], {
+        "op": "stage", "method": "patch", "path": "/vlans/42", "body": {"name": "guest"},
+    })
+    check_change_set_protocol(sys.argv[2], {
+        "op": "stage", "method": "delete", "path": "/wlans/guest",
+    })
     print("Both OpenAPI documents and CLI JSON contracts verified.")

@@ -34,6 +34,7 @@ func (c *console) canWrite() bool {
 
 func (c *console) clearPlan() {
 	c.plan = nil
+	c.liveLogical = false
 	c.configMode = ""
 	c.stagedTarget = ""
 }
@@ -41,10 +42,19 @@ func (c *console) clearPlan() {
 func (c *console) closeConfigSession() {
 	c.clearPlan()
 	c.configuring = false
+	c.liveConfig = false
 	c.configSession = ""
 }
 
 func (c *console) exitConfiguration() {
+	if c.liveConfig {
+		if c.configMode != "" {
+			c.clearPlan()
+		} else {
+			c.closeConfigSession()
+		}
+		return
+	}
 	if c.configSession != "" && c.configMode != "" {
 		c.configMode = ""
 		return
@@ -66,6 +76,9 @@ func (c *console) beginConfigSession(words []string) error {
 	}
 	if len(words) > 3 {
 		return errors.New("usage: configure session [NAME]")
+	}
+	if c.liveConfig {
+		return errors.New("enter end before opening a configuration session")
 	}
 	name := "switchctl"
 	if len(words) == 3 {
@@ -92,12 +105,17 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	}
 	switch command {
 	case "configure terminal":
-		if !c.canConfigure() {
+		if !c.canWrite() {
 			return true, c.unsupported(command)
 		}
 		if c.configSession != "" {
 			return true, errors.New("resume the existing configuration session with configure session")
 		}
+		if c.pending() {
+			return true, errors.New("commit or abort the existing draft before entering configure terminal")
+		}
+		c.clearPlan()
+		c.liveConfig = true
 		c.configuring = true
 		return true, nil
 	case "exit":
@@ -106,12 +124,19 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 			return true, nil
 		}
 	case "end":
+		if c.liveConfig {
+			c.closeConfigSession()
+			return true, nil
+		}
 		c.configuring = false
 		if c.configSession != "" || c.logicalDescriptionSelected() {
 			c.configMode = ""
 		}
 		return true, nil
 	case "abort":
+		if c.liveConfig {
+			return true, errors.New("abort is only available in a configuration session; configure terminal changes take effect immediately")
+		}
 		c.closeConfigSession()
 		fmt.Fprintln(c.out, "Pending changes discarded.")
 		return true, nil
@@ -119,6 +144,9 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 		c.showDraft(command == "show session-config diffs")
 		return true, nil
 	case "commit --dry-run", "commit check", "commit", "commit --force", "commit --dry-run --force", "commit --force --dry-run":
+		if c.liveConfig {
+			return true, errors.New("commit is only used for staged changes; configure terminal changes take effect immediately")
+		}
 		if !c.canConfigure() {
 			return true, c.unsupported(command)
 		}
@@ -128,6 +156,13 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	if !c.configuring {
 		return false, nil
 	}
+	if c.liveConfig {
+		return c.configureRunning(ctx, command, words)
+	}
+	return c.configureEdit(ctx, command, words)
+}
+
+func (c *console) configureEdit(ctx context.Context, command string, words []string) (bool, error) {
 	if c.logicalDescriptionSelected() {
 		if strings.EqualFold(words[0], "show") {
 			return false, nil
@@ -164,15 +199,8 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 	if handled, err := c.configurePhysical(ctx, words); handled {
 		return true, err
 	}
-	switch {
-	case len(words) == 2 && strings.EqualFold(words[0], "vlan"):
-		return true, c.selectTarget(ctx, "vlan", words[1])
-	case len(words) == 3 && strings.HasPrefix(command, "no vlan "):
-		return true, c.selectTarget(ctx, "no vlan", words[2])
-	case len(words) == 3 && strings.HasPrefix(command, "interface port "):
-		return true, c.selectTarget(ctx, "interface", words[2])
-	case len(words) == 2 && strings.EqualFold(words[0], "interface"):
-		return true, c.selectTarget(ctx, "interface", words[1])
+	if kind, label := configurationTarget(command, words); kind != "" {
+		return true, c.selectTarget(ctx, kind, label)
 	}
 	if c.plan == nil {
 		return false, nil
@@ -229,6 +257,61 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 		}
 	}
 	return false, nil
+}
+
+func configurationTarget(command string, words []string) (kind, label string) {
+	switch {
+	case len(words) == 2 && strings.EqualFold(words[0], "vlan"):
+		return "vlan", words[1]
+	case len(words) == 3 && strings.HasPrefix(command, "no vlan "):
+		return "no vlan", words[2]
+	case len(words) == 3 && strings.HasPrefix(command, "interface port "):
+		return "interface", words[2]
+	case len(words) == 2 && strings.EqualFold(words[0], "interface"):
+		return "interface", words[1]
+	}
+	return "", ""
+}
+
+func (c *console) configureRunning(ctx context.Context, command string, words []string) (bool, error) {
+	if strings.EqualFold(words[0], "show") {
+		return false, nil
+	}
+	// Each command owns a fresh candidate, while the CLI keeps its selected
+	// VLAN or interface as the context for the next command.
+	defer func() {
+		c.liveLogical = c.logicalDescriptionSelected()
+		c.plan = nil
+	}()
+	kind, _ := configurationTarget(command, words)
+	if kind == "" && (c.configMode == "config-if" || c.configMode == "config-vlan") && c.stagedTarget != "" {
+		target, label, _ := strings.Cut(c.stagedTarget, " ")
+		if err := c.retryExpiredRead(ctx, func() error { return c.stageTarget(ctx, target, label) }); err != nil {
+			return true, err
+		}
+		if change := c.plan.Change(); target == "vlan" && change.BeforeVLAN == nil && change.AfterVLAN != nil {
+			return true, fmt.Errorf("%w: VLAN %s no longer exists; select it again to create it", switches.ErrNotFound, label)
+		}
+	}
+	handled, err := c.configureEdit(ctx, command, words)
+	if err != nil || !handled || !c.pending() {
+		return handled, err
+	}
+	change := c.plan.Change()
+	if kind == "vlan" && change.BeforeVLAN == nil && change.AfterVLAN != nil && change.AfterVLAN.Name == "" {
+		if err := c.plan.(switches.VLANPlan).SetName(fmt.Sprintf("VLAN%04d", change.AfterVLAN.ID)); err != nil {
+			return true, err
+		}
+		change = c.plan.Change()
+	}
+	_, err = c.applyConfigurationPlan(c.configurationWarnings(ctx, change, false), c.plan)
+	if errors.Is(err, switches.ErrApplyUncertain) {
+		c.closeConfigSession()
+	}
+	if err == nil {
+		fmt.Fprintln(c.out, "Applied to running configuration.")
+	}
+	return true, err
 }
 
 func (c *console) selectTarget(ctx context.Context, kind, number string) error {
@@ -305,8 +388,11 @@ func (c *console) stageTarget(ctx context.Context, kind, number string) error {
 	c.plan = plan
 	c.configMode = mode
 	c.stagedTarget = kind + " " + number
-	if mode == "config" && c.configSession != "" {
+	if mode == "config" && (c.configSession != "" || c.liveConfig) {
 		c.configMode = ""
+	}
+	if mode == "config" && c.liveConfig {
+		c.stagedTarget = ""
 	}
 	return nil
 }
@@ -320,7 +406,13 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 	}
 	plan := c.plan
 	var forcedPort string
-	if force {
+	var change switches.Change
+	if plan != nil {
+		change = plan.Change()
+	}
+	protectionForce := force && c.device != nil && c.device.PortProtectionForce &&
+		(change.BeforeVLAN != nil || change.AfterVLAN != nil || change.AfterPort != nil)
+	if force && !protectionForce {
 		draft, ok := plan.(*portDescriptionDraft)
 		if !ok {
 			return errors.New("--force requires a staged interface description")
@@ -342,7 +434,37 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 		fmt.Fprintln(c.out, "No pending changes.")
 		return nil
 	}
-	change := c.plan.Change()
+	ctx = c.configurationWarnings(ctx, change, protectionForce)
+	if checkOnly {
+		c.showDraft(c.configSession != "")
+		if err := c.retryExpiredRead(ctx, func() error { return plan.Check(ctx) }); err != nil {
+			return err
+		}
+		if forcedPort != "" {
+			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
+		}
+		fmt.Fprintln(c.out, "Commit check passed.")
+		return nil
+	}
+	attempted, err := c.applyConfigurationPlan(ctx, plan)
+	if attempted {
+		if forcedPort != "" {
+			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
+		}
+		c.closeConfigSession()
+	}
+	if err != nil {
+		return err
+	}
+	c.closeConfigSession()
+	fmt.Fprintln(c.out, "Committed and verified running configuration.")
+	return nil
+}
+
+func (c *console) configurationWarnings(ctx context.Context, change switches.Change, force bool) context.Context {
+	ctx = withPortWarnings(ctx, force, func(warning portAdvisory) {
+		printPortAdvisory(c.out, warning)
+	})
 	var affected []string
 	if change.AfterPort != nil {
 		affected = []string{change.AfterPort.Port}
@@ -358,17 +480,10 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 		affected = switches.VLANMembershipChanges(before, after)
 	}
 	printLivePortWarning(c.out, c.device.LivePorts(ctx, affected))
-	if checkOnly {
-		c.showDraft(c.configSession != "")
-		if err := c.retryExpiredRead(ctx, func() error { return plan.Check(ctx) }); err != nil {
-			return err
-		}
-		if forcedPort != "" {
-			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
-		}
-		fmt.Fprintln(c.out, "Commit check passed.")
-		return nil
-	}
+	return ctx
+}
+
+func (c *console) applyConfigurationPlan(ctx context.Context, plan switches.Plan) (bool, error) {
 	attempted, err := plan.Apply(ctx)
 	if !attempted {
 		var retry bool
@@ -377,21 +492,10 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 			attempted, err = plan.Apply(ctx)
 		}
 	}
-	if attempted {
-		if forcedPort != "" {
-			printPortAdvisory(c.out, forcePortAdvisory(forcedPort))
-		}
-		c.closeConfigSession()
-		if err != nil && !errors.Is(err, switches.ErrApplyUncertain) {
-			err = fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
-		}
+	if attempted && err != nil && !errors.Is(err, switches.ErrApplyUncertain) {
+		err = fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
 	}
-	if err != nil {
-		return err
-	}
-	c.closeConfigSession()
-	fmt.Fprintln(c.out, "Committed and verified running configuration.")
-	return nil
+	return attempted, err
 }
 
 func (c *console) showDraft(eos bool) {

@@ -24,7 +24,7 @@ var profiles = []modelProfile{{
 	services: func(d *Device) switches.Services {
 		return switches.Services{
 			VLAN: d, PortVLAN: d, VLANEdit: d, PortEdit: d,
-			VLANWrite: d, InterfaceWrite: d, ManagementIPv4Read: d,
+			VLANWrite: d, InterfaceWrite: d, ChangeSet: changeSetWriter{d}, ManagementIPv4Read: d,
 			Status: d, Counters: d, MAC: d, STP: d, LAG: d, IGMP: d, Loop: d,
 			IGMPConfigRead: d, IGMPGroupsRead: d, LoopConfigRead: d, LoopPortsRead: d,
 			Backup: backupExporter{device: d, maxBytes: sodola.BackupSize, validate: func(data []byte) error {

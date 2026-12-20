@@ -99,7 +99,7 @@ func TestMutationPreservesUnicodeSSID(t *testing.T) {
 		{`\\ud800`, `\ud800`},
 	} {
 		body := `{"api_version":1,"operation":"wlan.delete","ssid":"` + tt.encoded + `"}`
-		mutation, err := decodeMutation(strings.NewReader(body))
+		mutation, err := decodeMutationBody([]byte(body))
 		if err != nil || mutation.SSID != tt.want {
 			t.Fatalf("SSID %q, error %v; want %q", mutation.SSID, err, tt.want)
 		}

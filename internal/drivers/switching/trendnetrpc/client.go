@@ -44,6 +44,7 @@ type Client struct {
 	profile           *profile // Pinned by Discover; direct callers qualify every session.
 	verifiedOnly      bool
 	systemSettingsMAC string
+	vlanChangeSetMAC  string
 	mu                sync.Mutex
 }
 
@@ -126,6 +127,10 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 		page, uiErr := s.webUIPage(ctx)
 		info.ManagementIPv4 = s.profile.managementIPv4 && uiErr == nil
 		info.RSTPConfigWrite = s.stock3284 && !c.verifiedOnly && uiErr == nil && hasRSTPProtocolUI(page)
+		if s.stock3284 && !c.verifiedOnly && uiErr == nil && info.Boot == vlanChangeSetBoot {
+			c.vlanChangeSetMAC, _ = s.systemBaseMAC(ctx)
+			info.VLANChangeSet = c.vlanChangeSetMAC != ""
+		}
 		info.BPDUPassthroughRead = s.stock3284 && uiErr == nil && hasPhysicalInterfaceUI(page)
 		info.BPDUPassthroughWrite = info.BPDUPassthroughRead && !c.verifiedOnly && hasRSTPProtocolUI(page)
 		memberDescriptionUI = !c.verifiedOnly && uiErr == nil && hasPhysicalInterfaceUI(page)

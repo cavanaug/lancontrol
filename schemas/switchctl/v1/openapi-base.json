@@ -15,9 +15,10 @@
       "description": "Append these flags after the resource path. Use one host or explicit transport URL per invocation."
     },
     "credentials": {
+      "usernameEnvironmentVariable": "SWITCHCTL_USERNAME",
       "passwordEnvironmentVariable": "SWITCHCTL_PASSWORD",
       "ssh": "Use the configured SSH key and host key verification for SSH targets.",
-      "description": "Pass passwords in the child process environment, never in argv or resource paths. Some profiles require --username."
+      "description": "Pass passwords in the child process environment, never in argv or resource paths. Supply a username where required; --username or a username in an SSH URL takes precedence over the environment."
     },
     "pathEncoding": {
       "description": "Percent-encode each identifier as one UTF-8 path segment. Use %2F for a slash within an identifier; the CLI splits at literal slash separators and decodes each segment exactly once. Use %25 for a literal percent sign. Integer IDs use positive decimal digits without a sign or leading zeros. Do not use empty segments, dot segments, query strings, or fragments.",
@@ -35,7 +36,8 @@
     "mutation": {
       "apply": ["--apply"],
       "preview": ["--dry-run"],
-      "description": "Append exactly one of these flags for a write. Operations marked x-switchctl-preview-only accept only --dry-run. PATCH changes only supplied fields; a supplied membership list replaces that list, including clearing it with an empty list where supported."
+      "force": ["--force"],
+      "description": "Append exactly one of --apply or --dry-run for a write. Operations marked x-switchctl-preview-only accept only --dry-run. VLAN and interface mutations may additionally use --force when the target advertises port_protection_force. PATCH changes only supplied fields; a supplied membership list replaces that list, including clearing it with an empty list where supported."
     },
     "status": {
       "stdout": "One JSON envelope per completed API invocation.",
@@ -72,7 +74,10 @@
         "properties": {
           "code": {"type": "string", "enum": ["invalid_request", "not_found", "method_not_allowed", "unsupported", "unavailable", "conflict", "apply_uncertain"]},
           "message": {"type": "string"},
-          "outcome": {"const": "unknown"}
+          "outcome": {"const": "unknown"},
+          "reason": {"type": "string", "description": "Machine-readable conflict reason. state_conflict means no more specific reason is available."},
+          "affected_resources": {"type": "array", "items": {"type": "string"}, "description": "Resource paths involved in the conflict."},
+          "suggested_readback": {"type": "array", "items": {"type": "string"}, "description": "Resource paths to GET on the same target."}
         },
         "if": {"properties": {"code": {"const": "apply_uncertain"}}},
         "then": {"required": ["outcome"]},
@@ -86,7 +91,7 @@
           "additionalProperties": false,
           "required": ["code", "message", "ports"],
           "properties": {
-            "code": {"enum": ["live_port_change", "management_uplink_override"]},
+            "code": {"enum": ["live_port_change", "management_uplink_override", "protected_port_change", "protected_port_override"]},
             "message": {"type": "string"},
             "ports": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}
           }

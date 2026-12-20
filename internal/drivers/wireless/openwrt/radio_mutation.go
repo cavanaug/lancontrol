@@ -188,7 +188,7 @@ func (d *Device) planRadio(ctx context.Context, req wireless.RadioUpdate) (radio
 			return radioCandidate{}, err
 		}
 		if strings.TrimSpace(out) != "" {
-			return radioCandidate{}, wlanConflict("OpenWrt radio1 has active stations or its idle state could not be established")
+			return radioCandidate{}, wireless.Conflict("radio_not_idle", "OpenWrt radio1 has active stations or its idle state could not be established")
 		}
 	}
 	candidate := radioCandidate{
@@ -403,11 +403,11 @@ func (d *Device) applyRadio(ctx context.Context, candidate radioCandidate, req w
 	if err == nil {
 		switch status {
 		case "busy":
-			return wireless.Change{}, wlanConflict("another wifictl apply holds the device lock")
+			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
 		case "stale":
-			return wireless.Change{}, wlanConflict("OpenWrt configuration, radio topology, or channel restrictions changed before staging")
+			return wireless.Change{}, wireless.Conflict("state_changed", "OpenWrt configuration, radio topology, or channel restrictions changed before staging")
 		case "stations":
-			return wireless.Change{}, wlanConflict("OpenWrt radio1 is no longer provably idle")
+			return wireless.Change{}, wireless.Conflict("radio_not_idle", "OpenWrt radio1 is no longer provably idle")
 		case "committed":
 			if verified {
 				change.Applied = true

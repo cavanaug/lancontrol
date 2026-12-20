@@ -42,6 +42,8 @@ func TestOpenWrtSyslogTransactionStagesAndVerifiesOnlyLoggingChange(t *testing.T
 	}{
 		{"add destination", "create", "", "committed"},
 		{"remove destination", "delete", "", "committed"},
+		{"replace destination in one write", "replace", "", "committed"},
+		{"reject replacement after native drift", "replace", "stale", "stale"},
 		{"reject stale live state", "create", "stale", "stale"},
 		{"reject unrelated pending updates", "create", "pending", "stale"},
 		{"preserve a racing pending update", "create", "racing", ""},
@@ -55,6 +57,11 @@ func TestOpenWrtSyslogTransactionStagesAndVerifiesOnlyLoggingChange(t *testing.T
 			if tc.action == "delete" {
 				original, updated = withHost, withoutHost
 				operation = "delete"
+			}
+			host := "collector.example"
+			if tc.action == "replace" {
+				host = "replacement.example"
+				original, updated = withHost, withoutHost+"\nsystem.cfg01.log_ip='replacement.example'"
 			}
 			dir := t.TempDir()
 			lock := filepath.Join(dir, "lock")
@@ -72,9 +79,17 @@ func TestOpenWrtSyslogTransactionStagesAndVerifiesOnlyLoggingChange(t *testing.T
 				t.Fatal(err)
 			}
 			state.digest = sha256.Sum256([]byte(original))
-			result, err := state.plan(tc.action, switches.SyslogIntent{Host: "collector.example"})
-			if err != nil {
-				t.Fatal(err)
+			var after switches.SyslogConfig
+			if tc.action == "replace" {
+				after = switches.SyslogConfig{Enabled: new(true), Destinations: []switches.SyslogDestination{
+					{Host: host, Port: 1514, Transport: "udp", Enabled: new(true)},
+				}}
+			} else {
+				result, err := state.plan(tc.action, switches.SyslogIntent{Host: host})
+				if err != nil {
+					t.Fatal(err)
+				}
+				after = result.After.(switches.SyslogConfig)
 			}
 			script := strings.NewReplacer(
 				"/var/lock/switchctl-syslog", lock,
@@ -82,7 +97,7 @@ func TestOpenWrtSyslogTransactionStagesAndVerifiesOnlyLoggingChange(t *testing.T
 				"/tmp/.uci/system", pending,
 				"/var/run/uci/system", filepath.Join(dir, "runtime-pending"),
 				"/etc/init.d/log reload", "fixture_reload",
-			).Replace(state.writeScript(result.After.(switches.SyslogConfig)))
+			).Replace(state.writeScript(after))
 			const stubs = `
 report() { printf '%s\n' "$1"; }
 sha256sum() {
@@ -94,7 +109,8 @@ uci() {
       if [ "$FIXTURE_MODE" = pending ]; then echo "system.cfg01.hostname='pending'"; fi;;
     "-q -C  -X show $FIXTURE_DIR/"*) cat "$6";;
     "-q -C  $FIXTURE_OPERATION $FIXTURE_DIR/"*/system.cfg01.log_ip*)
-      [ "$FIXTURE_OPERATION" != set ] || [ "${5##*=}" = collector.example ] || return 1
+      [ "$FIXTURE_OPERATION" != set ] || [ "${5##*=}" = "$FIXTURE_HOST" ] || return 1
+      printf '%s\n' "$FIXTURE_OPERATION" >> "$FIXTURE_DIR/staged"
       printf '%s\n' "$FIXTURE_UPDATED" > "${5%.cfg01.log_ip*}";;
     *) return 1;;
   esac
@@ -111,7 +127,7 @@ fixture_reload() { [ "$FIXTURE_MODE" != reload ]; }
 			cmd := exec.CommandContext(t.Context(), "sh", "-s")
 			cmd.Stdin = strings.NewReader(stubs + script)
 			cmd.Env = append(os.Environ(), "FIXTURE_UPDATED="+updated, "FIXTURE_DIR="+dir,
-				"FIXTURE_PENDING="+pending, "FIXTURE_OPERATION="+operation, "FIXTURE_MODE="+tc.interference)
+				"FIXTURE_PENDING="+pending, "FIXTURE_OPERATION="+operation, "FIXTURE_MODE="+tc.interference, "FIXTURE_HOST="+host)
 			output, err := cmd.CombinedOutput()
 			if strings.TrimSpace(string(output)) != tc.wantStatus || (err != nil) != (tc.wantStatus == "") {
 				t.Fatalf("status=%q, err=%v; want status %q", output, err, tc.wantStatus)
@@ -123,6 +139,14 @@ fixture_reload() { [ "$FIXTURE_MODE" != reload ]; }
 			}
 			if err != nil || strings.TrimSpace(string(data)) != want {
 				t.Fatalf("committed state = %q, %v; want %q", data, err, want)
+			}
+			staged, err := os.ReadFile(filepath.Join(dir, "staged"))
+			if tc.wantStatus == "stale" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("stale transaction staged a write: %q, %v", staged, err)
+				}
+			} else if err != nil || string(staged) != operation+"\n" {
+				t.Fatalf("staged edits = %q, %v; want one %s", staged, err, operation)
 			}
 			if tc.interference == "racing" {
 				data, err := os.ReadFile(pending)

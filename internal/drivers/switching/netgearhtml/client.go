@@ -115,6 +115,10 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		conn.Services.InterfaceDescRead = d
 		conn.Services.LogicalDescEdit = d
 	}
+	if !webmgmt.VerifiedOnly(ctx) {
+		// This exact profile's multi-resource write path is fixture-qualified.
+		conn.ChangeSet = d
+	}
 	conn.BindStagedEdits()
 	return conn, nil
 }

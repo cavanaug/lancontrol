@@ -30,10 +30,11 @@ const (
 )
 
 type profile struct {
-	identity    switches.Identity
-	ports, lags int
-	igmpGlobal  bool
-	services    func(*device) switches.Services
+	identity      switches.Identity
+	ports, lags   int
+	igmpGlobal    bool
+	vlanChangeSet bool
+	services      func(*device) switches.Services
 }
 
 func (p profile) matches(id switches.Identity) bool {
@@ -44,7 +45,7 @@ var profiles = []profile{{
 	identity: switches.Identity{
 		Brand: "NETGEAR", Model: "GS308T", Hardware: "not reported", Firmware: "1.0.5.12",
 	},
-	ports: 8, lags: 8, igmpGlobal: true,
+	ports: 8, lags: 8, igmpGlobal: true, vlanChangeSet: true,
 	services: func(d *device) switches.Services {
 		return switches.Services{
 			Status: d, LLDP: d, LLDPLocal: d, VLAN: d, PortVLAN: d, LAG: d,
@@ -83,6 +84,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if !d.verifiedOnly {
 		conn.SyslogRead, conn.SyslogWrite = d, d
+		if d.profile.vlanChangeSet {
+			conn.ChangeSet = d
+		}
 	}
 	if d.profile.igmpGlobal {
 		conn.IGMPConfigRead = d

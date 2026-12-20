@@ -69,8 +69,13 @@ func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {
 			want: []string{"ports "},
 		},
 		{
-			name: "commit unavailable in configuration mode", line: "commit --",
-			console: console{device: &switches.Connection{Services: switches.Services{VLANEdit: plan}}, configuring: true},
+			name: "commit unavailable in live configuration mode", line: "commit --",
+			console: console{device: &switches.Connection{Services: switches.Services{VLANEdit: plan}}, configuring: true, liveConfig: true},
+		},
+		{
+			name: "discover live configuration", line: "configure ter",
+			console: console{device: &switches.Connection{Services: switches.Services{VLANEdit: plan}}},
+			want:    []string{"minal "},
 		},
 	}
 	for _, tc := range tests {

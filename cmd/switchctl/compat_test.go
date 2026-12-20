@@ -81,8 +81,9 @@ func TestSwitchctlAPI(t *testing.T) {
 	})
 	t.Run("snapshot", func(t *testing.T) {
 		got := runDeviceAPI(t, 0, "get", "/snapshot")
-		// The stored fixture predates these two capabilities.
+		// The stored fixture predates these capabilities.
 		capabilities := wantSnapshot["data"].(map[string]any)["capabilities"].(map[string]any)
+		capabilities["change_set_write"] = true
 		capabilities["interface_status"] = true
 		capabilities["system_info"] = true
 		if !reflect.DeepEqual(got, wantSnapshot) {

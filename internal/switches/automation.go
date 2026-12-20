@@ -16,6 +16,27 @@ var (
 	ErrApplyUncertain = errors.New("switch write attempted; reread running state before retrying")
 )
 
+// ConflictError carries a known guard or dependency without exposing native
+// device messages through the API. Port and VLAN identify related state.
+type ConflictError struct {
+	Reason  string
+	Message string
+	Port    string
+	VLAN    int
+}
+
+func (e *ConflictError) Error() string { return fmt.Sprintf("%s: %s", ErrConflict, e.Message) }
+func (e *ConflictError) Unwrap() error { return ErrConflict }
+
+const (
+	ConflictProtectedVLAN   = "protected_vlan"
+	ConflictProtectedPort   = "protected_port"
+	ConflictVLANInUseAsPVID = "vlan_in_use_as_pvid"
+	ConflictPVIDMembership  = "pvid_membership_required"
+	ConflictStateChanged    = "state_changed"
+	ConflictApplyInProgress = "apply_in_progress"
+)
+
 type Interface struct {
 	Port        string  `json:"port"`
 	PVID        *int    `json:"pvid,omitempty"`
@@ -204,6 +225,10 @@ type Mutator interface {
 func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (Result, error) {
 	if c.WriteCapabilityError != nil {
 		return Result{}, c.WriteCapabilityError
+	}
+	if PortProtectionFromContext(ctx).Force &&
+		(!c.PortProtectionForce || request.Resource != "vlan" && request.Resource != "interface") {
+		return Result{}, ErrUnsupported
 	}
 	var mutator Mutator
 	switch request.Resource {

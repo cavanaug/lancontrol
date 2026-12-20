@@ -114,7 +114,7 @@ func lockWrite(serial string) (*flock.Flock, error) {
 		return nil, fmt.Errorf("take NETGEAR apply lock: %w", err)
 	}
 	if !locked {
-		return nil, fmt.Errorf("%w: another local NETGEAR apply is in progress", switches.ErrConflict)
+		return nil, &switches.ConflictError{Reason: switches.ConflictApplyInProgress, Message: "another local NETGEAR apply is in progress"}
 	}
 	return lock, nil
 }
@@ -157,7 +157,7 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 		return d.mutateInterface(ctx, *request.Interface, apply)
 	}
 	if request.Action == "update" && request.VLAN.Name == nil {
-		return d.mutateMembership(ctx, *request.VLAN, apply)
+		return d.mutateMembership(ctx, *request.VLAN, apply, nil)
 	}
 	return d.mutateVLAN(ctx, request.Action, *request.VLAN, apply)
 }

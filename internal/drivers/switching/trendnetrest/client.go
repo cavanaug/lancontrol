@@ -154,6 +154,9 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 			if d.mac != "" {
 				services.VLANWrite, services.InterfaceWrite = d, d
 			}
+			if d.supportsChangeSet() {
+				services.ChangeSet = d
+			}
 			if p.is3102Stock() {
 				if d.layer2DraftWrites {
 					services.PortDescriptionForce = true

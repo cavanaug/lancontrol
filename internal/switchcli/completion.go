@@ -36,7 +36,10 @@ func (c *console) configurationCommands() []string {
 	if !c.canConfigure() {
 		return nil
 	}
-	commands := []string{"abort"}
+	var commands []string
+	if !c.liveConfig {
+		commands = append(commands, "abort")
+	}
 	legacyCommitMode := !c.configuring && c.configSession == ""
 	sessionCommitMode := c.configuring && c.configSession != ""
 	if legacyCommitMode || sessionCommitMode {
@@ -49,7 +52,11 @@ func (c *console) configurationCommands() []string {
 		}
 	}
 	if !c.configuring {
-		return append(commands, "configure session [NAME]")
+		commands = append(commands, "configure session [NAME]")
+		if c.canWrite() && c.configSession == "" {
+			commands = append(commands, "configure terminal")
+		}
+		return commands
 	}
 
 	commands = append(commands, "end")

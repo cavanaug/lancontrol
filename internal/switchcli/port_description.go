@@ -15,8 +15,14 @@ type portDescriptionDraft struct {
 }
 
 func (c *console) logicalDescriptionSelected() bool {
+	if c.configMode != "config-if" {
+		return false
+	}
+	if c.plan == nil && c.liveConfig {
+		return c.liveLogical
+	}
 	draft, ok := c.plan.(*portDescriptionDraft)
-	return ok && draft.logical && c.configMode == "config-if"
+	return ok && draft.logical
 }
 
 func (c *console) configurePortDescription(ctx context.Context, words []string) (bool, error) {

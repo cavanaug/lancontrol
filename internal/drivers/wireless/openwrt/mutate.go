@@ -29,6 +29,7 @@ func (d *Device) addWriteCapabilities(caps *wireless.Capabilities) {
 	_, private := d.session.(sensitiveMutationRunner)
 	if private && d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware {
 		caps.WLANWrite = true
+		caps.ChangeSetWrite = true
 		caps.PPSK = d.ppskCapable
 		caps.CredentialVLAN = d.credentialVLANCapable
 	}
@@ -60,39 +61,42 @@ type wlanEdit struct {
 	Delete  bool   `json:"delete,omitempty"`
 }
 
-type wlanCandidate struct {
+type wlanBaseline struct {
 	config        mutationConfigState
 	runtime       mutationRuntimeState
 	runtimeDigest string
-	stationFiles  map[string]string
-	attachments   map[string]vlanAttachment
-	current       map[string]wlanInstance // keyed by radio
-	desired       map[string]wlanInstance
-	edits         []wlanEdit
-	change        wireless.Change
 }
 
-func (d *Device) Mutate(ctx context.Context, req wireless.Mutation, apply bool) (wireless.Change, error) {
+type wlanCandidate struct {
+	wlanBaseline
+	ssid         string
+	stationFiles map[string]string
+	attachments  map[string]vlanAttachment
+	current      map[string]wlanInstance // keyed by radio
+	desired      map[string]wlanInstance
+	edits        []wlanEdit
+	change       wireless.Change
+}
+
+func (d *Device) checkMutation(req wireless.Mutation) error {
 	if err := req.Validate(); err != nil {
-		return wireless.Change{}, err
+		return err
 	}
 	caps := wireless.Capabilities{Bands: []wireless.Band{wireless.Band5GHz}}
 	d.addWriteCapabilities(&caps)
-	if err := req.CheckCapabilities(caps); err != nil {
+	return req.CheckCapabilities(caps)
+}
+
+func (d *Device) Mutate(ctx context.Context, req wireless.Mutation, apply bool) (wireless.Change, error) {
+	if err := d.checkMutation(req); err != nil {
 		return wireless.Change{}, err
 	}
 	if req.Operation == wireless.UpdateRadio {
 		return d.mutateRadio(ctx, *req.Radio, apply)
 	}
-	ssid := req.SSID
-	if req.WLAN != nil {
-		ssid = req.WLAN.SSID
-		if req.WLAN.Security != wireless.WPA2 {
-			return wireless.Change{}, wireless.Unsupported("OpenWrt WLAN writes require WPA2-Personal")
-		}
-	}
-	if strings.ContainsFunc(ssid, unicode.IsControl) {
-		return wireless.Change{}, &wireless.Failure{Code: "invalid_request", Message: "OpenWrt WLAN mutations do not support control characters in the SSID"}
+	ssid, err := mutationSSID(req)
+	if err != nil {
+		return wireless.Change{}, err
 	}
 
 	candidate, err := d.planWLAN(ctx, req, ssid)
@@ -110,11 +114,25 @@ func (d *Device) Mutate(ctx context.Context, req wireless.Mutation, apply bool) 
 		return wireless.Change{}, err
 	}
 	if !reflect.DeepEqual(candidate, fresh) {
-		return wireless.Change{}, wlanConflict("OpenWrt WLAN state changed while planning; read the device and try again")
+		return wireless.Change{}, wireless.Conflict("state_changed", "OpenWrt WLAN state changed while planning; read the device and try again")
 	}
 	// The device-side transaction also compares persisted files and live
 	// attachment evidence while holding a lock shared by all SSH clients.
-	return d.applyWLAN(ctx, candidate, ssid)
+	return d.applyWLAN(ctx, candidate)
+}
+
+func mutationSSID(req wireless.Mutation) (string, error) {
+	ssid := req.SSID
+	if req.WLAN != nil {
+		ssid = req.WLAN.SSID
+		if req.WLAN.Security != wireless.WPA2 {
+			return "", wireless.Unsupported("OpenWrt WLAN writes require WPA2-Personal")
+		}
+	}
+	if strings.ContainsFunc(ssid, unicode.IsControl) {
+		return "", &wireless.Failure{Code: "invalid_request", Message: "OpenWrt WLAN mutations do not support control characters in the SSID"}
+	}
+	return ssid, nil
 }
 
 func wlanConflict(message string) error {
@@ -126,42 +144,78 @@ func ownedWLANSection(ssid, radio string) string {
 	return wlanSectionPrefix + hex.EncodeToString(digest[:12]) + "_" + radio
 }
 
+func (d *Device) readWLANBaseline(ctx context.Context) (wlanBaseline, error) {
+	config, err := d.readMutationConfig(ctx)
+	if err != nil {
+		return wlanBaseline{}, err
+	}
+	runtime, runtimeDigest, err := d.readMutationRuntime(ctx)
+	if err != nil {
+		return wlanBaseline{}, err
+	}
+	return wlanBaseline{config: config, runtime: runtime, runtimeDigest: runtimeDigest}, nil
+}
+
 func (d *Device) planWLAN(ctx context.Context, req wireless.Mutation, ssid string) (wlanCandidate, error) {
 	config, err := d.readMutationConfig(ctx)
 	if err != nil {
 		return wlanCandidate{}, err
 	}
-	current := make(map[string]wlanInstance)
-	for name, section := range config.Wireless {
-		if section.value(".type") != "wifi-iface" || section.value("ssid") != ssid {
-			continue
-		}
-		instance, err := managedWLANInstance(name, section, ssid, config.Wireless)
-		if err != nil {
-			return wlanCandidate{}, err
-		}
-		current[instance.radio] = instance
-	}
-	if req.Operation == wireless.CreateWLAN && len(current) != 0 {
-		return wlanCandidate{}, wlanConflict("a WLAN with this exact SSID already exists")
-	}
-	if req.Operation != wireless.CreateWLAN && len(current) == 0 {
-		return wlanCandidate{}, &wireless.Failure{Code: "not_found", Message: "no managed WLAN has this exact SSID"}
-	}
-	runtime, runtimeDigest, err := d.readMutationRuntime(ctx)
+	current, err := currentWLANInstances(config.Wireless, req.Operation, ssid)
 	if err != nil {
 		return wlanCandidate{}, err
 	}
+	runtime, digest, err := d.readMutationRuntime(ctx)
+	if err != nil {
+		return wlanCandidate{}, err
+	}
+	baseline := wlanBaseline{config: config, runtime: runtime, runtimeDigest: digest}
+	return d.planWLANWithCurrent(ctx, req, ssid, baseline, current)
+}
+
+func (d *Device) planWLANFrom(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline) (wlanCandidate, error) {
+	current, err := currentWLANInstances(baseline.config.Wireless, req.Operation, ssid)
+	if err != nil {
+		return wlanCandidate{}, err
+	}
+	return d.planWLANWithCurrent(ctx, req, ssid, baseline, current)
+}
+
+func currentWLANInstances(config map[string]mutationOptions, operation, ssid string) (map[string]wlanInstance, error) {
+	current := make(map[string]wlanInstance)
+	for name, section := range config {
+		if section.value(".type") != "wifi-iface" || section.value("ssid") != ssid {
+			continue
+		}
+		instance, err := managedWLANInstance(name, section, ssid, config)
+		if err != nil {
+			return nil, err
+		}
+		current[instance.radio] = instance
+	}
+	if operation == wireless.CreateWLAN && len(current) != 0 {
+		return nil, wireless.Conflict("ssid_already_exists", "a WLAN with this exact SSID already exists")
+	}
+	if operation != wireless.CreateWLAN && len(current) == 0 {
+		return nil, &wireless.Failure{Code: "not_found", Message: "no managed WLAN has this exact SSID"}
+	}
+	return current, nil
+}
+
+func (d *Device) planWLANWithCurrent(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline, current map[string]wlanInstance) (wlanCandidate, error) {
+	config, runtime := baseline.config, baseline.runtime
+	section := ownedWLANSection(ssid, qualified5GHzRadio)
 	for radio, state := range runtime {
 		for _, iface := range state.Interfaces {
 			instance, managed := current[radio]
-			if iface.SSID == ssid && (!managed || instance.section != iface.Section) {
-				return wlanCandidate{}, wlanConflict("the exact SSID is already present in an unexpected runtime interface")
+			if (iface.SSID == ssid || iface.Section == section) &&
+				(!managed || instance.section != iface.Section || iface.SSID != ssid) {
+				return wlanCandidate{}, wlanConflict("the requested WLAN overlaps an unexpected runtime interface")
 			}
 		}
 	}
 	candidate := wlanCandidate{
-		config: config, runtime: runtime, runtimeDigest: runtimeDigest, current: current,
+		wlanBaseline: baseline, ssid: ssid, current: current,
 		desired: make(map[string]wlanInstance), attachments: make(map[string]vlanAttachment),
 		change: wireless.Change{Resource: "wlan", Steps: []string{}},
 	}
@@ -399,70 +453,116 @@ func (c *wlanCandidate) planEdits(ssid string) {
 	}
 }
 
-func (d *Device) applyWLAN(ctx context.Context, candidate wlanCandidate, ssid string) (wireless.Change, error) {
-	change := candidate.change
+func (d *Device) applyWLAN(ctx context.Context, candidate wlanCandidate) (wireless.Change, error) {
 	command, err := candidate.writeCommand()
 	if err != nil {
 		return wireless.Change{}, err
 	}
+	outcome, err := d.applyWLANPlan(ctx, candidate, []wlanCandidate{candidate}, command)
+	if !outcome.attempted {
+		return wireless.Change{}, err
+	}
+	change := candidate.change
+	change.SavedConfigurationVerified = outcome.saved
+	change.Applied = err == nil
+	change.Verification = wlanMutationVerification
+	if err != nil {
+		change.Verification = "uncertain"
+	}
+	return change, err
+}
+
+type wlanApplyOutcome struct {
+	attempted bool
+	saved     bool
+}
+
+func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, targets []wlanCandidate, command string) (wlanApplyOutcome, error) {
+	var outcome wlanApplyOutcome
 	if ctx.Err() != nil {
-		return wireless.Change{}, wireless.Unavailable("OpenWrt WLAN mutation was canceled before apply")
+		return outcome, wireless.Unavailable("OpenWrt WLAN mutation was canceled before apply")
 	}
 	// The base64 stream is reversible; send it only through the private
 	// stdin-only SSH channel, without a PTY or command-line arguments.
 	runner, ok := d.session.(sensitiveMutationRunner)
 	if !ok {
-		return wireless.Change{}, wireless.Unsupported("OpenWrt WLAN apply requires a session that protects sensitive commands")
+		return outcome, wireless.Unsupported("OpenWrt WLAN apply requires a session that protects sensitive commands")
 	}
 	verified := false
-	status, err := runner.RunTransaction(ctx, "WLAN mutation apply", candidate.config.bootID, command, func(ctx context.Context, status string) {
+	status, err := runner.RunTransaction(ctx, "WLAN mutation apply", native.config.bootID, command, func(ctx context.Context, status string) {
 		if status != "committed" && status != "reload_failed" {
 			return
 		}
 		readback, err := d.readMutationConfig(ctx)
-		if err == nil && persistedWLANMatches(candidate, readback, ssid) {
-			change.SavedConfigurationVerified = true
-			verified = status == "committed" && d.verifyWLANRuntime(ctx, candidate, ssid)
+		if err == nil && persistedWLANMatches(native.config, targets, readback) {
+			outcome.saved = true
+			verified = status == "committed" && d.verifyWLANRuntime(ctx, native, targets)
 		}
 	})
 	if status == "not_started" {
-		return wireless.Change{}, wireless.Unavailable("could not open a verified OpenWrt WLAN write channel")
+		return outcome, wireless.Unavailable("could not open a verified OpenWrt WLAN write channel")
 	}
-	needsAcknowledgement := candidate.needsPPSKReloadAcknowledgement()
+	needsAcknowledgement := slices.ContainsFunc(targets, wlanCandidate.needsPPSKReloadAcknowledgement)
 	if err == nil {
 		switch status {
 		case "busy":
-			return wireless.Change{}, wlanConflict("another wifictl apply holds the device lock")
+			return outcome, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
 		case "stale":
-			return wireless.Change{}, wlanConflict("OpenWrt device boot, configuration, or VLAN attachment changed before staging")
+			return outcome, wireless.Conflict("state_changed", "OpenWrt device boot, configuration, or VLAN attachment changed before commit")
+		case "stage_failed":
+			return outcome, wireless.Unavailable("could not stage the OpenWrt WLAN changes before commit")
 		case "committed":
 			if verified && !needsAcknowledgement {
-				change.Applied = true
-				change.Verification = wlanMutationVerification
-				return change, nil
+				outcome.attempted = true
+				return outcome, nil
 			}
 		}
 	}
+	outcome.attempted = true
 	message := "OpenWrt WLAN apply was attempted; configuration or reload could not be verified"
-	if change.SavedConfigurationVerified {
+	if outcome.saved {
 		message = "OpenWrt saved the requested WLAN configuration, but running WLAN status could not be verified"
 	}
 	if verified && needsAcknowledgement {
 		message = "OpenWrt saved and generated the requested credentials, but did not confirm that hostapd loaded them"
 	}
-	change.Verification = "uncertain"
-	return change, &wireless.Failure{Code: "apply_uncertain", Message: message}
+	return outcome, &wireless.Failure{Code: "apply_uncertain", Message: message}
 }
 
-func persistedWLANMatches(candidate wlanCandidate, readback mutationConfigState, ssid string) bool {
-	if readback.bootID != candidate.config.bootID || readback.networkHash != candidate.config.networkHash ||
-		!reflect.DeepEqual(readback.Network, candidate.config.Network) {
+func persistedWLANMatches(baseline mutationConfigState, targets []wlanCandidate, readback mutationConfigState) bool {
+	if readback.bootID != baseline.bootID || readback.networkHash != baseline.networkHash ||
+		!reflect.DeepEqual(readback.Network, baseline.Network) {
 		return false
 	}
+	ssids := make(map[string]bool, len(targets))
+	stationSections := make(map[string]bool)
+	for _, target := range targets {
+		ssids[target.ssid] = true
+		if !persistedWLANSectionsMatch(target, readback.Wireless, stationSections) {
+			return false
+		}
+	}
+	// Ignoring the section index permits ordinary index shifts after a delete.
+	// The native transaction independently checks the full staged/committed UCI.
+	unrelated := func(config map[string]mutationOptions) map[string]mutationOptions {
+		out := make(map[string]mutationOptions)
+		for name, options := range config {
+			if !stationSections[name] && (options.value(".type") != "wifi-iface" || !ssids[options.value("ssid")]) {
+				copy := maps.Clone(options)
+				delete(copy, ".index")
+				out[name] = copy
+			}
+		}
+		return out
+	}
+	return reflect.DeepEqual(unrelated(baseline.Wireless), unrelated(readback.Wireless))
+}
+
+func persistedWLANSectionsMatch(candidate wlanCandidate, readback map[string]mutationOptions, stationSections map[string]bool) bool {
 	persisted := make(map[string]wlanInstance)
-	for name, section := range readback.Wireless {
-		if section.value(".type") == "wifi-iface" && section.value("ssid") == ssid {
-			instance, err := managedWLANInstance(name, section, ssid, readback.Wireless)
+	for name, section := range readback {
+		if section.value(".type") == "wifi-iface" && section.value("ssid") == candidate.ssid {
+			instance, err := managedWLANInstance(name, section, candidate.ssid, readback)
 			if err != nil {
 				return false
 			}
@@ -472,13 +572,12 @@ func persistedWLANMatches(candidate wlanCandidate, readback mutationConfigState,
 	if !reflect.DeepEqual(candidate.desired, persisted) {
 		return false
 	}
-	stationSections := make(map[string]bool)
 	for _, current := range candidate.current {
 		for vid := range current.vlans {
 			name := credentialVLANSection(current.section, vid)
 			stationSections[name] = true
 			if candidate.desired[current.radio].vlans[vid] == "" {
-				if _, exists := readback.Wireless[name]; exists {
+				if _, exists := readback[name]; exists {
 					return false
 				}
 			}
@@ -487,7 +586,7 @@ func persistedWLANMatches(candidate wlanCandidate, readback mutationConfigState,
 			name := stationSection(current.section, i)
 			stationSections[name] = true
 			if i >= len(candidate.desired[current.radio].keys) {
-				if _, exists := readback.Wireless[name]; exists {
+				if _, exists := readback[name]; exists {
 					return false
 				}
 			}
@@ -503,28 +602,15 @@ func persistedWLANMatches(candidate wlanCandidate, readback mutationConfigState,
 	}
 	for radio, current := range candidate.current {
 		if _, keep := candidate.desired[radio]; !keep {
-			if _, exists := readback.Wireless[current.section]; exists {
+			if _, exists := readback[current.section]; exists {
 				return false
 			}
 		}
 	}
-	// Ignoring the section index permits ordinary index shifts after a delete.
-	// The native transaction independently checks the full staged/committed UCI.
-	unrelated := func(config map[string]mutationOptions) map[string]mutationOptions {
-		out := make(map[string]mutationOptions)
-		for name, options := range config {
-			if !stationSections[name] && (options.value(".type") != "wifi-iface" || options.value("ssid") != ssid) {
-				copy := maps.Clone(options)
-				delete(copy, ".index")
-				out[name] = copy
-			}
-		}
-		return out
-	}
-	return reflect.DeepEqual(unrelated(candidate.config.Wireless), unrelated(readback.Wireless))
+	return true
 }
 
-func (d *Device) verifyWLANRuntime(ctx context.Context, candidate wlanCandidate, ssid string) bool {
+func (d *Device) verifyWLANRuntime(ctx context.Context, native wlanCandidate, targets []wlanCandidate) bool {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(400 * time.Millisecond)
@@ -534,10 +620,9 @@ func (d *Device) verifyWLANRuntime(ctx context.Context, candidate wlanCandidate,
 		if err != nil {
 			return false
 		}
-		if runtimeHasWLAN(runtime, candidate.desired, ssid) && runtimePreserved(candidate, runtime, ssid) &&
-			d.verifyRuntimeStationFiles(ctx, runtime, candidate) {
-			for _, before := range candidate.attachments {
-				now, err := d.resolveVLAN(ctx, candidate.config.Network, before.network, before.vlan)
+		if d.runtimeWLANsMatch(ctx, native.runtime, runtime, targets) {
+			for _, before := range native.attachments {
+				now, err := d.resolveVLAN(ctx, native.config.Network, before.network, before.vlan)
 				if err != nil || now != before {
 					return false
 				}
@@ -551,6 +636,22 @@ func (d *Device) verifyWLANRuntime(ctx context.Context, candidate wlanCandidate,
 		}
 	}
 	return false
+}
+
+func (d *Device) runtimeWLANsMatch(ctx context.Context, baseline, runtime mutationRuntimeState, targets []wlanCandidate) bool {
+	ssids := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		ssids[target.ssid] = true
+		if !runtimeHasWLAN(runtime, target.desired, target.ssid) ||
+			!runtimeRemovedWLANsAbsent(target, runtime) ||
+			!d.verifyRuntimeStationFiles(ctx, runtime, target) {
+			return false
+		}
+	}
+	// For grouped changes, also reject unrelated WLANs that became active
+	// during the reload.
+	return runtimePreserved(baseline, runtime, ssids) &&
+		(len(targets) == 1 || runtimePreserved(runtime, baseline, ssids))
 }
 
 func (d *Device) verifyRuntimeStationFiles(ctx context.Context, runtime mutationRuntimeState, candidate wlanCandidate) bool {

@@ -1,11 +1,13 @@
 package switchcli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/display"
+	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 type portAdvisory struct {
@@ -28,6 +30,24 @@ func forcePortAdvisory(port string) portAdvisory {
 		Message: "Force permits a description-only write on the management uplink.",
 		Ports:   []string{port},
 	}
+}
+
+func withPortWarnings(ctx context.Context, force bool, warn func(portAdvisory)) context.Context {
+	return switches.WithPortProtection(ctx, switches.PortProtectionOptions{
+		Force: force,
+		Warn: func(ports []string, forced bool) {
+			warning := portAdvisory{
+				Code:    "protected_port_change",
+				Message: "This change adds tagged VLAN membership on ports reserved by the switch profile.",
+				Ports:   ports,
+			}
+			if forced {
+				warning.Code = "protected_port_override"
+				warning.Message = "Force permits a change on protected ports that may interrupt management access."
+			}
+			warn(warning)
+		},
+	})
 }
 
 func printLivePortWarning(out io.Writer, ports []string) {

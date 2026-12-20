@@ -32,6 +32,15 @@ idle `radio1` already operating at 5180 MHz. Network reloads may interrupt
 wireless clients. See [ADR 0005](../adr/0005-openwrt-wireless-qualification.md)
 for exact evidence and constraints.
 
+The [API configuration session](api-v1.md#configuration-sessions) is
+fixture-qualified on the exact GL-MT6000 profile above. It can group
+create/update/delete operations on distinct managed single-credential WLANs
+in one guarded native transaction. Qualified PPSK operations are supported
+as individual session steps in a one-step commit. Grouped PPSK, repeated
+SSID edits, in-place single-credential replacement, and radio changes
+remain outside session coverage. Advertised as `change_set_write` on the
+qualified profile; hardware qualification of grouped commits remains open.
+
 ## Omada standalone
 
 | Model | Emulator build | Fixture-only operations |

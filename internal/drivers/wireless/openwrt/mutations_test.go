@@ -310,11 +310,12 @@ func (f *mutationFixture) payload() []wlanEdit {
 	if strings.Contains(f.writeCommand, mutationFixtureKey) || strings.Contains(f.writeCommand, "commit network") {
 		f.t.Fatal("transaction contains a cleartext key or a wired commit")
 	}
-	_, payload, start := strings.Cut(f.writeCommand, "2>/dev/null || exit 1\n")
+	_, heredoc, start := strings.Cut(f.writeCommand, "<<'WIFICTL_PAYLOAD'")
+	_, payload, header := strings.Cut(heredoc, "\n")
 	payload, _, end := strings.Cut(payload, "\nWIFICTL_PAYLOAD\n")
 	body, err := base64.StdEncoding.DecodeString(payload)
 	var edits []wlanEdit
-	if !start || !end || err != nil || json.Unmarshal(body, &edits) != nil {
+	if !start || !header || !end || err != nil || json.Unmarshal(body, &edits) != nil {
 		f.t.Fatal("could not recover typed delta from transaction stdin")
 	}
 	return edits

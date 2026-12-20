@@ -3,10 +3,13 @@ package switchcli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -287,6 +290,103 @@ func TestEOSSessionStagesAndCommitsFromConfigurationMode(t *testing.T) {
 	}
 	if err := c.execute(ctx, []string{"commit"}); err != nil || c.configuring || c.pending() || plan.applies != 1 {
 		t.Fatalf("commit: configuring=%t, pending=%t, applies=%d, error=%v", c.configuring, c.pending(), plan.applies, err)
+	}
+}
+
+func TestConfigureTerminalAppliesEachCommandToRunningState(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	c := console{out: &out}
+	defer c.disconnect()
+	ctx := t.Context()
+	execute := func(command string) {
+		t.Helper()
+		if err := c.execute(ctx, strings.Fields(command)); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	vlanName := func(id int) string {
+		t.Helper()
+		rows, err := c.device.VLAN.VLANs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				return row.Name
+			}
+		}
+		return ""
+	}
+	execute("connect " + (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String())
+	execute("configure terminal")
+	execute("vlan 42")
+	if got := vlanName(42); got != "VLAN0042" {
+		t.Fatalf("vlan 42 did not create the running VLAN immediately: %q", got)
+	}
+	for _, name := range []string{"lab", "guest"} {
+		execute("name " + name)
+		if got := vlanName(42); got != name || c.pending() {
+			t.Fatalf("name %s: running name %q, pending %t", name, got, c.pending())
+		}
+	}
+	execute("exit")
+	if !c.configuring || c.configMode != "" {
+		t.Fatalf("exit should return from VLAN mode to global configuration: %q", c.prompt())
+	}
+	execute("no vlan 42")
+	if got := vlanName(42); got != "" {
+		t.Fatalf("no vlan did not delete the running VLAN immediately: %q", got)
+	}
+	if err := c.execute(ctx, strings.Fields("no vlan 20")); !errors.Is(err, switches.ErrConflict) ||
+		vlanName(20) == "" || c.pending() {
+		t.Fatalf("protected VLAN deletion: %v, running name %q, pending %t", err, vlanName(20), c.pending())
+	}
+	execute("interface 1/0/7")
+	for _, pvid := range []int{30, 20} {
+		execute(fmt.Sprintf("switchport pvid %d", pvid))
+		rows, err := c.device.PortVLAN.PortVLANs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(rows, func(row switches.PortVLAN) bool {
+			return row.Port == "1/0/7" && row.PVID == pvid
+		}) {
+			t.Fatalf("running configuration has no port 1/0/7 with PVID %d: %v", pvid, rows)
+		}
+	}
+	execute("exit")
+	execute("vlan 30")
+	execute("end")
+	if got := vlanName(30); got != "test" || c.configuring || c.pending() {
+		t.Fatalf("entering and leaving an existing VLAN changed it: %q, prompt %q", got, c.prompt())
+	}
+}
+
+func TestConfigureTerminalAppliesFromShellInputWithoutCommit(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	in, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if _, err := in.WriteString("configure terminal\nvlan 30\nname LabLive\nshow vlan\nend\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	err = run(t.Context(), []string{"shell", "connect", fixture}, in, &out, &stderr)
+	if err != nil || !strings.Contains(out.String(), "LabLive") {
+		t.Fatalf("shell did not read back live configuration before end: %v\n%s\n%s", err, &out, &stderr)
 	}
 }
 

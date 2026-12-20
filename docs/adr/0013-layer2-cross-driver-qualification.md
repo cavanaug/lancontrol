@@ -83,10 +83,23 @@ mutations were tested against fixtures.
 
 Flash save is a separate operation from running-state commit. The matched
 TEG-3284WS stock UI starts an asynchronous `sysConfig` save and polls
-`configOperStatus`. The existing startup export verifies the model marker
-and checksum of an image, but cannot compare its configuration with the
-running state or tie that image to a new save. A command receipt or a
-previously valid image is insufficient to qualify `write memory`.
+`configOperStatus`. The quick-save UI targets `configCurrStartUpConfigID`,
+the slot used for the current boot. The
+[configuration UI](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-5ffc870e.e1ff26fc.js)
+reports `configStartUpConfigID` separately as the slot selected for the next
+boot. The existing startup export reads the current-boot slot and verifies
+the image's model marker and checksum. It does not establish which slot will
+boot next or whether that slot contains the intended running configuration.
+Qualifying `write memory` requires reading both selectors and verifying
+the intended settings in the next-boot image. A mismatch between selectors
+must block a save until that case is qualified.
+
+The matched TRENDnet UI also has a separate
+[Reboot view](https://www.trendnet.com/emulators/TEG-3284WS_v1/htmlpages/static/js/chunk-2d0dea3e.565bb96d.js).
+Its Normal option sends `sysReboot` with `rebRestart` set to `"1"`; the same
+view has two distinct factory-reset options. This is UI evidence only. A
+reboot capability still needs to establish that the same unit returned
+after a fresh boot and that the intended configuration survived.
 
 ## Family coverage and gaps
 

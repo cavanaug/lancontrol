@@ -28,6 +28,7 @@ func (d *device) bindWrites(conn *switches.Connection) {
 	if d.mac != "" {
 		conn.VLANWrite, conn.InterfaceWrite = d, d
 		conn.IGMPConfigWrite = d
+		conn.ChangeSet = d
 		conn.BindStagedEdits()
 	}
 }
@@ -69,12 +70,25 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 	if err != nil {
 		return switches.Result{}, err
 	}
+	steps, value, err := d.planWrite(before, request)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	after, err := d.runSteps(ctx, before, steps, apply)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	return switches.Result{Changed: len(steps) != 0, Before: value(before), After: value(after)}, nil
+}
+
+func (d *device) planWrite(before state, request switches.Mutation) ([]writeStep, func(state) any, error) {
 	var steps []writeStep
 	var value func(state) any
+	var err error
 	switch request.Resource {
 	case "vlan":
 		if request.VLAN == nil || !validVLAN(request.VLAN.ID) {
-			return switches.Result{}, switches.ErrInvalidRequest
+			return nil, nil, switches.ErrInvalidRequest
 		}
 		id := request.VLAN.ID
 		steps, err = before.planVLAN(request.Action, *request.VLAN)
@@ -86,11 +100,11 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 		}
 	case "interface":
 		if request.Action != "update" || request.Interface == nil {
-			return switches.Result{}, switches.ErrInvalidRequest
+			return nil, nil, switches.ErrInvalidRequest
 		}
 		index, indexErr := portIndex(request.Interface.Port, len(before.ports))
 		if indexErr != nil {
-			return switches.Result{}, indexErr
+			return nil, nil, indexErr
 		}
 		steps, err = before.planInterface(index, *request.Interface)
 		value = func(s state) any {
@@ -98,16 +112,9 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 			return switches.InterfaceFromPort(port.portVLAN(index), port.status(index, d.profile.omadaV2))
 		}
 	default:
-		return switches.Result{}, switches.ErrUnsupported
+		return nil, nil, switches.ErrUnsupported
 	}
-	if err != nil {
-		return switches.Result{}, err
-	}
-	after, err := d.runSteps(ctx, before, steps, apply)
-	if err != nil {
-		return switches.Result{}, err
-	}
-	return switches.Result{Changed: len(steps) != 0, Before: value(before), After: value(after)}, nil
+	return steps, value, err
 }
 
 func (d *device) writeState(ctx context.Context) (state, error) {

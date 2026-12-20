@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strconv"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/cavanaug/switchctl/internal/apisession"
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/wireless"
@@ -24,20 +26,32 @@ const usage = `Usage:
   wifictl --version
   wifictl [shell] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
-  wifictl api {device|capabilities|wlans|radios|clients|neighbors|survey} --host HOST
-  wifictl api scan --host HOST -X POST --radio RADIO
-  wifictl api RESOURCE --host HOST -X {POST|PATCH|DELETE} --input - {--dry-run|--apply} < request.json
-  wifictl api {device|capabilities|wlans|radios} --replay DIRECTORY
+  wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey} --host HOST
+  wifictl api POST /scan --host HOST --radio RADIO
+  wifictl api METHOD /RESOURCE --host HOST {--dry-run|--apply} [--data-file FILE|-]
+  wifictl api GET /{device|capabilities|wlans|radios} --replay DIRECTORY
+  wifictl api openapi
+  wifictl api session --host HOST [--username USER]
 
 Shell tables default to pretty on a terminal; use --output simple for classic tables.
 One-shot command tables default to simple.
 
-Use POST to create, PATCH to update, and DELETE to delete. Writable resources
-are wlans, radios, and wlans/credentials. -X is short for --method.
-RESOURCE and the method must match the mutation JSON. Reads default to GET.
+Writes: POST /wlans; PATCH or DELETE /wlans/{ssid};
+        PATCH /wlans/{ssid}/credentials; PATCH /radios/{id}.
+Percent-encode the exact identifier as one path segment. Supply a JSON body
+with --data-file FILE, --data-file - (stdin), or -d/--data JSON. DELETE takes
+no body. Use stdin or a protected file for WLAN passphrases.
 OpenWrt uses ssh://[USER@]HOST[:PORT] or a bare host, with a known host key.
 An optional --username overrides the default SSH username.
-An explicit scan also requires --radio RADIO.
+Use GET /capabilities (legacy: api capabilities) to check profile support.
+
+Legacy aliases:
+  wifictl api RESOURCE --host HOST
+  wifictl api scan --host HOST -X POST --radio RADIO
+  wifictl api RESOURCE --host HOST -X METHOD --input - {--dry-run|--apply} < request.json
+  wifictl api --host HOST {--dry-run|--apply} < request.json
+
+Use wifictl api openapi to export the complete contract offline.
 `
 
 type Target struct {
@@ -50,9 +64,16 @@ type CLI struct {
 }
 
 type envelope struct {
-	Version int               `json:"api_version"`
-	Data    any               `json:"data,omitempty"`
-	Error   *wireless.Failure `json:"error,omitempty"`
+	Version int         `json:"api_version"`
+	Data    any         `json:"data,omitempty"`
+	Error   *apiFailure `json:"error,omitempty"`
+}
+
+type apiFailure struct {
+	*wireless.Failure
+	Reason            string   `json:"reason,omitempty"`
+	AffectedResources []string `json:"affected_resources,omitempty"`
+	SuggestedReadback []string `json:"suggested_readback,omitempty"`
 }
 
 func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
@@ -62,8 +83,10 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 	}
 	if len(args) == 0 || asksHelp(args) || len(args) == 1 && args[0] == "help" ||
 		args[0] == "api" && (asksHelp(args[1:]) ||
-			len(args) == 3 && !strings.HasPrefix(args[1], "-") && asksHelp(args[2:])) {
-		fmt.Fprint(out, usage)
+			len(args) == 3 && !strings.HasPrefix(args[1], "-") && asksHelp(args[2:]) ||
+			len(args) == 4 && validMethod(strings.ToUpper(args[1])) && strings.HasPrefix(args[2], "/") && asksHelp(args[3:])) {
+		fmt.Fprint(out, usage+apisession.Example("wifictl", "ap.example",
+			`{"op":"stage","method":"delete","path":"/wlans/Old%20Guest"}`))
 		return 0
 	}
 	if len(args) == 1 && args[0] == "--version" {
@@ -86,19 +109,19 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 		fmt.Fprintln(stderr, "wifictl: unknown subcommand; see --help")
 		return 1
 	}
+	if len(args) > 1 && args[1] == "session" {
+		return c.runAPISession(ctx, args[2:], in, out)
+	}
+	if len(args) == 2 && args[1] == "openapi" {
+		return humanStatus(stderr, writeOpenAPI(out))
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	data, err := c.execute(ctx, args[1:], in)
 	reply := envelope{Version: 1, Data: data}
 	if err != nil {
 		reply.Data = nil
-		if !errors.As(err, &reply.Error) {
-			reply.Error = &wireless.Failure{Code: "unavailable", Message: "wireless operation failed"}
-		} else if change, ok := data.(wireless.Change); ok && change.Resource != "" && reply.Error.Code == "apply_uncertain" {
-			failure := *reply.Error
-			failure.Change = &change
-			reply.Error = &failure
-		}
+		reply.Error = oneShotFailure(err)
 	}
 	if json.NewEncoder(out).Encode(reply) != nil || err != nil {
 		return 1
@@ -111,12 +134,19 @@ func asksHelp(args []string) bool {
 }
 
 func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, error) {
-	var operation string
+	var operation, method, path string
 	if len(args) != 0 && !strings.HasPrefix(args[0], "-") {
 		operation, args = args[0], args[1:]
+		if candidate := strings.ToUpper(operation); validMethod(candidate) {
+			if len(args) == 0 || !strings.HasPrefix(args[0], "/") {
+				return nil, invalid("expected an absolute resource path after the method")
+			}
+			method, path, args = candidate, args[0], args[1:]
+			operation = strings.TrimPrefix(path, "/")
+		}
 	}
 	var target Target
-	var radio, method, input string
+	var radio, input, inline, dataFile string
 	flags := flag.NewFlagSet("api", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Func("host", "one management endpoint", singleValue(&target.Host))
@@ -126,6 +156,9 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	flags.Func("method", "request method", singleValue(&method))
 	flags.Func("X", "request method", singleValue(&method))
 	flags.Func("input", "read a mutation from stdin with -", singleValue(&input))
+	flags.Func("data", "inline JSON request body", singleValue(&inline))
+	flags.Func("d", "inline JSON request body", singleValue(&inline))
+	flags.Func("data-file", "read a JSON request body from a file or stdin with -", singleValue(&dataFile))
 	preview := flags.Bool("dry-run", false, "preview without applying")
 	apply := flags.Bool("apply", false, "apply a change")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (target.Host == "") == (target.Replay == "") ||
@@ -133,18 +166,23 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 		return nil, invalid("provide exactly one of --host or --replay and valid flags")
 	}
 	var mutation wireless.Mutation
-	if method != "" && method != "GET" && method != "POST" && method != "PATCH" && method != "DELETE" {
+	if method != "" && !validMethod(method) {
 		return nil, invalid("method must be GET, POST, PATCH, or DELETE")
 	}
-	if operation == "scan" && (method != "" && method != "POST" || input != "") {
+	canonical := path != ""
+	if canonical && input != "" || !canonical && (inline != "" || dataFile != "") || inline != "" && dataFile != "" {
+		return nil, invalid("use one request body source appropriate to the invocation")
+	}
+	hasBody := input != "" || inline != "" || dataFile != ""
+	if operation == "scan" && (method != "" && method != "POST" || hasBody) {
 		return nil, invalid("scan uses POST with --radio and does not accept an input body")
 	}
 	routedWrite := operation != "scan" && method != "" && method != "GET"
-	if routedWrite && (input != "-" || !validWriteResource(operation)) {
+	if !canonical && routedWrite && (input != "-" || !validLegacyWriteResource(operation)) {
 		return nil, invalid("writes require a writable resource and --input -")
 	}
-	if !routedWrite && (input != "" || method == "GET" && operation == "") {
-		return nil, invalid("GET requires a readable resource and does not use --input")
+	if !routedWrite && (hasBody || method == "GET" && operation == "") {
+		return nil, invalid("GET requires a readable resource and does not accept a body")
 	}
 	if (operation == "scan") != (radio != "") {
 		return nil, invalid("only scan accepts --radio, and it requires an explicit radio")
@@ -157,11 +195,19 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 			return nil, wireless.Unsupported("local Omada replay supports reads only")
 		}
 		var err error
-		mutation, err = readMutation(ctx, in)
+		if canonical {
+			mutation, err = readRoutedMutation(ctx, method, path, in, inline, dataFile)
+		} else {
+			var body []byte
+			body, err = readMutationBody(ctx, in)
+			if err == nil {
+				mutation, err = decodeMutationBody(body)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
-		if routedWrite && !matchesWirelessRoute(operation, method, mutation) {
+		if !canonical && routedWrite && !matchesLegacyMutationRoute(operation, method, mutation) {
 			return nil, invalid("resource and method must match the mutation document")
 		}
 		operation = ""
@@ -184,16 +230,120 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 		return nil, err
 	}
 	if operation == "" {
-		return runMutation(ctx, backend, capabilities, mutation, *apply)
+		change, err := runMutation(ctx, backend, capabilities, mutation, *apply)
+		if err != nil {
+			failure := oneShotFailure(err)
+			if failure.Code == "conflict" {
+				failure.AffectedResources, failure.SuggestedReadback = mutationReadback(mutation)
+				if failure.Reason == "radio_not_idle" {
+					failure.SuggestedReadback = append(failure.SuggestedReadback, "/clients")
+				}
+			}
+			if failure.Code == "apply_uncertain" && change.Resource != "" {
+				details := *failure.Failure
+				details.Change = &change
+				failure.Failure = &details
+			}
+			return nil, failure
+		}
+		return change, nil
 	}
-	return runRead(ctx, backend, operation, radio, capabilities)
+	data, err := runRead(ctx, backend, operation, radio, capabilities)
+	if err != nil && operation == "scan" {
+		failure := oneShotFailure(err)
+		if failure.Code == "conflict" {
+			failure.AffectedResources = []string{wirelessResourcePath("/radios", radio)}
+			failure.SuggestedReadback = []string{"/radios", "/clients"}
+		}
+		return nil, failure
+	}
+	return data, err
 }
 
-func validWriteResource(resource string) bool {
+func validMethod(method string) bool {
+	return method == "GET" || method == "POST" || method == "PATCH" || method == "DELETE"
+}
+
+func oneShotFailure(err error) *apiFailure {
+	var failure *apiFailure
+	if errors.As(err, &failure) {
+		return failure
+	}
+	var detail *wireless.Failure
+	if !errors.As(err, &detail) {
+		detail = &wireless.Failure{Code: "unavailable", Message: "wireless operation failed"}
+	}
+	failure = &apiFailure{Failure: detail}
+	if detail.Code == "conflict" {
+		failure.Reason = detail.ConflictReason
+		if failure.Reason == "" {
+			failure.Reason = "state_conflict"
+		}
+	}
+	return failure
+}
+
+func mutationReadback(mutation wireless.Mutation) ([]string, []string) {
+	collection, id := "/wlans", mutation.SSID
+	switch mutation.Operation {
+	case wireless.CreateWLAN:
+		id = mutation.WLAN.SSID
+	case wireless.UpdateRadio:
+		collection, id = "/radios", mutation.Radio.ID
+	}
+	resource := wirelessResourcePath(collection, id)
+	if mutation.Operation == wireless.RotateWLAN {
+		resource += "/credentials"
+	}
+	return []string{resource}, []string{collection}
+}
+
+func wirelessResourcePath(collection, id string) string {
+	segment := url.PathEscape(id)
+	if segment == "." || segment == ".." {
+		segment = strings.ReplaceAll(segment, ".", "%2E")
+	}
+	return collection + "/" + segment
+}
+
+func readRoutedMutation(ctx context.Context, method, path string, in io.Reader, inline, dataFile string) (wireless.Mutation, error) {
+	route, id, err := findWirelessMutationRoute(method, path)
+	if err != nil {
+		return wireless.Mutation{}, err
+	}
+	hasBody := inline != "" || dataFile != ""
+	if (route.payload != "") != hasBody {
+		return wireless.Mutation{}, invalid("request body must match the mutation route")
+	}
+	if !hasBody {
+		return route.mutation(id, nil)
+	}
+	if inline != "" {
+		in = strings.NewReader(inline)
+	} else if dataFile != "-" {
+		info, err := os.Stat(dataFile)
+		if err != nil || !info.Mode().IsRegular() {
+			return wireless.Mutation{}, invalid("request data file must be a regular file")
+		}
+		file, err := os.Open(dataFile)
+		if err != nil {
+			return wireless.Mutation{}, invalid("could not open request data file")
+		}
+		defer file.Close()
+		in = file
+	}
+	body, err := readMutationBody(ctx, in)
+	if err != nil {
+		return wireless.Mutation{}, err
+	}
+	return route.mutation(id, body)
+}
+
+func validLegacyWriteResource(resource string) bool {
 	return resource == "wlans" || resource == "radios" || resource == "wlans/credentials"
 }
 
-func matchesWirelessRoute(resource, method string, mutation wireless.Mutation) bool {
+func matchesLegacyMutationRoute(resource, method string, mutation wireless.Mutation) bool {
 	switch mutation.Operation {
 	case wireless.CreateWLAN:
 		return resource == "wlans" && method == "POST"
@@ -233,35 +383,47 @@ func invalid(message string) error {
 	return &wireless.Failure{Code: "invalid_request", Message: message}
 }
 
-func readMutation(ctx context.Context, in io.Reader) (wireless.Mutation, error) {
+func readMutationBody(ctx context.Context, in io.Reader) ([]byte, error) {
 	type result struct {
-		mutation wireless.Mutation
-		err      error
+		body []byte
+		err  error
 	}
 	done := make(chan result, 1)
 	// Stdin may be a pipe whose producer never closes it. The command can
 	// return on cancellation even if this read is still waiting for EOF.
 	go func() {
-		mutation, err := decodeMutation(in)
-		done <- result{mutation, err}
+		body, err := readBoundedMutationBody(in)
+		done <- result{body, err}
 	}()
 	select {
 	case decoded := <-done:
 		if ctx.Err() == nil {
-			return decoded.mutation, decoded.err
+			return decoded.body, decoded.err
 		}
 	case <-ctx.Done():
 	}
-	return wireless.Mutation{}, wireless.Unavailable("canceled while reading wireless mutation")
+	return nil, wireless.Unavailable("canceled while reading wireless mutation")
 }
 
-func decodeMutation(in io.Reader) (wireless.Mutation, error) {
-	var mutation wireless.Mutation
+func readBoundedMutationBody(in io.Reader) ([]byte, error) {
+	if in == nil {
+		return nil, invalid("missing mutation input")
+	}
 	body, err := io.ReadAll(io.LimitReader(in, maxRequest+1))
 	if err != nil || len(body) > maxRequest {
-		return mutation, invalid("could not read mutation or input exceeds 1 MiB")
+		return nil, invalid("could not read mutation or input exceeds 1 MiB")
 	}
-	if !utf8.Valid(body) || !validUnicodeEscapes(body) || checkJSONValue(json.NewDecoder(bytes.NewReader(body)), 0) != nil {
+	return body, nil
+}
+
+func validMutationJSON(body []byte) bool {
+	return utf8.Valid(body) && apisession.ValidUnicodeEscapes(body) &&
+		checkJSONValue(json.NewDecoder(bytes.NewReader(body)), 0) == nil
+}
+
+func decodeMutationBody(body []byte) (wireless.Mutation, error) {
+	var mutation wireless.Mutation
+	if !validMutationJSON(body) {
 		return mutation, invalid("invalid wireless mutation JSON")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -273,39 +435,6 @@ func decodeMutation(in io.Reader) (wireless.Mutation, error) {
 		return mutation, invalid("provide exactly one mutation document")
 	}
 	return mutation, mutation.Validate()
-}
-
-// Reject lone UTF-16 surrogates before encoding/json can replace them with
-// U+FFFD and change the identity of an exact SSID.
-func validUnicodeEscapes(body []byte) bool {
-	for i := 0; i+1 < len(body); i++ {
-		if body[i] != '\\' {
-			continue
-		}
-		i++
-		if body[i] != 'u' || i+5 > len(body) {
-			continue
-		}
-		code, err := strconv.ParseUint(string(body[i+1:i+5]), 16, 16)
-		if err != nil {
-			return false
-		}
-		i += 4
-		if code >= 0xdc00 && code <= 0xdfff {
-			return false
-		}
-		if code >= 0xd800 && code <= 0xdbff {
-			if i+7 > len(body) || body[i+1] != '\\' || body[i+2] != 'u' {
-				return false
-			}
-			low, err := strconv.ParseUint(string(body[i+3:i+7]), 16, 16)
-			if err != nil || low < 0xdc00 || low > 0xdfff {
-				return false
-			}
-			i += 6
-		}
-	}
-	return true
 }
 
 // encoding/json otherwise permits duplicate members and treats null fields

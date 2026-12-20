@@ -13,6 +13,16 @@ configuration changes, enable/disable controls, and preview-only operations.
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
 
+Set `SWITCHCTL_USERNAME` for the default login in the shell and one-shot
+commands. An explicit username in `connect HOST USERNAME`, the `--username`
+flag for `switchctl command`, or an SSH URL takes precedence.
+Set `SWITCHCTL_PASSWORD` for password-authenticated web connections.
+
+On stock TRENDnet TEG-3284WS, adding tagged membership to a protected port
+that isn't already in the VLAN raises a warning. Other VLAN or port changes
+on listed ports require `commit --force` or `switchctl command --force`.
+Use `--force` on the preview as well to check the same operation.
+
 ### Table output
 
 The shell defaults to `pretty` on a terminal, with bordered tables,
@@ -88,12 +98,12 @@ dense` shows the configured and active members.
 
 | Task | Typical Cisco IOS / IOS XE | switchctl's EOS subset |
 | --- | --- | --- |
-| Start editing | `configure terminal` edits the running configuration. | `configure session [NAME]` stages edits without changing the switch. |
-| Review pending edits | Ordinary configuration mode has no candidate diff. | `show session-config diffs` displays what the draft would change. |
-| Apply or discard | Edits take effect as you enter them; `end` leaves configuration mode. | `commit` applies from within the session; `abort` discards the draft. Leaving a configuration submode does not apply anything. |
+| Start editing | `configure terminal` edits the running configuration. | `configure terminal` applies supported commands immediately; `configure session [NAME]` stages edits. |
+| Review pending edits | Ordinary configuration mode has no candidate diff. | In a configuration session, `show session-config diffs` displays what the draft would change. |
+| Apply or discard | Edits take effect as you enter them; `end` leaves configuration mode. | In live configuration, each command applies immediately. In a named session, `commit` applies and `abort` discards the draft. |
 | Assign a management IPv4 address | On the management interface, use `ip address 192.0.2.10 255.255.255.0`. | Stage `ip address 192.0.2.10/24` or `ip address dhcp` on the management interface. IPv4 changes are preview-only. |
 | Set a static management gateway | On a Layer 2 Catalyst with IP routing disabled, use `ip default-gateway 192.0.2.1`. | Stage `ip route 0.0.0.0/0 192.0.2.1`. DNS uses the familiar `ip name-server` spelling. |
-| Save across a reboot | `copy running-config startup-config` saves the running configuration. | `commit` applies and verifies running state. Persistence depends on the switch; switchctl does not currently expose a separate save command. |
+| Save across a reboot | `copy running-config startup-config` saves the running configuration. | Live edits and session commits apply to running state. Persistence depends on the switch; switchctl does not currently expose a separate save command. |
 
 See the [EOS configuration-session guide](https://www.arista.com/en/um-eos/eos-configuration-sessions-overview),
 the [EOS IPv4 reference](https://www.arista.com/en/um-eos/eos-ipv4), and the
@@ -117,9 +127,11 @@ for the native workflows.
   is lost.
 - **Connection and invocation are switchctl commands.** `connect`,
   `disconnect`, and options such as `--host` belong to switchctl. The shell
-  and `switchctl command` run the same configuration commands in order.
-  `commit --dry-run` checks live state without writing; in a one-shot block,
-  use `switchctl command --dry-run` with the normal final `commit`.
+  runs live commands immediately in `configure terminal`, including when
+  reading commands from stdin. `switchctl command` accepts one-shot writes
+  and staged `configure session` blocks. `commit --dry-run` checks live
+  state without writing; in a one-shot session block, use
+  `switchctl command --dry-run` with the normal final `commit`.
   Use `switchctl shell --verified-only`, `switchctl --verified-only connect HOST`,
   or `switchctl command --verified-only --host HOST ...` to exclude draft
   profiles and local replay.
@@ -141,7 +153,25 @@ for the native workflows.
   resumes the draft. The default session name is `switchctl`.
 - **VLAN creation follows the profile's requirements.** If the device
   requires a VLAN name, add `name NAME` in VLAN configuration mode before
-  committing a new `vlan ID`.
+  committing a new `vlan ID` in a configuration session. In
+  `configure terminal`, `vlan ID` creates a missing VLAN immediately, using
+  an EOS-style default name such as `VLAN0042` when the driver needs a name.
+
+### Editing running configuration directly
+
+```text
+configure terminal
+vlan 42
+ name Guest
+exit
+end
+```
+
+`vlan 42` creates the VLAN if it is missing, and `name Guest` renames it
+immediately. `exit` returns from the VLAN submode to global configuration;
+`end` leaves configuration mode. Use `configure session` if you want to
+review a draft, preview the change, or explicitly override a supported
+port protection with `commit --force`.
 
 ## Management IPv4 on GS308T web
 
@@ -386,9 +416,7 @@ The TL-SG108E supports the one-shot commands `vlan dot1q enable` and
 `vlan dot1q disable`. See the [802.1Q mode prerequisites](automation.md#tp-link-vlan-and-interface-writes)
 before changing the switch-wide mode.
 
-The shell still accepts the old staged `configure terminal` workflow, which
-requires `end` before `commit`. This differs from immediate live editing
-under the same command in IOS and EOS. The old `show pending` command and
-one-shot shortcuts such as `vlan rename ID NAME` still work. `tagged ports`,
+`show pending` still displays a staged draft. One-shot shortcuts such as
+`vlan rename ID NAME` still work. `tagged ports`,
 `untagged ports`, `switchport pvid`, and `switchport accept-frame` are
 switchctl extensions for profiles that expose those controls.

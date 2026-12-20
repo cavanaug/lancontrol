@@ -26,25 +26,39 @@ Examples use documentation addresses. Substitute only a management target
 you are authorized to read or change.
 
 ```text
-switchctl api get /RESOURCE --host HOST [--username USER] [--allow-http] [--verified-only]
-switchctl api {post|patch} /RESOURCE --host HOST {--dry-run|--apply} {-d JSON|--data JSON|--data-file FILE_OR_DASH}
-switchctl api delete /RESOURCE/ID --host HOST {--dry-run|--apply}
+switchctl api get /RESOURCE TARGET
+switchctl api {post|patch} /RESOURCE TARGET MODE BODY
+switchctl api delete /RESOURCE/ID TARGET MODE
+
+TARGET  --host HOST [--username USER] [--allow-http] [--verified-only]
+MODE    --dry-run | --apply
+BODY    -d JSON | --data JSON | --data-file FILE
 ```
+
+`api` comes immediately after `switchctl`. Put all API request options
+after the method and resource path, in any order. See `switchctl --help`
+for program and shell options, or `switchctl command --help` for one-shot
+command options. Each one-shot write targets one resource. Use an
+[API session](#configuration-sessions) to stage multiple resources on
+a qualified profile.
 
 - Use explicit `get` for reads, `post` to create, `patch` to change
   supplied settings, and `delete` to remove the resource selected by the path.
-  Connection flags follow the resource path and work with every method.
-  Each mutation requires exactly one of `--dry-run` or `--apply`;
+  **Target and connection** options work with every method; `--host` is
+  required.
+- **Mutation controls** apply to writes. Use exactly one of `--dry-run` or `--apply`;
   [management IPv4](#management-ipv4) is preview-only. `get` accepts neither
   mutation flags nor data.
-- For `post` and `patch`, send one JSON object (UTF-8, up to 64 KiB).
+- A **request body** is required for `post` and `patch`. Send one JSON object
+  (UTF-8, up to 64 KiB).
   `-d` and `--data` take it as one argument; `--data-file FILE` reads a file
   and `--data-file -` reads stdin. Supply exactly one data option.
   `delete` is bodyless: omit all data options.
 - For password-authenticated profiles, inject `SWITCHCTL_PASSWORD` into the
   child environment from a secret store. There are no API prompts. Supply
-  `--username` for profiles that require it. Keep passwords, session tokens,
-  and credential-bearing data out of argv, URLs, request JSON and logs.
+  `--username` or set `SWITCHCTL_USERNAME` for profiles that require a
+  username. `--username` overrides the environment. Keep passwords, session
+  tokens, and credential-bearing data out of argv, URLs, request JSON and logs.
   API errors report sanitized messages rather than raw device failures.
 - A web target is a bare hostname or IP address, optionally with a port, or
   an HTTP(S) origin with no credentials, path beyond `/`, query, or fragment.
@@ -56,7 +70,8 @@ switchctl api delete /RESOURCE/ID --host HOST {--dry-run|--apply}
   `--allow-http` forces HTTP for bare hosts.
 - OpenWrt DSA uses `ssh://[USER@]HOST[:PORT][/BRIDGE]`. The local `ssh` executable
   must be able to log in with a key and verify the server against a known host
-  key. The user defaults to `root`; `--username` can also set it. Bridge
+  key. A URL username or `--username` takes precedence over `SWITCHCTL_USERNAME`.
+  If no username is supplied, the SSH login defaults to `root`. Bridge
   selection is required when more than one VLAN-filtering DSA bridge qualifies.
   Use `get /snapshot`, `get /device`, `get /vlans`, or `get /interfaces` for
   [OpenWrt DSA inventory](supported-devices.md#gl-mt6000).
@@ -85,7 +100,44 @@ the process exit separately. For human usage help, `switchctl api --help`
 prints text; `switchctl api openapi` prints the contract rather than a
 resource envelope.
 
-### Updating an existing caller
+## Configuration sessions
+
+`switchctl api session --host HOST` opens a JSON Lines session for one
+target. Send one request ending in a newline and read its response before
+sending the next. The offline OpenAPI export describes session framing,
+messages, and limits under `x-switchctl-transport.session`.
+
+`stage` takes the same typed method, path, and body as a one-shot
+VLAN, interface, or syslog mutation and returns a step number.
+`unstage` removes a step. `preview`
+checks the combined draft without writing. Use `commit` directly, or
+pass the `preview_id` returned by `preview` to require its baseline to
+still match. A successful commit clears the draft and keeps the session
+open. `exit` or EOF discards only pending changes; it does not undo writes.
+Run `switchctl api session --help` for a copyable example that reads the
+returned preview ID and asks for confirmation before committing.
+
+Try a dependent VLAN and PVID change locally from a source checkout:
+
+```sh
+fixture="jetstream-fixture://$PWD/internal/drivers/switching/tplinkjetstream/testdata/sg2008"
+switchctl api session --host "$fixture" <<'JSONL'
+{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"Guest","untagged_ports":["1/0/7"]}}
+{"op":"stage","method":"patch","path":"/interfaces/1%2F0%2F7","body":{"pvid":42}}
+{"op":"commit"}
+{"op":"exit"}
+JSONL
+```
+
+Callers should check each response even when the process exits successfully.
+If a write was attempted and the commit stops, the response reports earlier
+verified steps, uncertain steps, and untouched steps. The session then accepts
+`exit`; reread live state before starting another session. A commit can use
+multiple native writes and can partially apply. On attempted steps,
+`persistence.save_mode` describes firmware behavior: `automatic`,
+`separate_save`, or `unknown`. A verified step confirms the running change.
+
+## Updating an existing caller
 
 This API replaces the flat commands and stdin mutation envelope. Both
 contracts used `"api_version": 1` in responses, so use the executable's
@@ -171,6 +223,12 @@ or require acknowledgement and can accompany `apply_uncertain`.
 | `conflict` | Running state, a safety guard, or a competing apply prevented the change. Reread and resolve the conflict. |
 | `unavailable` | Connection, authentication, or a required device read/probe failed. Diagnose before continuing. |
 | `apply_uncertain` | At least one native write was attempted. `error.outcome` is `"unknown"`. Reread running state before proceeding. |
+
+One-shot `conflict` responses can include a machine-readable `reason`,
+`affected_resources`, and `suggested_readback`. For example, `vlan_in_use_as_pvid`
+can identify both the VLAN and a dependent interface. `state_conflict` means
+the driver did not identify a more specific cause. Use `GET` on the suggested
+paths on the same switch before trying another write.
 
 For example:
 
@@ -417,8 +475,10 @@ switchctl api delete /vlans/42 --host 192.0.2.10 --username admin --dry-run
    verified running result (or `null` after deletion). Compare the result
    with the approved intent, then reread affected inventory, including other
    VLANs or interfaces implicated by a membership change. The result only
-   describes the requested row. Changes are to running configuration; the
-   API does not save to flash.
+   describes the requested row. Some firmware saves automatically on apply.
+   API success verifies running state and does not confirm that the changes
+   will survive a reboot. See [save and reboot qualification](supported-devices.md#save-and-reboot-qualification)
+   for profile-specific evidence.
 
 Example: preview removing the tagged members from VLAN 42 on a qualified
 TRENDnet switch. In this example port `7` is the only tagged member and
@@ -621,9 +681,16 @@ or `get /snapshot` to check what the connected device exposes.
   1–32 printable ASCII characters; interface descriptions are 0–32.
   LAG configuration and frame-admission writes are unsupported.
 - Changed operations validate the startup image and fresh running state.
-  Affected ports must have a known link state and cannot be any of the
-  protected ports `1`, `24`, `25`, `26`, or `28`. Direct physical-port
-  writes also exclude LAG members.
+  Affected ports must have a known link state. The stock TEG-3284WS profile
+  treats ports `1`, `24`, `25`, `26`, and `28` as potentially carrying
+  management traffic. Adding tagged membership on a port that isn't already
+  a member of that VLAN raises `protected_port_change` and can proceed.
+  Other changes on these ports require `--force` on each preview or apply
+  and raise `protected_port_override`. The profile advertises
+  `port_protection_force` in `get /capabilities`.
+  The override covers the port list only; it does not bypass LAG, live-state,
+  management VLAN binding, or PVID checks. If a write cuts off readback,
+  the result is `apply_uncertain`.
 - VLAN 1 cannot be renamed or deleted. A VLAN cannot be deleted while in
   use as a PVID or bound to an IP interface. You cannot remove a port's
   untagged membership in its current PVID VLAN. To set a PVID, the target
@@ -752,12 +819,21 @@ spaces. Set untagged membership in the destination VLAN before changing a
 PVID. Move the PVID before removing the port's untagged membership in its
 old VLAN.
 
-A membership-only update to an existing static VLAN can add or remove a
-tagged logical interface `l1`–`l8`. The LAG must already have at least two
-configured physical members with known link states.
-Use `show port-channel dense` or `api get /lags` to read configured and active members. This
-fixture-tested support is excluded by `--verified-only`. LAG membership
-configuration and logical-interface untagged or PVID writes are not supported.
+A VLAN create or a membership-only update to an existing static VLAN can
+include tagged logical interfaces `l1`–`l8`. Each LAG must already have at
+least two configured physical members with known link states. A create
+adds the VLAN first, then rechecks the LAG and writes the VLAN membership.
+If the second step fails, the result is `apply_uncertain` and the new VLAN
+may exist without the requested membership.
+Use `show port-channel dense` or `api get /lags` to read configured and
+active members. Tagged LAG writes are fixture-tested and excluded by
+`--verified-only`. LAG configuration and logical-interface untagged or
+PVID writes are not supported.
+
+```sh
+switchctl api post /vlans --host 192.0.2.10 --dry-run \
+  -d '{"vlan_id":10,"name":"MGMT","tagged_ports":["g5","l2"]}'
+```
 
 A description-only interface update can set or clear the native description
 of `l1`–`l8`. The same 64-character description constraint applies. The

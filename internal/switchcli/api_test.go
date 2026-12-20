@@ -394,6 +394,7 @@ done`
 		}
 	})
 	t.Run("console prompt uses the SSH login and address", func(t *testing.T) {
+		t.Setenv("SWITCHCTL_USERNAME", "other-user")
 		c := console{out: io.Discard}
 		defer c.disconnect()
 		if err := c.openDevice(t.Context(), []string{"ssh://operator@192.0.2.10:2222/br-test"}); err != nil {
@@ -406,8 +407,23 @@ done`
 		if err := c.openDevice(t.Context(), []string{"ssh://192.0.2.10/br-test"}); err != nil {
 			t.Fatal(err)
 		}
+		if got := c.prompt(); got != "openwrt:other-user@192.0.2.10# " {
+			t.Fatalf("prompt with environment user = %q", got)
+		}
+		c.disconnect()
+		t.Setenv("SWITCHCTL_USERNAME", "")
+		if err := c.openDevice(t.Context(), []string{"ssh://192.0.2.10/br-test"}); err != nil {
+			t.Fatal(err)
+		}
 		if got := c.prompt(); got != "openwrt:root@192.0.2.10# " {
 			t.Fatalf("prompt with default user = %q", got)
+		}
+	})
+	t.Run("SSH URL username overrides the API environment", func(t *testing.T) {
+		t.Setenv("SWITCHCTL_USERNAME", "other-user")
+		envelope, _, err := callAPI(t, "get", "/device", "", "--host", "ssh://root@192.0.2.10/br-test")
+		if err != nil || envelope["data"] == nil {
+			t.Fatalf("API login with explicit SSH username: %v, %v", envelope, err)
 		}
 	})
 }
@@ -1031,6 +1047,99 @@ func TestAPITRENDnetInterfaceApplyReturnsActualReadback(t *testing.T) {
 	if readback["enabled"] != false || readback["link_up"] != true || readback["pvid"] != float64(1) || readback["description"] != "" {
 		t.Fatalf("expected verified values and actual link state, got %v", readback)
 	}
+}
+
+func TestAPITRENDnetProtectedPortAdvisoryAndForce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	fixture := newAPITRENDnet(t)
+	server := httptest.NewServer(fixture)
+	defer server.Close()
+	flags := []string{"--host", server.URL, "--username", "admin", "--verified-only"}
+	invoke := func(path, body string, options ...string) (map[string]any, error) {
+		t.Helper()
+		result, _, err := callAPI(t, "patch", path, "", append(append(flags, "-d", body), options...)...)
+		return result, err
+	}
+	expectWarning := func(response map[string]any, code string, ports ...any) {
+		t.Helper()
+		warnings, _ := response["warnings"].([]any)
+		for _, item := range warnings {
+			warning := item.(map[string]any)
+			if warning["code"] == code && reflect.DeepEqual(warning["ports"], ports) {
+				return
+			}
+		}
+		t.Fatalf("missing warning %q for %v: %v", code, ports, response)
+	}
+
+	const add = `{"tagged_ports":["7","24","28"]}`
+	preview, err := invoke("/vlans/42", add, "--dry-run")
+	if err != nil || fixture.writeCount() != 0 {
+		t.Fatalf("protected tagged additions should preview without force: %v, %v", preview, err)
+	}
+	expectAPIWrite(t, preview, true, true)
+	expectWarning(preview, "protected_port_change", "24", "28")
+	applied, err := invoke("/vlans/42", add, "--apply")
+	if err != nil || fixture.writeCount() != 1 {
+		t.Fatalf("tagged additions should be verified: %v, %v", applied, err)
+	}
+	expectWarning(applied, "protected_port_change", "24", "28")
+
+	const remove = `{"tagged_ports":["7"]}`
+	blocked, err := invoke("/vlans/42", remove, "--apply")
+	expectAPIError(t, "conflict", blocked, err)
+	detail := blocked["error"].(map[string]any)
+	if detail["reason"] != "protected_port" ||
+		!reflect.DeepEqual(detail["affected_resources"], []any{"/vlans/42", "/interfaces/24"}) ||
+		!reflect.DeepEqual(detail["suggested_readback"], []any{"/vlans/42", "/interfaces/24/vlan"}) {
+		t.Fatalf("protected port conflict lacks targeted readback: %v", detail)
+	}
+	forcedPreview, err := invoke("/vlans/42", remove, "--dry-run", "--force")
+	if err != nil || fixture.writeCount() != 1 {
+		t.Fatalf("forced removal should preview without writing: %v, %v", forcedPreview, err)
+	}
+	expectWarning(forcedPreview, "protected_port_override", "24", "28")
+	shutdown, err := invoke("/interfaces/24", `{"enabled":false}`, "--dry-run", "--force")
+	if err != nil || fixture.writeCount() != 1 {
+		t.Fatalf("forced shutdown should preview without writing: %v, %v", shutdown, err)
+	}
+	expectWarning(shutdown, "protected_port_override", "24")
+
+	pvid, err := invoke("/interfaces/24", `{"pvid":42}`, "--dry-run", "--force")
+	expectAPIError(t, "conflict", pvid, err)
+
+	for _, command := range [][]string{
+		{"vlan", "42", "tagged", "ports", "7"},
+		{"configure session fixture\nvlan 42\ntagged ports 7\nexit\ncommit"},
+	} {
+		var out, errOut bytes.Buffer
+		args := append([]string{"command", "--force", "--dry-run"}, flags...)
+		err := run(t.Context(), append(args, command...), os.Stdin, &out, &errOut)
+		if err != nil || fixture.writeCount() != 1 ||
+			!strings.Contains(out.String()+errOut.String(), "may interrupt management access. Ports: 24, 28") {
+			t.Fatalf("forced CLI preview for %q: %v, stdout %s, stderr %s", command, err, &out, &errOut)
+		}
+	}
+
+	fixture.mu.Lock()
+	fixture.ignoreWrite = true
+	fixture.mu.Unlock()
+	uncertain, err := invoke("/vlans/42", remove, "--apply", "--force")
+	expectAPIError(t, "apply_uncertain", uncertain, err)
+	expectWarning(uncertain, "protected_port_override", "24", "28")
+	if fixture.writeCount() != 2 {
+		t.Fatalf("expected one forced attempt, got %d total writes", fixture.writeCount())
+	}
+	fixture.mu.Lock()
+	fixture.ignoreWrite = false
+	fixture.mu.Unlock()
+	applied, err = invoke("/vlans/42", remove, "--apply", "--force")
+	if err != nil || fixture.writeCount() != 3 {
+		t.Fatalf("forced removal with verified readback: %v, %v", applied, err)
+	}
+	expectWarning(applied, "protected_port_override", "24", "28")
+	expectAPIWrite(t, applied, false, true)
 }
 
 func TestAPITRENDnetConflictAndAbsentVLAN(t *testing.T) {

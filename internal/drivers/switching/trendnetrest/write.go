@@ -109,13 +109,26 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 	if err != nil {
 		return switches.Result{}, err
 	}
+	steps, value, forceUplink, err := d.planConfigWrite(before, req)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	after, err := d.applySteps(ctx, before, steps, apply, forceUplink)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	return switches.Result{Changed: len(steps) != 0, Before: value(before), After: value(after)}, nil
+}
+
+func (d *device) planConfigWrite(before writeState, req switches.Mutation) ([]writeStep, func(writeState) any, bool, error) {
 	var steps []writeStep
 	var value func(writeState) any
+	var err error
 	forceUplink := false
 	switch {
 	case req.Resource == "vlan" && req.VLAN != nil:
 		if err := req.VLAN.CheckBaseline(before.vlans[req.VLAN.ID].VLAN); err != nil {
-			return switches.Result{}, err
+			return nil, nil, false, err
 		}
 		steps, err = before.planVLAN(req.Action, *req.VLAN)
 		value = func(state writeState) any {
@@ -130,28 +143,31 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 		standaloneUplink := req.Interface.Port == before.managementUplink && !before.uplinkInLAG
 		if req.Interface.Force {
 			if !req.Interface.DescriptionOnly() {
-				return switches.Result{}, switches.ErrInvalidRequest
+				return nil, nil, false, switches.ErrInvalidRequest
 			}
 			if !forceSupported {
-				return switches.Result{}, switches.ErrUnsupported
+				return nil, nil, false, switches.ErrUnsupported
 			}
 			if !standaloneUplink {
-				return switches.Result{}, fmt.Errorf("%w: force requires a standalone management uplink", switches.ErrConflict)
+				return nil, nil, false, fmt.Errorf("%w: force requires a standalone management uplink", switches.ErrConflict)
 			}
 			forceUplink = true
 		}
 		row := before.ports[req.Interface.Port]
 		if expected := req.Interface.ExpectedDescription; expected != nil && (row.Description == nil || *row.Description != *expected) {
-			return switches.Result{}, fmt.Errorf("%w: staged port description changed; abort and restage", switches.ErrConflict)
+			return nil, nil, false, fmt.Errorf("%w: staged port description changed; abort and restage", switches.ErrConflict)
 		}
 		if err := req.Interface.CheckBaseline(switches.PortVLAN{
 			Port: row.ID, PVID: row.PVID, Admission: admissionModes[row.Admission], Isolated: row.Isolation,
 		}); err != nil {
-			return switches.Result{}, err
+			return nil, nil, false, err
 		}
 		steps, err = before.planPort(*req.Interface)
 		if err == nil && len(steps) != 0 && !forceUplink && req.Interface.DescriptionOnly() && standaloneUplink && forceSupported {
-			return switches.Result{}, fmt.Errorf("%w: a description change on management uplink %s requires force", switches.ErrConflict, req.Interface.Port)
+			return nil, nil, false, &switches.ConflictError{
+				Reason: switches.ConflictProtectedPort, Port: req.Interface.Port,
+				Message: fmt.Sprintf("a description change on management uplink %s requires force", req.Interface.Port),
+			}
 		}
 		value = func(state writeState) any {
 			row := state.ports[req.Interface.Port]
@@ -163,16 +179,9 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 			}
 		}
 	default:
-		return switches.Result{}, switches.ErrInvalidRequest
+		return nil, nil, false, switches.ErrInvalidRequest
 	}
-	if err != nil {
-		return switches.Result{}, err
-	}
-	after, err := d.applySteps(ctx, before, steps, apply, forceUplink)
-	if err != nil {
-		return switches.Result{}, err
-	}
-	return switches.Result{Changed: len(steps) != 0, Before: value(before), After: value(after)}, nil
+	return steps, value, forceUplink, err
 }
 
 func (d *device) checkWriteIdentity(ctx context.Context) error {

@@ -63,7 +63,7 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 			return switches.Result{}, switches.ErrInvalidRequest
 		}
 		if intent.Tagged != nil || intent.Untagged != nil {
-			desired, affected, err = before.planMembership(old, intent, false)
+			desired, affected, err = before.planMembership(old, intent, action == "create" && d.lagDraft)
 			if err != nil {
 				return switches.Result{}, err
 			}
@@ -97,7 +97,7 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 		}
 		for i, port := range before.ports {
 			if port.PVID == id {
-				return switches.Result{}, fmt.Errorf("%w: NETGEAR VLAN is in use as a PVID", switches.ErrConflict)
+				return switches.Result{}, &switches.ConflictError{Reason: switches.ConflictVLANInUseAsPVID, Port: port.Port, Message: "NETGEAR VLAN is in use as a PVID"}
 			}
 			if membershipSlot(old, port.Port) != "0" {
 				affected = append(affected, i)
@@ -112,13 +112,14 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 		return switches.Result{}, switches.ErrInvalidRequest
 	}
 	if id == 1 || id == 4089 || id == before.management {
-		return switches.Result{}, fmt.Errorf("%w: protected NETGEAR VLAN", switches.ErrConflict)
+		return switches.Result{}, &switches.ConflictError{Reason: switches.ConflictProtectedVLAN, Message: "protected NETGEAR VLAN"}
 	}
 	membership := intent
 	membership.Name = nil
 	if membershipChanged && old.Name == desired.Name && action == "update" {
-		return d.mutateMembership(ctx, membership, apply)
+		return d.mutateMembership(ctx, membership, apply, nil)
 	}
+	step := xuiStep{path: vlanConfigPath, after: after, form: vlanConfigurationForm(action, old, desired, before.vlans)}
 	if membershipChanged {
 		// The membership form for a newly created VLAN is only available
 		// after Add. Check the selector shape and port dependencies first.
@@ -126,21 +127,33 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 			if _, err := d.membershipView(ctx, 1); err != nil {
 				return switches.Result{}, err
 			}
-		} else if _, err := d.mutateMembership(ctx, membership, false); err != nil {
+			if hasLogicalMemberChange(affected) {
+				step.lags, err = d.LinkAggregation(ctx)
+				if err != nil {
+					return switches.Result{}, err
+				}
+			}
+		} else if _, err := d.mutateMembership(ctx, membership, false, nil); err != nil {
 			return switches.Result{}, err
 		}
 	}
-	step := xuiStep{path: vlanConfigPath, after: after, form: vlanConfigurationForm(action, old, desired, before.vlans)}
-	if _, err := d.runXUISteps(ctx, before, []xuiStep{step}, affected, apply); err != nil {
+	actual, err := d.runXUIStep(ctx, before, step, affected, apply)
+	if err != nil {
 		return switches.Result{}, err
 	}
 	if membershipChanged && apply {
 		// The initial step already checked the draft baseline and verified
 		// the new native state. Membership now works from that state.
 		membership.Expected = &after.vlans[after.vlanIndex(id)]
-		if _, err := d.mutateMembership(ctx, membership, true); err != nil {
+		var baseline *lagMembershipBaseline
+		if step.lags != nil {
+			baseline = &lagMembershipBaseline{state: actual, groups: step.lags}
+		}
+		verified, err := d.mutateMembership(ctx, membership, true, baseline)
+		if err != nil {
 			return switches.Result{}, fmt.Errorf("%w: NETGEAR VLAN membership step failed: %v", switches.ErrApplyUncertain, err)
 		}
+		result.After = verified.After
 	}
 	return result, nil
 }

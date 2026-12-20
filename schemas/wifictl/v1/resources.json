@@ -31,7 +31,8 @@
         "radio_write": {"type": "boolean"},
         "ppsk": {"type": "boolean"},
         "credential_vlan": {"type": "boolean"},
-        "rotate_credentials": {"type": "boolean"}
+        "rotate_credentials": {"type": "boolean"},
+        "change_set_write": {"type": "boolean"}
       }
     },
     "instance": {

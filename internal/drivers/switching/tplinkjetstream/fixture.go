@@ -74,6 +74,7 @@ func OpenFixture(ctx context.Context, directory string) (*switches.Connection, e
 	}
 	d.bindDiagnostics(conn)
 	conn.VLANWrite, conn.InterfaceWrite = &d.replay, &d.replay
+	conn.ChangeSet = &d.replay
 	conn.PortEdit = fixturePortEditor{session: d}
 	conn.BindStagedEdits()
 	return conn, nil

@@ -59,55 +59,66 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 	if err != nil {
 		return switches.Result{}, err
 	}
-	var plan writePlan
-	switch {
-	case req.Resource == "vlan" && req.VLAN != nil:
-		plan, err = d.planVLAN(baseline, req.Action, *req.VLAN)
-	case req.Resource == "interface" && req.Action == "update" && req.Interface != nil:
-		plan, err = d.planInterface(baseline, *req.Interface)
-	default:
-		err = switches.ErrInvalidRequest
-	}
+	plan, err := d.planMutation(baseline, req)
 	if err != nil {
 		return switches.Result{}, err
 	}
 	if !apply || !plan.result.Changed {
 		return plan.result, nil
 	}
-	fresh, err := d.readWriteState(ctx)
+	actual, err := d.applyWritePlan(ctx, baseline, plan)
 	if err != nil {
 		return switches.Result{}, err
-	}
-	if !baseline.sameConfig(fresh) {
-		return switches.Result{}, fmt.Errorf("%w: EdgeSmart state changed before apply", switches.ErrConflict)
-	}
-	if err := fresh.checkPortTrunks(plan.ports); err != nil {
-		return switches.Result{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return switches.Result{}, err
-	}
-	if _, err := d.request(ctx, http.MethodPost, plan.path, plan.form); err != nil {
-		return switches.Result{}, uncertain(err)
-	}
-	if err := d.checkIdentity(ctx); err != nil {
-		return switches.Result{}, uncertain(err)
-	}
-	actual, err := d.readWriteState(ctx)
-	if err != nil {
-		return switches.Result{}, uncertain(err)
-	}
-	if !plan.after.sameConfig(actual) {
-		return switches.Result{}, uncertain(fmt.Errorf("native readback did not match the EdgeSmart change for %s", plan.path))
-	}
-	if err := actual.checkPortTrunks(plan.ports); err != nil {
-		return switches.Result{}, uncertain(err)
 	}
 	if req.Resource == "interface" {
 		index := d.portIndex(req.Interface.Port)
 		plan.result.After = actual.managedInterface(index)
 	}
 	return plan.result, nil
+}
+
+func (d *device) planMutation(baseline writeState, req switches.Mutation) (writePlan, error) {
+	switch {
+	case req.Resource == "vlan" && req.VLAN != nil:
+		return d.planVLAN(baseline, req.Action, *req.VLAN)
+	case req.Resource == "interface" && req.Action == "update" && req.Interface != nil:
+		return d.planInterface(baseline, *req.Interface)
+	default:
+		return writePlan{}, switches.ErrInvalidRequest
+	}
+}
+
+func (d *device) applyWritePlan(ctx context.Context, baseline writeState, plan writePlan) (writeState, error) {
+	fresh, err := d.readWriteState(ctx)
+	if err != nil {
+		return writeState{}, err
+	}
+	if !baseline.sameConfig(fresh) {
+		return writeState{}, fmt.Errorf("%w: EdgeSmart state changed before apply", switches.ErrConflict)
+	}
+	if err := fresh.checkPortTrunks(plan.ports); err != nil {
+		return writeState{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return writeState{}, err
+	}
+	if _, err := d.request(ctx, http.MethodPost, plan.path, plan.form); err != nil {
+		return writeState{}, uncertain(err)
+	}
+	if err := d.checkIdentity(ctx); err != nil {
+		return writeState{}, uncertain(err)
+	}
+	actual, err := d.readWriteState(ctx)
+	if err != nil {
+		return writeState{}, uncertain(err)
+	}
+	if !plan.after.sameConfig(actual) {
+		return writeState{}, uncertain(fmt.Errorf("native readback did not match the EdgeSmart change for %s", plan.path))
+	}
+	if err := actual.checkPortTrunks(plan.ports); err != nil {
+		return writeState{}, uncertain(err)
+	}
+	return actual, nil
 }
 
 func uncertain(err error) error {

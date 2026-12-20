@@ -83,9 +83,36 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   Keep the command and its effects consistent across the shell and one-shot
   sessions.
 - [ ] Extend LAG write qualification to profiles beyond the existing REST
-  implementation. Qualify startup configuration saves separately.
-  Revisit timed commit only on devices that can roll back after the management
-  connection is lost.
+  implementation. Revisit timed commit only on devices that can roll back
+  after the management connection is lost.
+- [ ] Extend API change-set qualification across the remaining profiles and
+  operation combinations in the [switch matrix](docs/supported-devices.md#api-configuration-sessions)
+  and [wireless matrix](docs/wifictl/supported-devices.md). Verify native
+  batch readback on authorized hardware before promoting fixture-qualified
+  operations.
+
+## Switch save and reboot qualification
+
+- [ ] Track save, startup-state readback, software reboot, and power-loss
+  recovery in the [support matrix](docs/supported-devices.md#save-and-reboot-qualification)
+  for every switch driver and supported firmware profile. Implement reboot
+  across all switch drivers. Distinguish explicit saves from auto-persisting
+  changes. Mark verified firmware limitations `FW_Unsupported`; keep
+  qualification and implementation gaps open.
+- [ ] Expose `write memory`, `reboot`, and equivalent typed API actions only
+  where qualified. Save verifies the relevant configuration selected for
+  next boot; reboot verifies the same device returned with a fresh boot.
+  A lost response or unverifiable outcome after a request is attempted
+  must not trigger an automatic retry.
+- [ ] Use offline fixtures in CI for save and reboot: success, stale save
+  completion, wrong startup slot, unknown or mismatched startup state,
+  unchanged boot evidence, wrong identity on reconnect, and timeout.
+- [ ] For separately authorized lab tests, apply a reversible change, verify
+  it in running and startup state, reboot, and compare configured state on
+  the same device. Use the [offline snapshot comparator](docs/driver-development.md#4-verify-the-public-behavior-and-report-the-result)
+  for VLAN IDs, tagged/untagged membership, and port PVIDs. Use a separate
+  controlled power cycle to qualify recovery from power loss. Neither
+  test runs in default CI.
 
 ## Device qualification
 

@@ -74,7 +74,7 @@ func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([
 	if oldVLAN.PVID != vlan.PVID || oldVLAN.Admission != vlan.Admission {
 		indexVLAN := s.vlanIndex(vlan.PVID)
 		if indexVLAN < 0 || !slices.Contains(s.vlans[indexVLAN].Untagged, intent.Port) {
-			return nil, fmt.Errorf("%w: NETGEAR PVID requires an existing untagged membership on %s", switches.ErrConflict, intent.Port)
+			return nil, &switches.ConflictError{Reason: switches.ConflictPVIDMembership, VLAN: *intent.PVID, Message: fmt.Sprintf("NETGEAR PVID requires an existing untagged membership on %s", intent.Port)}
 		}
 		if !oldVLAN.membershipKnown || len(oldVLAN.dynamic) != 0 || len(oldVLAN.forbidden) != 0 {
 			return nil, fmt.Errorf("%w: NETGEAR port has dynamic, forbidden, or unverified VLANs", switches.ErrConflict)

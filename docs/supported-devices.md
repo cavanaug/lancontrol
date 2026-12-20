@@ -340,8 +340,55 @@ and `data.capabilities` in `switchctl api get /snapshot --host HOST`.
 restrictions, and response fields.
 
 Link aggregation configuration requires a qualified write profile. The shell
-and API do not save changes to flash. Use native backups for the device's
-file format or `switchctl api get /snapshot --host HOST` for portable inventory.
+and API do not expose a separate flash save or reboot command. Use native
+backups for the device's file format or
+`switchctl api get /snapshot --host HOST` for portable inventory.
+
+## API configuration sessions
+
+`change_set_write: true` means the selected profile supports at least one
+grouped write through [`api session`](automation.md#configuration-sessions).
+Network sessions below are fixture-qualified and excluded by
+`--verified-only`. Unsupported combinations are rejected before writes.
+Other profiles and operations remain open unless the firmware limitation
+has been verified.
+
+| Profile | Fixture-qualified change-set scope |
+| --- | --- |
+| OpenWrt DSA GL-MT6000 `25.12.6 r33311-981c978eff` | Create or delete a syslog destination, or replace one existing enabled destination in one guarded write. VLAN and interface changes are outside session coverage. |
+| TP-Link JetStream replay | VLAN and interface changes on the local in-memory replay. |
+| TP-Link TL-SG108E | VLAN changes and physical port PVID and admin state. |
+| TP-Link Easy Managed and Omada Agile | VLAN changes and physical port PVID and admin state on the eight listed draft profiles. |
+| TRENDnet EdgeSmart S50ES/S80ES | VLAN changes and physical port PVID and admin state. |
+| TRENDnet REST | VLAN and physical interface changes on profiles with a matched stock write bundle. Logical interface changes and force overrides are outside session coverage. |
+| TRENDnet RPC TEG-3284WS `1.00.003` / boot `2.00.001` | Distinct VLAN creates, updates and deletes. New untagged memberships and interface changes are outside session coverage. |
+| NETGEAR GS308T `1.0.5.12` | VLAN creates, renames, membership changes and deletes. Startup is unverified even though the firmware saves on VLAN Apply. |
+| NETGEAR GS324T `1.0.0.43` | Membership additions on existing static VLANs and standalone physical PVID changes. VLAN creation, LAG edits, and membership removal are outside session coverage. |
+| SODOLA SL-SWTGW218AS V1.1/V1.9 | VLAN and physical port VLAN changes; draft HRUI profiles remain open. |
+
+For AP profiles see [wireless device qualification](wifictl/supported-devices.md).
+
+## Save and reboot qualification
+
+Each row applies to the exact firmware profiles listed above. **Open** means
+evidence or implementation is incomplete. `FW_Unsupported` is reserved
+for capabilities verified absent on the exact firmware and reported as
+`unsupported` at runtime. No profile below has that designation for save or
+reboot. Power-loss recovery remains open for all network profiles.
+
+| Driver and profiles | Save and next-boot state | Normal reboot and fresh-boot evidence |
+| --- | --- | --- |
+| OpenWrt DSA — GL-MT6000 | **Open.** Stock syslog writes already commit and verify their UCI package. Startup VLAN/PVID reads still need to compare committed `/etc/config/network` on the persistent filesystem with running state. | **Open.** The [matched stock release](https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/) uses `system.reboot`. Fixtures can check the trusted SSH host key, board/build and factory MAC, and a changed kernel boot ID. |
+| NETGEAR web JSON — GS308T | **Open.** Stock `1.0.5.12` exports `/mnt/startup-config` as Text Configuration. VLAN and system metadata Apply invoke the same save routine as the standalone save handler. Qualify completion and decoded startup readback. | **Open.** The [stock reboot UI and vendor workflow](https://www.downloads.netgear.com/files/GDC/GS308T/GS308T_GS310TP_UM_EN.pdf#page=314) distinguish reboot from factory reset. Fixtures can check a fresh chassis serial, base MAC, and second-resolution uptime. |
+| NETGEAR legacy HTML — GS324T | **Open.** Stock `1.0.0.43` enables configuration autosave. The [vendor manual](https://www.downloads.netgear.com/files/GDC/GS324T/GS324T_GS324TP_GS348T_UM.pdf) documents the text `startup-config` export. Qualify persistence timing per write and the stock export transaction. | **Open.** Stock registers a normal reboot page separate from factory reset. The driver reads chassis serial; qualify the exact reboot form and authenticated base MAC and uptime readback. |
+| HRUI Smart-Web — SODOLA and Horaco | **Open.** The stock forms checked for the 215AS and Horaco drafts distinguish Save from Backup. The SODOLA 218AS backup decoder reads VLANs and PVIDs; the exported bytes have not been tied to the next boot or a particular save. | **Open.** The same draft stock forms distinguish Reboot from factory reset. The authenticated MAC can identify the unit; a fresh-boot signal is still needed. |
+| TRENDnet REST — 3102, 3524, and 7124 profiles | **Open.** Matched stock UI bundles include a separate save action. The current 3102WS backup path does not establish the selected next-boot configuration or its settings. | **Open.** Matched stock bundles distinguish normal reboot from reset and continuous-PoE reboot. Authenticated system status provides identity and uptime on the 3102WS. Builds with demo-only evidence still need exact stock qualification. |
+| TRENDnet RPC — 3284WS and 3182WS | **Open.** The UI has an asynchronous save. The current export reads the slot used at boot, which may differ from the next-boot slot. See [the slot and save evidence](adr/0013-layer2-cross-driver-qualification.md). | **Open.** Matched UI assets distinguish normal reboot from reset. Authenticated base MAC and centisecond uptime are candidates; the exact 3182WS stock transaction remains unverified. |
+| TRENDnet legacy RPC — 082WS, 284WS, and 524WS | **Open.** Demo assets describe async save and separate current/next selectors. Match the UI and startup image format to the exact stock profiles. | **Open.** Demo assets describe normal reboot and uptime. Verify the stock transaction and fresh-boot evidence for each model. |
+| TRENDnet EdgeSmart — S50ES and S80ES | **Open.** Matched stock assets distinguish save and binary backup. Save completion and next-boot image decoding remain unqualified. | **Open.** Matched stock assets distinguish normal reboot from reset; authenticated base MAC and uptime are candidates for reconnect verification. |
+| TP-Link Easy Smart — TL-SG108E | **Open.** The v4 release history describes autosave on Apply, and the exact stock build also has an explicit save form. Verify which writes persist and whether the export reflects the next boot. | **Open.** The stock normal reboot has a separate save checkbox. The authenticated base MAC identifies the unit; fresh-boot evidence is still needed. |
+| TP-Link Easy Managed and Omada Agile drafts | **Open.** All eight stock builds have a separate Save action and check for startup configuration before export. Qualify export freshness and decode the settings. | **Open.** The stock normal reboot polls a readiness response with no per-attempt identifier. Match the authenticated unit and obtain independent fresh-boot evidence. |
+| TP-Link JetStream family replays | **Replay only.** Vendor evidence distinguishes current, next, and fallback configuration files. There is no network opener or startup image fixture. | **Replay only.** Existing captures provide static uptime and identity, with no reboot transition. This is a transport boundary, not a firmware limitation. |
 
 ## Terraform and Ansible
 

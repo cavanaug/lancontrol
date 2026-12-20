@@ -101,7 +101,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	connection := &switches.Connection{
 		Session: d, Family: family, Draft: true, LoginUsername: username,
 		Services: switches.Services{
-			VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d, ManagementIPv4Plan: d, VLANWrite: d, InterfaceWrite: d,
+			VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d, ManagementIPv4Plan: d, VLANWrite: d, InterfaceWrite: d, ChangeSet: d,
 			Counters: d, MAC: d, STP: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			IGMP: d, IGMPConfigRead: d, IGMPConfigWrite: d, IGMPGroupsRead: d, MirroringRead: d, MirroringWrite: d,
 		},
