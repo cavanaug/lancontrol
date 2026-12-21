@@ -184,16 +184,15 @@ CI uses the same schema checker and dependency file.
 
 ## Releases
 
-The first release tag is `v0.2.0`. Use `vMAJOR.MINOR.PATCH` for later
-releases. Update `baseVersion` in `internal/switchcli/cli.go` to match the
-release tag.
-Development builds report that base version with `+dev`; tagged builds
-report the tag. A pushed version tag runs the same native test matrix and
-creates a draft GitHub release only if all three jobs pass. Review the
-draft and publish it manually. Review the release notes before publishing,
-including any changes to the supported firmware or JSON API.
+Update `internal/version/VERSION` to the next `vMAJOR.MINOR.PATCH` version
+before releasing. `switchctl`, `wifictl`, and `switchctl-snmpd` all report
+that version with `+dev` in development builds. Push a matching tag to
+build all three with the exact release version. CI creates one draft
+release after the native build and test jobs pass. Review the release notes
+and publish it manually.
 
-The draft includes the platform archives, the generated `switchctl-openapi.json`
+The draft includes platform archives for all three commands on Linux amd64,
+Linux arm64, and macOS arm64, the generated `switchctl-openapi.json`
 contract, a release `SHA256SUMS` file, and `switchctl-source.tar.gz` with the
 corresponding source and vendored Go dependencies. Each platform archive contains
 the binary, project license, and third-party notices. The separately

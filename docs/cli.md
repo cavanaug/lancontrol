@@ -17,6 +17,8 @@ Set `SWITCHCTL_USERNAME` for the default login in the shell and one-shot
 commands. An explicit username in `connect HOST USERNAME`, the `--username`
 flag for `switchctl command`, or an SSH URL takes precedence.
 Set `SWITCHCTL_PASSWORD` for password-authenticated web connections.
+See [Shared device inventory](device-inventory.md) for aliases and saved
+web passwords.
 
 On stock TRENDnet TEG-3284WS, adding tagged membership to a protected port
 that isn't already in the VLAN raises a warning. Other VLAN or port changes
@@ -78,10 +80,12 @@ Explicit HTTP(S), SSH, and replay targets do not use this cache.
 
 For bare-host shell and one-shot connections, a public LuCI landing page can
 identify an OpenWrt target before web authentication. The CLI switches to SSH
-using public-key authentication and a verified known host key; it verifies
-the OpenWrt board over that connection. An explicit scheme follows only that
-transport. Use `ssh://[USER@]HOST[:PORT][/BRIDGE]` when LuCI is unavailable
-or SSH needs a non-default port or bridge.
+using public-key authentication and a verified known host key. When it detects
+OpenWrt this way, the SSH login defaults to `root`; use the command's explicit
+username to select a different account. The CLI verifies the OpenWrt board over
+that connection. An explicit scheme follows only that transport. Use
+`ssh://[USER@]HOST[:PORT][/BRIDGE]` when LuCI is unavailable or SSH needs a
+non-default port or bridge.
 
 ## Coming from Cisco IOS or IOS XE
 

@@ -78,40 +78,44 @@ jobs:
           go vet -mod=readonly ./...
       - name: Run offline device and API tests
         run: go test -race -mod=readonly -count=1 ./...
-      - name: Build and smoke test switchctl
+      - name: Build all executables and check shared version
         env:
-          TARGET: ${{ matrix.target }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           mkdir -p dist
+          version=$(cat internal/version/VERSION)
+          version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$version" =~ $version_pattern ]]
           version_flags=()
           if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
-            version_flags=(-ldflags "-X main.version=$REF_NAME")
-          fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl ./cmd/switchctl
-          dist/switchctl --help
-          version_output=$(dist/switchctl --version </dev/null)
-          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
-            test "$version_output" = "switchctl $REF_NAME"
+            test "$REF_NAME" = "$version"
+            version_flags=(-ldflags "-X github.com/cavanaug/switchctl/internal/version.release=$version")
           else
-            [[ "$version_output" =~ ^switchctl\ v[0-9]+\.[0-9]+\.[0-9]+\+dev$ ]]
+            version="$version+dev"
           fi
+          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/ ./cmd/switchctl ./cmd/wifictl ./cmd/switchctl-snmpd
+          for name in switchctl wifictl switchctl-snmpd; do
+            test "$(dist/$name --version </dev/null)" = "$name $version"
+          done
+      - name: Smoke test switchctl
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          dist/switchctl --help
           status=0
           env -u SWITCHCTL_PASSWORD dist/switchctl api get /device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
           test "$status" = 1
           jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
             "$RUNNER_TEMP/switchctl-response.json"
           bash scripts/package-binary.sh dist/switchctl "$RUNNER_TEMP/switchctl-$TARGET.tar.gz"
-      - name: Build and smoke test wifictl
+      - name: Smoke test wifictl
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          binary="$RUNNER_TEMP/wifictl"
+          binary=dist/wifictl
           replay=internal/drivers/wireless/omada/testdata/eap773-v2
-          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$binary" ./cmd/wifictl
           "$binary" --help </dev/null
-          test "$("$binary" --version </dev/null)" = "wifictl v0.1.0+dev"
           status=0
           printf '%s\n' '{"api_version":2,"operation":"wlan.delete","ssid":"Fixture"}' |
             "$binary" api --host 192.0.2.10 --apply > "$RUNNER_TEMP/wifictl-response.json" || status=$?
@@ -124,24 +128,11 @@ jobs:
           printf 'show wlans\nexit\n' |
             "$binary" shell connect --replay "$replay" | grep -E '^fixture-5g[[:space:]]'
           bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/wifictl-$TARGET.tar.gz" wifictl
-      - name: Build and smoke test switchctl-snmpd
+      - name: Smoke test switchctl-snmpd
         env:
           TARGET: ${{ matrix.target }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
-          version_flags=()
-          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
-            version_flags=(-ldflags "-X main.version=$REF_NAME")
-          fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/switchctl-snmpd ./cmd/switchctl-snmpd
           dist/switchctl-snmpd --help </dev/null
-          version_output=$(dist/switchctl-snmpd --version </dev/null)
-          if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
-            test "$version_output" = "switchctl-snmpd $REF_NAME"
-          else
-            [[ "$version_output" =~ ^switchctl-snmpd\ v[0-9]+\.[0-9]+\.[0-9]+\+dev$ ]]
-          fi
           bash scripts/package-binary.sh dist/switchctl-snmpd "$RUNNER_TEMP/switchctl-snmpd-$TARGET.tar.gz" switchctl-snmpd
       - name: Validate OpenAPI and JSON contracts
         if: matrix.target == 'linux-amd64'
@@ -149,7 +140,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/api-schema-venv"
           python="$RUNNER_TEMP/api-schema-venv/bin/python"
           "$python" -m pip install -r scripts/requirements-api-schemas.txt
-          "$python" scripts/check-api-schemas.py dist/switchctl "$RUNNER_TEMP/wifictl"
+          "$python" scripts/check-api-schemas.py dist/switchctl dist/wifictl
       - name: Verify binary archives
         env:
           TARGET: ${{ matrix.target }}
@@ -188,9 +179,7 @@ jobs:
           name: switchctl-snmpd-${{ matrix.target }}
           path: ${{ runner.temp }}/switchctl-snmpd-${{ matrix.target }}.tar.gz
           if-no-files-found: error
-      # Keep wireless candidates out of tagged runs until hardware qualification.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: github.ref_type != 'tag'
         with:
           name: wifictl-${{ matrix.target }}
           path: ${{ runner.temp }}/wifictl-${{ matrix.target }}.tar.gz
@@ -223,21 +212,31 @@ jobs:
           go test -mod=readonly -count=1 -run 'TestRejectsTelnetTargetWithoutRequestingCredentials|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
             ./internal/drivers/switching ./internal/drivers/switching/trendnetrpc
       - name: Build and smoke test all executables
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          go build -mod=readonly -trimpath -o switchctl.exe ./cmd/switchctl
-          go build -mod=readonly -trimpath -o wifictl.exe ./cmd/wifictl
-          go build -mod=readonly -trimpath -o switchctl-snmpd.exe ./cmd/switchctl-snmpd
+          $version = (Get-Content -Raw internal/version/VERSION).Trim()
+          if ($version -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Invalid version in internal/version/VERSION'
+          }
+          $versionFlags = @()
+          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME.StartsWith('v')) {
+            if ($env:REF_NAME -cne $version) {
+              throw 'Release tag does not match internal/version/VERSION'
+            }
+            $versionFlags = @('-ldflags', "-X github.com/cavanaug/switchctl/internal/version.release=$version")
+          } else {
+            $version = "$version+dev"
+          }
+          foreach ($name in @('switchctl', 'wifictl', 'switchctl-snmpd')) {
+            go build -mod=readonly -trimpath @versionFlags -o "$name.exe" "./cmd/$name"
+            if ((& ".\$name.exe" --version) -cne "$name $version") {
+              throw "Unexpected $name version"
+            }
+          }
           .\switchctl-snmpd.exe --help
-          if ((.\switchctl-snmpd.exe --version) -notmatch '^switchctl-snmpd v\d+\.\d+\.\d+\+dev$') {
-            throw 'Unexpected switchctl-snmpd version'
-          }
-          if ((.\switchctl.exe --version) -notmatch '^switchctl v\d+\.\d+\.\d+\+dev$') {
-            throw 'Unexpected switchctl version'
-          }
-          if ((.\wifictl.exe --version) -notmatch '^wifictl v\d+\.\d+\.\d+\+dev$') {
-            throw 'Unexpected wifictl version'
-          }
           $replay = 'internal/drivers/wireless/omada/testdata/eap773-v2'
           $wlans = .\wifictl.exe api wlans --replay $replay | ConvertFrom-Json
           if ($wlans.api_version -ne 1 -or $wlans.data.Count -ne 3) {
@@ -251,7 +250,7 @@ jobs:
   release:
     name: Prepare a draft release
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -272,7 +271,6 @@ jobs:
           go-version-file: go.mod
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          pattern: switchctl-*
           path: dist
           merge-multiple: true
       - name: Prepare matching source and checksums
@@ -294,6 +292,7 @@ jobs:
             sha256sum switchctl-linux-amd64.tar.gz switchctl-linux-arm64.tar.gz \
               switchctl-darwin-arm64.tar.gz switchctl-snmpd-linux-amd64.tar.gz \
               switchctl-snmpd-linux-arm64.tar.gz switchctl-snmpd-darwin-arm64.tar.gz \
+              wifictl-linux-amd64.tar.gz wifictl-linux-arm64.tar.gz wifictl-darwin-arm64.tar.gz \
               switchctl-source.tar.gz switchctl-openapi.json > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
@@ -303,8 +302,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "switchctl $TAG" --generate-notes \
+            --title "lancontrol $TAG" --generate-notes \
             dist/switchctl-linux-amd64.tar.gz dist/switchctl-linux-arm64.tar.gz \
             dist/switchctl-darwin-arm64.tar.gz dist/switchctl-snmpd-linux-amd64.tar.gz \
             dist/switchctl-snmpd-linux-arm64.tar.gz dist/switchctl-snmpd-darwin-arm64.tar.gz \
+            dist/wifictl-linux-amd64.tar.gz dist/wifictl-linux-arm64.tar.gz dist/wifictl-darwin-arm64.tar.gz \
             dist/switchctl-source.tar.gz dist/switchctl-openapi.json dist/SHA256SUMS

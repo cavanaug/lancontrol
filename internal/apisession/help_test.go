@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -60,20 +61,25 @@ fixture() {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-c", fixture+"\n(\n"+script+"\n)", "example", tc.failedOp)
 			cmd.Stdin = strings.NewReader("commit\n")
+			tempDir := t.TempDir()
+			cmd.Env = append(cmd.Environ(), "TMPDIR="+tempDir)
 			var requests bytes.Buffer
 			cmd.Stderr = &requests
 			out, err := cmd.Output()
 			var exit *exec.ExitError
 			if tc.failedOp == "" {
 				if err != nil {
-					t.Fatalf("successful requests returned %v: %s", err, out)
+					t.Fatalf("successful requests returned %v: stdout %s; stderr %s", err, out, &requests)
 				}
 			} else if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
 				!bytes.Contains(out, []byte(tc.failedOp+"_failed")) {
-				t.Fatalf("failed request did not produce an error reply and status 1: %v: %s", err, out)
+				t.Fatalf("failed request did not produce an error reply and status 1: %v: stdout %s; stderr %s", err, out, &requests)
 			}
 			if got := strings.Join(strings.Fields(requests.String()), " "); got != tc.requests {
 				t.Fatalf("requests: %q, want %q", got, tc.requests)
+			}
+			if entries, err := os.ReadDir(tempDir); err != nil || len(entries) != 0 {
+				t.Fatalf("session temporary files were not cleaned up: %v, %v", entries, err)
 			}
 		})
 	}

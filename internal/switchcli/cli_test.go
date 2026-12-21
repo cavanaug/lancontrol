@@ -6,18 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/version"
 )
 
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) error {
-	return runWithVersion(ctx, args, in, out, errOut, DevVersion)
+	return runWithVersion(ctx, args, in, out, errOut, version.Current())
 }
 
 type testReadOnlySwitch struct{}
@@ -106,7 +110,7 @@ func TestShowVLANLeavesMissingNameBlank(t *testing.T) {
 func TestVersionExitsWithoutStdin(t *testing.T) {
 	var out, stderr bytes.Buffer
 	err := run(context.Background(), []string{"--version"}, nil, &out, &stderr)
-	if err != nil || out.String() != "switchctl "+baseVersion+"+dev\n" || stderr.Len() != 0 {
+	if err != nil || out.String() != "switchctl "+version.Current()+"\n" || stderr.Len() != 0 {
 		t.Fatalf("--version: stdout %q, stderr %q, error %v", out.String(), stderr.String(), err)
 	}
 }
@@ -143,6 +147,55 @@ func TestDefaultAndExplicitShell(t *testing.T) {
 		in.Close()
 		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") || strings.Contains(out.String(), "switchctl#") {
 			t.Fatalf("%v did not start the shell: output %q, stderr %q, error %v", args, out.String(), stderr.String(), err)
+		}
+	}
+}
+
+func TestAutoDetectedOpenWrtIgnoresWebUsername(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses an executable shell fixture")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `<a href="/cgi-bin/luci/">LuCI - Lua Configuration Interface</a>`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "username")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SWITCHCTL_USERNAME", "web-admin")
+	t.Setenv("FIXTURE_SSH_USER", capture)
+	const ssh = `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -l ]; then
+    printf '%s' "$2" > "$FIXTURE_SSH_USER"
+    exit 1
+  fi
+  shift
+done
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := strings.TrimPrefix(server.URL, "http://")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{target}, "root"},
+		{[]string{target, "another-user"}, "another-user"},
+	} {
+		c := console{}
+		if err := c.openDevice(t.Context(), tc.args); err == nil {
+			t.Fatal("SSH fixture should end the connection after capturing the login")
+		}
+		got, err := os.ReadFile(capture)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("SSH login name = %q, want %q (%v)", got, tc.want, err)
 		}
 	}
 }

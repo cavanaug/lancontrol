@@ -10,6 +10,7 @@ Tab completion, command history, and Emacs/Vi editing with `switchctl`.
 Use `?` to see commands for the current mode and profile, and `exit` or `quit`
 to leave the shell.
 See [shell command history](../cli.md#shell-command-history) for search keys.
+Use `wifictl devices` to list [shared device aliases](../device-inventory.md).
 
 The shell defaults to [pretty tables](../cli.md#table-output) on a terminal.
 Use `wifictl shell --output simple` for the classic layout. One-shot `command`

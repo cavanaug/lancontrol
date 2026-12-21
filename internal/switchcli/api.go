@@ -16,6 +16,7 @@ import (
 	"github.com/cavanaug/switchctl/internal/apisession"
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/switchclient"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
@@ -175,7 +176,10 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 			return nil, err
 		}
 	}
-	options.config = apiCredentials(options.config)
+	options.config, err = apiCredentials(ctx, options.config)
+	if err != nil {
+		return nil, err
+	}
 	if options.config.Password == "" && switching.RequiresPassword(options.config.Host) {
 		return nil, invalidAPI("set SWITCHCTL_PASSWORD in the environment")
 	}
@@ -255,12 +259,25 @@ func mutationConflict(err error, route apiRoute, id string, request switchclient
 	return failure
 }
 
-func apiCredentials(config switchclient.Config) switchclient.Config {
+func apiCredentials(ctx context.Context, config switchclient.Config) (switchclient.Config, error) {
+	target, err := inventory.Resolve(config.Host)
+	if err != nil {
+		return switchclient.Config{}, invalidAPI(err.Error())
+	}
+	config.Host, config.Username = target.Endpoint(config.Username)
 	if config.Username == "" {
 		config.Username = usernameFromEnvironment(config.Host)
 	}
-	config.Password = os.Getenv("SWITCHCTL_PASSWORD")
-	return config
+	if switching.RequiresPassword(config.Host) {
+		config.Password, err = target.Password(ctx)
+		if err != nil {
+			return switchclient.Config{}, invalidAPI(err.Error())
+		}
+	}
+	if config.Password == "" {
+		config.Password = os.Getenv("SWITCHCTL_PASSWORD")
+	}
+	return config, nil
 }
 
 type apiOptions struct {

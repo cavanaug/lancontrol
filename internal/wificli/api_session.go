@@ -87,6 +87,12 @@ func (c CLI) runAPISession(ctx context.Context, args []string, in io.Reader, out
 		})
 		return 1
 	}
+	resolved, err := target.target.resolve()
+	if err != nil {
+		_ = json.NewEncoder(out).Encode(envelope{Version: 1, Error: oneShotFailure(err)})
+		return 1
+	}
+	target.target = resolved
 	defer func() {
 		if target.backend != nil {
 			target.backend.Close()

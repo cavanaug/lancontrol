@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,6 +49,16 @@ func TestUsernameEnvironmentWebLogin(t *testing.T) {
 	}))
 	defer server.Close()
 
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	if err := os.Mkdir(filepath.Join(config, "lancontrol"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := fmt.Sprintf("devices:\n  lab:\n    host: %s\n    username: fixture-admin\n  override:\n    host: %s\n    username: other-user\n", server.URL, server.URL)
+	if err := os.WriteFile(filepath.Join(config, "lancontrol", "config.yaml"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -58,10 +69,13 @@ func TestUsernameEnvironmentWebLogin(t *testing.T) {
 		{"shell explicit override", []string{"connect", server.URL, "fixture-admin"}},
 		{"command explicit override", []string{"command", "--host", server.URL, "--username", "fixture-admin", "show", "version"}},
 		{"api explicit override", []string{"api", "get", "/device", "--host", server.URL, "--username", "fixture-admin"}},
+		{"shell alias override", []string{"connect", "override", "fixture-admin"}},
+		{"command alias", []string{"command", "--host", "lab", "show", "version"}},
+		{"api alias override", []string{"api", "get", "/device", "--host", "override", "--username", "fixture-admin"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user := "fixture-admin"
-			if strings.Contains(tc.name, "override") {
+			if strings.Contains(tc.name, "override") || strings.Contains(tc.name, "alias") {
 				user = "other-user"
 			}
 			t.Setenv("SWITCHCTL_USERNAME", user)

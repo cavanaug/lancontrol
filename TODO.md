@@ -96,6 +96,24 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   batch readback on authorized hardware before promoting fixture-qualified
   operations.
 
+## Shared device inventory
+
+- [x] Add `$XDG_CONFIG_HOME/lancontrol/config.yaml`, defaulting to
+  `~/.config/lancontrol/config.yaml`, for `switchctl` and `wifictl`.
+  Map device aliases to a host or explicit transport URL and an optional
+  username. Resolve aliases through the existing `connect` and `--host`
+  entry points, and offer them in console completion. Explicit username
+  arguments take precedence; direct-host commands keep their existing behavior.
+- [x] Keep web passwords inline as individually encrypted `password` fields
+  using SOPS — https://github.com/getsops/sops. Listing aliases and connecting
+  over SSH should work without decryption; SSH continues to use keys and
+  known host keys. For a web login that needs a saved password, take the
+  target and credentials from the same SOPS-verified config held in memory.
+  Never write or log decrypted passwords.
+- [x] Exercise alias and direct-host resolution, username precedence, and
+  decryption failure with offline fixtures. Leave `switchctl-snmpd` and its
+  configuration outside this work.
+
 ## Switch save and reboot qualification
 
 - [ ] Complete [boot selection qualification](docs/supported-devices.md#boot-selection-qualification)

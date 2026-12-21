@@ -1,12 +1,13 @@
 package switchcli
 
 import (
+	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 func (c *console) complete(line []rune, cursor int) ([][]rune, int) {
-	return shellio.Complete(c.completionCommands(), line, cursor)
+	return shellio.Complete(inventory.CompleteConnect(c.completionCommands(), line, cursor), line, cursor)
 }
 
 func (c *console) completionCommands() []string {

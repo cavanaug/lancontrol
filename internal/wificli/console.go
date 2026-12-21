@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/cavanaug/switchctl/internal/display"
+	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
@@ -78,7 +79,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 	defer s.disconnect()
 	// The editor needs the original terminal file for line editing.
 	editor, err := shellio.Open(in, out, stderr, "wifictl", vi, func(line []rune, cursor int) ([][]rune, int) {
-		return shellio.Complete(s.commands(), line, cursor)
+		return shellio.Complete(inventory.CompleteConnect(s.commands(), line, cursor), line, cursor)
 	})
 	if err != nil {
 		return err
@@ -207,6 +208,10 @@ func (s *console) connect(ctx context.Context, target Target) error {
 	}
 	if s.cli.Connect == nil {
 		return wireless.Unavailable("no wireless connector is configured")
+	}
+	target, err := target.resolve()
+	if err != nil {
+		return err
 	}
 	if s.backend != nil {
 		s.disconnect()

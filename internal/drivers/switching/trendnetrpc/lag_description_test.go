@@ -125,7 +125,6 @@ func TestLAGDescriptionReportsUncertainWhenSecondWriteFails(t *testing.T) {
 }
 
 func Test3182LAGDescription(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	f := new3182LAGDescriptionFixture(t)
 	conn := f.open(t, false)
 	if !conn.Draft || conn.InterfaceDescRead == nil || conn.LogicalDescEdit == nil {
@@ -212,7 +211,6 @@ func Test3182LAGDescriptionDiscoveryGuards(t *testing.T) {
 }
 
 func Test3182LAGDescriptionRechecksNativeShape(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	f := new3182LAGDescriptionFixture(t)
 	update := f.applyLayer2
 	f.applyLayer2 = func(fields map[string]string) bool {
@@ -262,6 +260,8 @@ func new3182LAGDescriptionFixture(t *testing.T) *rstpFixture {
 
 func newLAGDescriptionFixture(t *testing.T, left, right string) *rstpFixture {
 	t.Helper()
+	// Other packages' loopback fixtures share the same IP-based write lock.
+	t.Setenv("HOME", t.TempDir())
 	f := newRSTPFixture(t)
 	f.lagMode, f.lagMembers = "3", "60:00:00:00:00:00:00:00"
 	f.portDescriptions = map[int]string{2: left, 3: right}

@@ -84,8 +84,8 @@ and require the OpenWrt host key to be trusted in `known_hosts`.
 For local JetStream replay, use a drive-qualified URL such as
 `jetstream-fixture:///C:/captures/sg2008`.
 
-Run `./switchctl --version` to check the CLI build. Release binaries report
-their release tag; local builds report `dev` by default.
+Use `--version` to check the build. All three commands share one version:
+release binaries report the release tag, and local builds append `+dev`.
 
 Run `./switchctl` (or `./switchctl shell`) to start the interactive shell,
 then enter `connect 192.0.2.10` at the prompt. The address is a

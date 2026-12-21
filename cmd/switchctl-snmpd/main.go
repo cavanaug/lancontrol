@@ -14,10 +14,8 @@ import (
 
 	"github.com/cavanaug/switchctl/internal/snmpadapter/config"
 	"github.com/cavanaug/switchctl/internal/snmpdaemon"
+	"github.com/cavanaug/switchctl/internal/version"
 )
-
-// Release builds set version to the release tag with -ldflags.
-var version = "v0.1.0+dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -44,7 +42,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Fprintf(stdout, "switchctl-snmpd %s\n", version)
+		fmt.Fprintf(stdout, "switchctl-snmpd %s\n", version.Current())
 		return 0
 	}
 	if *path == "" {

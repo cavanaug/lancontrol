@@ -16,15 +16,12 @@ import (
 
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
-const baseVersion = "v0.4.7"
-
-// DevVersion is the version used by local switchctl builds.
-const DevVersion = baseVersion + "+dev"
 
 // Main runs switchctl using the process arguments and standard streams.
 func Main(version string) {
@@ -40,6 +37,11 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 	ctx = firmware.WithWarningOutput(ctx, errOut)
 	if len(args) > 0 {
 		switch args[0] {
+		case "devices":
+			if len(args) != 1 {
+				return errors.New("usage: switchctl devices")
+			}
+			return inventory.List(out)
 		case "api":
 			return runAPI(ctx, args[1:], in, out)
 		case "command":
@@ -59,6 +61,7 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Program:
   switchctl --version
+  switchctl devices
 
 Interactive shell:
   switchctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE]
@@ -78,7 +81,8 @@ Automation API:
   Put all API request options after METHOD /RESOURCE. See switchctl api --help.
   The offline OpenAPI contract describes paths, JSON schemas, and process arguments.
 
-Bare hosts detect HTTP or HTTPS. Use an explicit http:// or https:// URL to force the scheme.
+HOST can also be a configured device alias. Bare hosts detect HTTP or HTTPS.
+Use an explicit http:// or https:// URL to force the scheme.
 OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
 Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web authentication.
 JetStream local replay uses jetstream-fixture:///absolute/directory.`)
@@ -248,16 +252,25 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		}
 		c.disconnect()
 	}
+	target, err := inventory.Resolve(args[0])
+	if err != nil {
+		return err
+	}
 	var loginUsername, loginPassword string
-	configuredUsername := usernameFromEnvironment(args[0])
+	var explicitUsername string
 	if len(args) == 2 {
-		configuredUsername = args[1]
+		explicitUsername = args[1]
+	}
+	host, sshUsername := target.Endpoint(explicitUsername)
+	configuredUsername := sshUsername
+	if configuredUsername == "" && len(args) == 1 {
+		configuredUsername = usernameFromEnvironment(host)
 	}
 	options := switching.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true}
 	options.OpenWrtSSH = func(bool) (string, string, error) {
-		return configuredUsername, "", nil
+		return sshUsername, "", nil
 	}
-	device, err := switching.Open(ctx, args[0], options, func(usernameRequired bool) (string, string, error) {
+	device, err := switching.Open(ctx, host, options, func(usernameRequired bool) (string, string, error) {
 		username := configuredUsername
 		if usernameRequired && username == "" && len(args) == 1 {
 			if !term.IsTerminal(int(c.stdin.Fd())) {
@@ -284,10 +297,13 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		if usernameRequired {
 			loginUsername = username
 		}
-		if switching.IsSSH(args[0]) {
+		if switching.IsSSH(host) {
 			return username, "", nil
 		}
-		password, err := c.password(ctx)
+		password, err := target.Password(ctx)
+		if err == nil && password == "" {
+			password, err = c.password(ctx)
+		}
 		if err == nil {
 			loginPassword = password
 		}
@@ -302,7 +318,7 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 			return loginUsername, loginPassword, nil
 		}
 	}
-	c.promptHost = promptHost(args[0])
+	c.promptHost = promptHost(host)
 	c.promptUser = loginUsername
 	if device.LoginUsername != "" {
 		c.promptUser = device.LoginUsername

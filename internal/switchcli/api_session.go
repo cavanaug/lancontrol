@@ -19,7 +19,11 @@ func (t *apiSessionTarget) connect(ctx context.Context) (*switchclient.Client, e
 	if t.client != nil {
 		return t.client, nil
 	}
-	client, err := switchclient.Connect(ctx, t.config)
+	config, err := apiCredentials(ctx, t.config)
+	if err != nil {
+		return nil, err
+	}
+	client, err := switchclient.Connect(ctx, config)
 	if err == nil {
 		t.client = client
 	}
@@ -47,7 +51,7 @@ func runAPISession(ctx context.Context, args []string, in io.Reader, out io.Writ
 	if err != nil {
 		return writeAPIResponse(out, nil, err)
 	}
-	target := apiSessionTarget{config: apiCredentials(options.config)}
+	target := apiSessionTarget{config: options.config}
 	defer func() {
 		if target.client != nil {
 			target.client.Close()

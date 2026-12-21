@@ -7,11 +7,15 @@ func Example(command, host, stage string) string {
 	return fmt.Sprintf(`
 Session example (Bash with jq; replace the host and staged change):
   (
-    coproc DEVICE_API { %s api session --host %s; }
-    exec {to_device}>&"${DEVICE_API[1]}" {from_device}<&"${DEVICE_API[0]}" || exit 1
+    pipes=$(mktemp -d "${TMPDIR:-/tmp}/device-api.XXXXXX") || exit 1
+    trap 'rm -f "$pipes/requests" "$pipes/replies"; rmdir "$pipes"' EXIT
+    mkfifo "$pipes/requests" "$pipes/replies" || exit 1
+    %s api session --host %s <"$pipes/requests" >"$pipes/replies" &
+    session_pid=$!
+    exec 3>"$pipes/requests" 4<"$pipes/replies" || exit 1
     request() {
-      printf '%%s\n' "$1" >&"$to_device" &&
-        IFS= read -r reply <&"$from_device" &&
+      printf '%%s\n' "$1" >&3 &&
+        IFS= read -r reply <&4 &&
         printf '%%s\n' "$reply" &&
         jq -e '.error == null and .data != null' <<<"$reply" >/dev/null
     }
@@ -27,6 +31,8 @@ Session example (Bash with jq; replace the host and staged change):
       status=1
     fi
     request '{"op":"exit"}' || status=1
+    exec 3>&- 4<&-
+    wait "$session_pid" || status=1
     exit "$status"
   )
 

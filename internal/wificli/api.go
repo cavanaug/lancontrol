@@ -16,6 +16,7 @@ import (
 
 	"github.com/cavanaug/switchctl/internal/apisession"
 	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
@@ -24,6 +25,7 @@ const maxRequest = 1 << 20
 
 const usage = `Usage:
   wifictl --version
+  wifictl devices
   wifictl [shell] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
   wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey|rf|regulatory} --host HOST
@@ -42,7 +44,7 @@ Percent-encode the exact identifier as one path segment. Supply a JSON body
 with --data-file FILE, --data-file - (stdin), or -d/--data JSON. DELETE takes
 no body. Use stdin or a protected file for WLAN passphrases.
 OpenWrt uses ssh://[USER@]HOST[:PORT] or a bare host, with a known host key.
-An optional --username overrides the default SSH username.
+HOST can also be a configured device alias. An optional --username overrides the default SSH username.
 Use GET /capabilities (legacy: api capabilities) to check profile support.
 
 Legacy aliases:
@@ -56,6 +58,18 @@ Use wifictl api openapi to export the complete contract offline.
 
 type Target struct {
 	Host, Username, Replay string
+}
+
+func (t Target) resolve() (Target, error) {
+	if t.Replay != "" {
+		return t, nil
+	}
+	target, err := inventory.Resolve(t.Host)
+	if err != nil {
+		return Target{}, invalid(err.Error())
+	}
+	t.Host, t.Username = target.Endpoint(t.Username)
+	return t, nil
 }
 
 type CLI struct {
@@ -94,6 +108,14 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 		return 0
 	}
 	switch args[0] {
+	case "devices":
+		if len(args) != 1 {
+			return humanStatus(stderr, invalid("usage: wifictl devices"))
+		}
+		if err := inventory.List(out); err != nil {
+			return humanStatus(stderr, invalid(err.Error()))
+		}
+		return 0
 	case "shell", "connect", "--editing-mode", "--output":
 		if args[0] == "shell" {
 			args = args[1:]
@@ -223,6 +245,10 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	}
 	if c.Connect == nil {
 		return nil, wireless.Unavailable("no wireless connector is configured")
+	}
+	target, err := target.resolve()
+	if err != nil {
+		return nil, err
 	}
 	backend, err := c.Connect(ctx, target)
 	if err != nil {
