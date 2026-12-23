@@ -19,7 +19,7 @@ func openWrtSSHTarget(ctx context.Context, target string) string {
 	if err != nil {
 		return ""
 	}
-	client, err := webmgmt.Client(false)
+	client, err := webmgmt.Client(ctx, false)
 	if err != nil {
 		return ""
 	}

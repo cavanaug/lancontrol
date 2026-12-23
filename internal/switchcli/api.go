@@ -47,6 +47,7 @@ Usage:
   switchctl api get /RESOURCE TARGET
   switchctl api {post|patch} /RESOURCE TARGET MODE BODY
   switchctl api delete /RESOURCE/ID TARGET MODE
+  switchctl api post {/startup-config/save|/system/reboot} TARGET --apply
 
 Put all API request options after METHOD /RESOURCE, in any order.
 
@@ -63,8 +64,11 @@ Mutation controls (MODE, writes only):
   apply does not verify startup configuration.
   --force is available for VLAN or interface writes when the target
   advertises port_protection_force.
+  Firmware prepare takes no mode flag. Firmware deploy and upgrade require
+  --apply. See the /firmware routes in api openapi.
+  Startup save and reboot require --apply and take no request body.
 
-Request body (BODY, POST and PATCH only):
+Request body (where required by a POST or PATCH route):
   -d JSON | --data JSON | --data-file FILE
   Choose one input source. Use --data-file - to read JSON from stdin.
   POST creates a resource. PATCH changes only the fields in the JSON object.
@@ -166,6 +170,9 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 	if err != nil {
 		return nil, err
 	}
+	if route.RequestSchema != "" {
+		return executeFirmwareAPI(ctx, route.Action, options, in)
+	}
 	var request switchclient.Mutation
 	if route.WriteResource != "" {
 		if route.PreviewOnly && !options.dryRun {
@@ -243,6 +250,15 @@ func mutationConflict(err error, route apiRoute, id string, request switchclient
 	}
 	var conflict *switches.ConflictError
 	if errors.As(err, &conflict) {
+		if (route.WriteResource == "rstp" || route.WriteResource == "lldp") && conflict.Message != "" {
+			failure.Message = conflict.Message
+		}
+		switch conflict.Reason {
+		case switches.ConflictRSTPTopology:
+			failure.SuggestedReadback = append(failure.SuggestedReadback, "/interfaces", "/lags")
+		case switches.ConflictRSTPBPDUPassthrough, switches.ConflictRSTPBPDUUnknown:
+			failure.SuggestedReadback = append(failure.SuggestedReadback, "/spanning-tree/bpdu-passthrough")
+		}
 		if conflict.Port != "" {
 			port := "/interfaces/" + url.PathEscape(conflict.Port)
 			if port != path {
@@ -265,6 +281,7 @@ func apiCredentials(ctx context.Context, config switchclient.Config) (switchclie
 		return switchclient.Config{}, invalidAPI(err.Error())
 	}
 	config.Host, config.Username = target.Endpoint(config.Username)
+	config.Vendor, config.Model = target.Vendor, target.Model
 	if config.Username == "" {
 		config.Username = usernameFromEnvironment(config.Host)
 	}
@@ -344,6 +361,24 @@ func parseAPIFlags(route apiRoute, args []string) (apiOptions, error) {
 		!switches.IPv4Host(options.verifyAddress)) {
 		return options, invalidAPI("--verify-address requires an IPv4 address and management IPv4 apply")
 	}
+	if route.RequestSchema != "" {
+		if options.dryRun || options.force || seen["--apply"] && !route.ApplyOnly {
+			return options, invalidAPI("firmware prepare takes no mode flag; deploy and upgrade take --apply only")
+		}
+		if route.ApplyOnly && !seen["--apply"] {
+			return options, invalidAPI("firmware deployment requires --apply")
+		}
+		if seen["--data"] == seen["--data-file"] {
+			return options, invalidAPI("provide one JSON object with --data or --data-file")
+		}
+		return options, nil
+	}
+	if route.ApplyOnly {
+		if !seen["--apply"] || options.dryRun || options.force || seen["--data"] || seen["--data-file"] {
+			return options, invalidAPI("this standalone operation requires --apply and takes no request body")
+		}
+		return options, nil
+	}
 	if route.WriteResource == "" {
 		if seen["--data"] || seen["--data-file"] || options.dryRun || seen["--apply"] || options.force {
 			return options, invalidAPI("GET does not accept request data or mutation flags")
@@ -369,24 +404,9 @@ func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader
 	var request switchclient.Mutation
 	fields := make(map[string]json.RawMessage)
 	if route.BodyRequired {
-		switch options.dataFile {
-		case "":
-			in = strings.NewReader(options.data)
-		case "-":
-		default:
-			file, err := os.Open(options.dataFile)
-			if err != nil {
-				return request, invalidAPI("could not open the JSON data file")
-			}
-			defer file.Close()
-			in = file
-		}
-		data, err := io.ReadAll(io.LimitReader(in, maxAPIInput+1))
-		if err != nil || len(data) > maxAPIInput {
-			return request, invalidAPI("could not read the request or its size exceeds 64 KiB")
-		}
-		if !utf8.Valid(data) {
-			return request, invalidAPI("request data must be UTF-8 JSON")
+		data, err := readAPIData(options, in)
+		if err != nil {
+			return request, err
 		}
 		allowed := slices.DeleteFunc(slices.Clone(apiWriteFields[route.WriteResource]), func(key string) bool {
 			return key == route.IDField
@@ -397,6 +417,11 @@ func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader
 		}
 		if len(fields) == 0 {
 			return request, invalidAPI("provide at least one writable resource field")
+		}
+		if route.WriteResource == "ntp" {
+			if err := validateNTPBody(fields); err != nil {
+				return request, err
+			}
 		}
 		for scope, scopeFields := range nestedWriteFields[route.WriteResource] {
 			if value, exists := fields[scope]; exists {
@@ -426,6 +451,71 @@ func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader
 		return request, invalidAPI("expected one valid resource change")
 	}
 	return request, nil
+}
+
+func validateNTPBody(fields map[string]json.RawMessage) error {
+	var servers []json.RawMessage
+	switch {
+	case fields["mode"] != nil && fields["add"] == nil && fields["remove"] == nil:
+		var mode string
+		if json.Unmarshal(fields["mode"], &mode) != nil || mode != "unicast" {
+			return invalidAPI("NTP activation requires mode unicast")
+		}
+		if raw := fields["servers"]; raw != nil && (json.Unmarshal(raw, &servers) != nil || len(servers) < 1 || len(servers) > 2) {
+			return invalidAPI("provide one or two NTP servers for activation")
+		}
+	case len(fields) == 1 && fields["add"] != nil:
+		servers = []json.RawMessage{fields["add"]}
+	case len(fields) == 1 && fields["remove"] != nil:
+		return nil
+	default:
+		return invalidAPI("provide exactly one NTP operation: add, remove, or activate")
+	}
+	for _, server := range servers {
+		nested, err := apiObject(server, "host", "role", "port", "priority", "version")
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"port", "priority", "version"} {
+			var value int
+			if json.Unmarshal(nested[key], &value) == nil && value <= 0 {
+				return invalidAPI("NTP server options must be positive when supplied")
+			}
+		}
+		if raw := nested["role"]; raw != nil {
+			var role string
+			if json.Unmarshal(raw, &role) != nil || role != "primary" && role != "secondary" {
+				return invalidAPI("NTP server role must be primary or secondary when supplied")
+			}
+		}
+	}
+	return nil
+}
+
+func readAPIData(options apiOptions, in io.Reader) ([]byte, error) {
+	switch options.dataFile {
+	case "":
+		in = strings.NewReader(options.data)
+	case "-":
+	default:
+		file, err := os.Open(options.dataFile)
+		if err != nil {
+			return nil, invalidAPI("could not open the JSON data file")
+		}
+		defer file.Close()
+		in = file
+	}
+	if in == nil {
+		return nil, invalidAPI("request data is unavailable")
+	}
+	data, err := io.ReadAll(io.LimitReader(in, maxAPIInput+1))
+	if err != nil || len(data) > maxAPIInput {
+		return nil, invalidAPI("could not read the request or its size exceeds 64 KiB")
+	}
+	if !utf8.Valid(data) {
+		return nil, invalidAPI("request data must be UTF-8 JSON")
+	}
+	return data, nil
 }
 
 // Reject duplicate keys, unknown fields, and null instead of letting the JSON
@@ -473,6 +563,8 @@ func reportAPIError(err error) *apiFailure {
 	var failure *apiFailure
 	var outdated *firmware.Outdated
 	var conflict *switches.ConflictError
+	var ntpGuard *switches.NTPGuard
+	var unavailableWriter *switches.WriteUnavailableError
 	switch {
 	case errors.As(err, &failure):
 		return failure
@@ -480,10 +572,20 @@ func reportAPIError(err error) *apiFailure {
 		return &apiFailure{Code: "unsupported", Message: outdated.Error()}
 	case errors.Is(err, switchclient.ErrApplyUncertain):
 		return &apiFailure{Code: "apply_uncertain", Outcome: "unknown", Message: "A switch write was attempted. Reread running state before retrying."}
+	case errors.As(err, &unavailableWriter):
+		return &apiFailure{Code: "unsupported", Reason: unavailableWriter.Reason, Message: unavailableWriter.Message}
+	case errors.As(err, &ntpGuard):
+		code := "conflict"
+		if errors.Is(err, switchclient.ErrUnsupported) {
+			code = "unsupported"
+		}
+		return &apiFailure{Code: code, Reason: ntpGuard.Reason, Message: ntpGuard.Message}
 	case errors.Is(err, switchclient.ErrInvalidRequest):
 		return invalidAPI("invalid host, credentials configuration, or resource fields")
 	case errors.Is(err, switchclient.ErrNotFound):
 		return &apiFailure{Code: "not_found", Message: "The specified resource does not exist."}
+	case errors.Is(err, switches.ErrLoginRejected):
+		return &apiFailure{Code: "unavailable", Reason: "login_rejected", Message: "The switch rejected the login."}
 	case errors.Is(err, switchclient.ErrUnsupported):
 		return &apiFailure{Code: "unsupported", Message: "This switch profile, operation, or field is unsupported."}
 	case errors.Is(err, switchclient.ErrConflict):

@@ -23,7 +23,20 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 	if err := d.readData(ctx, "/PortStatisticsRpm.htm", "all_info", &data); err != nil {
 		return nil, err
 	}
-	if !counterSlots(data.State, 1) || !counterSlots(data.Link, 1) || !counterSlots(data.Packets, 4) {
+	const (
+		countersPerPort = 4
+		packetCount     = portCount * countersPerPort
+		paddingSlots    = 2
+	)
+	packetPadding := paddingSlots * countersPerPort
+	// The stock page can append just two zero counters alongside the two
+	// zero status slots. The UI reads only four counters per physical port.
+	if len(data.Packets) == packetCount+paddingSlots &&
+		len(data.State) == portCount+paddingSlots && len(data.Link) == portCount+paddingSlots {
+		packetPadding = paddingSlots
+	}
+	if !counterSlots(data.State, portCount, paddingSlots) || !counterSlots(data.Link, portCount, paddingSlots) ||
+		!counterSlots(data.Packets, packetCount, packetPadding) {
 		return nil, fmt.Errorf("invalid TP-Link packet counter layout")
 	}
 	ports := make([]switches.PortCounters, portCount)
@@ -31,18 +44,18 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		if data.Link[i] >= uint64(len(portSpeeds)) || data.State[i] > 1 {
 			return nil, fmt.Errorf("invalid TP-Link counter port status")
 		}
+		offset := countersPerPort * i
 		ports[i] = switches.PortCounters{
 			Port: strconv.Itoa(i + 1), Link: portSpeeds[data.Link[i]],
-			TXGood: data.Packets[4*i], TXBad: data.Packets[4*i+1],
-			RXGood: data.Packets[4*i+2], RXBad: data.Packets[4*i+3],
+			TXGood: data.Packets[offset], TXBad: data.Packets[offset+1],
+			RXGood: data.Packets[offset+2], RXBad: data.Packets[offset+3],
 		}
 	}
 	return ports, nil
 }
 
-func counterSlots(values []uint64, fields int) bool {
-	count := portCount * fields
-	return len(values) == count || (len(values) == count+2*fields &&
+func counterSlots(values []uint64, count, padding int) bool {
+	return len(values) == count || (len(values) == count+padding &&
 		!slices.ContainsFunc(values[count:], func(value uint64) bool { return value != 0 }))
 }
 

@@ -52,9 +52,18 @@ bank with the `imgActive` checkbox. The stock setter also writes
 `imgDelete`. Post-apply reads check the new next-boot bank, the still-running
 bank, both versions, and the preserved description.
 
-The GS324T stock firmware registers separate XUI Dual Image Status and
-Configuration pages. The exact authenticated form and status fixture remain
-open; the JSON transaction applies only to the GS308T.
+The GS324T `1.0.0.43` stock XUI templates expose separate Dual Image Status
+and Configuration pages. The Status template identifies the two bank versions
+as `v_4_2_2` and `v_4_2_3`, and the current and next-boot image as `v_4_2_4`
+and `v_4_2_5`. The [reduced status fixture](../../internal/drivers/switching/netgearhtml/testdata/gs324t-boot-status.html)
+uses those stock fields with synthetic values.
+
+The Configuration template distinguishes Image Name (`v_4_1_1`), Image
+Description (`v_4_2_1`), Activate Image (`v_4_3_1`), a hidden write-only
+activation field (`v_4_3_2`), and Delete Image (`v_4_4_1`). Authenticated
+status and configuration captures still need to establish populated options
+and empty-bank representation. The exact activation submission and native
+readback remain open; the JSON transaction applies only to the GS308T.
 
 ## Operational STP
 

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
@@ -91,8 +92,25 @@ func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv
 }
 
 func (d *device) PlanManagementIPv4(ctx context.Context, intent switches.ManagementIPv4Intent) (switches.Result, error) {
+	return d.planManagementIPv4(ctx, intent, false)
+}
+
+func (d *device) planManagementIPv4(ctx context.Context, intent switches.ManagementIPv4Intent, apply bool) (switches.Result, error) {
 	if err := intent.Validate(); err != nil {
 		return switches.Result{}, err
+	}
+	verifiedOnly := d.verifiedOnly || webmgmt.VerifiedOnly(ctx)
+	if verifiedOnly {
+		if !verifiedManagementIPv4Profile(d.Identity()) || intent.NameServers != nil {
+			return switches.Result{}, switches.ErrUnsupported
+		}
+		identity, err := d.readIdentity(ctx)
+		if err != nil {
+			return switches.Result{}, err
+		}
+		if !verifiedManagementIPv4Profile(identity) {
+			return switches.Result{}, switches.ErrUnsupported
+		}
 	}
 	var home homeInfo
 	if err := d.get(ctx, "home_home", &home); err != nil {
@@ -119,7 +137,50 @@ func (d *device) PlanManagementIPv4(ctx context.Context, intent switches.Managem
 	if len(after.NameServers) > capacity {
 		return switches.Result{}, fmt.Errorf("%w: NETGEAR has room for %d IPv4 DNS servers", switches.ErrInvalidRequest, capacity)
 	}
-	return switches.Result{Changed: !before.SameConfiguration(after), Before: before, After: after}, nil
+	changed := !before.SameConfiguration(after)
+	if verifiedOnly && changed {
+		if err := qualifyManagementIPv4Transition(before, after, intent.VerifyAddress, apply); err != nil {
+			return switches.Result{}, err
+		}
+	}
+	return switches.Result{Changed: changed, Before: before, After: after}, nil
+}
+
+func verifiedManagementIPv4Profile(id switches.Identity) bool {
+	return id.Model == "GS308T" && id.Firmware == "1.0.5.12" && id.Boot == "1.0.0.1"
+}
+
+func qualifyManagementIPv4Transition(before, after switches.ManagementIPv4, verifyAddress string, apply bool) error {
+	if before.Mode != switches.IPv4DHCP && before.Mode != switches.IPv4Static || before.Mode == after.Mode {
+		return fmt.Errorf("%w: NETGEAR management IPv4 only qualifies DHCP/static mode transitions", switches.ErrUnsupported)
+	}
+	if before.Effective == nil {
+		return fmt.Errorf("%w: NETGEAR did not report an effective address", switches.ErrConflict)
+	}
+	original := netip.MustParsePrefix(before.Effective.Address)
+	if after.Mode == switches.IPv4Static {
+		candidate := netip.MustParsePrefix(after.Configured.Address)
+		if candidate.Masked() != original.Masked() || candidate.Addr() == original.Addr() ||
+			after.Configured.Gateway != before.Effective.Gateway {
+			return fmt.Errorf("%w: NETGEAR static mode requires a different address in the current subnet with the same prefix and gateway", switches.ErrUnsupported)
+		}
+		return nil
+	}
+	if verifyAddress == "" {
+		if apply {
+			return fmt.Errorf("%w: NETGEAR DHCP apply requires an explicit verification address", switches.ErrInvalidRequest)
+		}
+		return nil
+	}
+	destination := netip.MustParseAddr(verifyAddress)
+	network := switches.IPv4Network{
+		Address: netip.PrefixFrom(destination, original.Bits()).String(),
+		Gateway: before.Effective.Gateway,
+	}
+	if !original.Contains(destination) || destination == original.Addr() || validateNETGEARStaticIPv4(network) != nil {
+		return fmt.Errorf("%w: NETGEAR DHCP verification requires a different usable address in the current management subnet", switches.ErrUnsupported)
+	}
+	return nil
 }
 
 func validateNETGEARStaticIPv4(config switches.IPv4Network) error {

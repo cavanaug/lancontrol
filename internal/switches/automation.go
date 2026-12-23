@@ -28,13 +28,33 @@ type ConflictError struct {
 func (e *ConflictError) Error() string { return fmt.Sprintf("%s: %s", ErrConflict, e.Message) }
 func (e *ConflictError) Unwrap() error { return ErrConflict }
 
+// WriteUnavailableError distinguishes an absent writer from a known writer
+// that cannot be used on the connected profile.
+type WriteUnavailableError struct {
+	Reason, Message string
+}
+
+func (e *WriteUnavailableError) Error() string { return e.Message }
+func (e *WriteUnavailableError) Unwrap() error { return ErrUnsupported }
+
+func MissingWriter(protocol string) error {
+	return &WriteUnavailableError{"writer_missing", "This profile has no " + protocol + " writer."}
+}
+
+func UnqualifiedWriter(protocol string) error {
+	return &WriteUnavailableError{"writer_unqualified", protocol + " writes are not qualified for this profile with the selected connection options."}
+}
+
 const (
-	ConflictProtectedVLAN   = "protected_vlan"
-	ConflictProtectedPort   = "protected_port"
-	ConflictVLANInUseAsPVID = "vlan_in_use_as_pvid"
-	ConflictPVIDMembership  = "pvid_membership_required"
-	ConflictStateChanged    = "state_changed"
-	ConflictApplyInProgress = "apply_in_progress"
+	ConflictProtectedVLAN       = "protected_vlan"
+	ConflictProtectedPort       = "protected_port"
+	ConflictVLANInUseAsPVID     = "vlan_in_use_as_pvid"
+	ConflictPVIDMembership      = "pvid_membership_required"
+	ConflictStateChanged        = "state_changed"
+	ConflictApplyInProgress     = "apply_in_progress"
+	ConflictRSTPTopology        = "rstp_topology_prerequisite"
+	ConflictRSTPBPDUPassthrough = "rstp_bpdu_passthrough_enabled"
+	ConflictRSTPBPDUUnknown     = "rstp_bpdu_state_unknown"
 )
 
 type Interface struct {
@@ -183,6 +203,7 @@ type Mutation struct {
 	ManagementIPv4  *ManagementIPv4Intent     `json:"management_ipv4,omitempty"`
 	SystemSettings  *SystemSettingsIntent     `json:"system_settings,omitempty"`
 	Syslog          *SyslogIntent             `json:"syslog,omitempty"`
+	NTP             *NTPIntent                `json:"ntp,omitempty"`
 	BootFirmware    *BootSelection            `json:"boot_firmware,omitempty"`
 	BootConfig      *BootSelection            `json:"boot_configuration,omitempty"`
 	LLDP            *LLDPIntent               `json:"lldp,omitempty"`
@@ -257,6 +278,9 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "ssh_cli":
 		mutator = c.SSHCLIWrite
 	case "lldp":
+		if c.LLDPWriteError != nil {
+			return Result{}, c.LLDPWriteError
+		}
 		mutator = c.LLDPWrite
 	case "storm_control":
 		mutator = c.StormControlWrite
@@ -266,11 +290,22 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		return mutateResource(ctx, c.SystemSettingsWrite, request.SystemSettings, apply, SystemSettingsWriter.MutateSystemSettings)
 	case "syslog":
 		mutator = c.SyslogWrite
+	case "ntp":
+		if c.NTPWriteProbeError != nil {
+			return Result{}, c.NTPWriteProbeError
+		}
+		if c.NTPWrite == nil && c.NTPRead != nil {
+			return Result{}, NTPUnqualified()
+		}
+		return mutateResource(ctx, c.NTPWrite, request.NTP, apply, NTPWriter.MutateNTP)
 	case "boot_firmware":
 		mutator = c.FirmwareBootWrite
 	case "boot_configuration":
 		mutator = c.ConfigBootWrite
 	case "rstp":
+		if c.RSTPWriteError != nil {
+			return Result{}, c.RSTPWriteError
+		}
 		return mutateResource(ctx, c.RSTPConfigWrite, request.RSTP, apply, RSTPWriter.MutateRSTP)
 	case "bpdu_passthrough":
 		return mutateResource(ctx, c.BPDUPassthroughWrite, request.BPDUPassthrough, apply, BPDUPassthroughWriter.MutateBPDUPassthrough)

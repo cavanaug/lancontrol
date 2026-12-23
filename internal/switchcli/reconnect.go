@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cavanaug/switchctl/internal/debuglog"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
@@ -20,6 +21,7 @@ func (c *console) renewExpiredSession(ctx context.Context, cause error) (retry b
 	if !ok {
 		return false, cause
 	}
+	debuglog.FromContext(ctx).Printf(3, "retry expired switch session driver=%q", c.device.Family)
 	if err := renewal.RenewSession(ctx, c.credentials); err != nil {
 		return false, fmt.Errorf("switch session expired; reauthentication failed: %w", err)
 	}

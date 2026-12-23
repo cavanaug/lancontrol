@@ -16,7 +16,21 @@ import (
 	"time"
 
 	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/switchctl/internal/switches"
 )
+
+func TestAPIRSTPConflictSuggestsReadingBPDUPassthrough(t *testing.T) {
+	route, _, err := findAPIRoute("patch", "/spanning-tree/rstp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict := &switches.ConflictError{Reason: switches.ConflictRSTPBPDUPassthrough, Message: "Disable BPDU passthrough on port 7."}
+	failure := mutationConflict(conflict, route, "", switchclient.Mutation{Resource: "rstp"})
+	if failure.Code != "conflict" || failure.Reason != conflict.Reason || failure.Message != conflict.Message ||
+		!reflect.DeepEqual(failure.SuggestedReadback, []string{"/spanning-tree/rstp", "/spanning-tree/bpdu-passthrough"}) {
+		t.Fatalf("unexpected conflict details: %+v", failure)
+	}
+}
 
 func decodeTestIntent(method, path, input string) (switchclient.Mutation, error) {
 	route, id, err := findAPIRoute(method, path)
@@ -101,6 +115,28 @@ func TestAPIRejectsAmbiguousPathsAndWritesBeforeConnect(t *testing.T) {
 			envelope.Error == nil || envelope.Error.Code != tc.code {
 			t.Errorf("%v: %v, %s; want %s", tc.args, err, &out, tc.code)
 		}
+	}
+}
+
+func TestAPILifecycleRequiresStandaloneApply(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	for _, path := range []string{"/startup-config/save", "/system/reboot"} {
+		t.Run(path, func(t *testing.T) {
+			for _, flags := range [][]string{nil, {"--dry-run"}, {"--apply", "-d", "{}"}, {"--apply", "--force"}} {
+				response, _, err := callAPI(t, "post", path, "", append([]string{"--host", host}, flags...)...)
+				expectAPIError(t, "invalid_request", response, err)
+			}
+			response, _, err := callAPI(t, "post", path, "", "--host", host, "--apply")
+			expectAPIError(t, "unsupported", response, err)
+			failure := response["error"].(map[string]any)
+			if failure["reason"] != "writer_missing" {
+				t.Fatalf("lifecycle operation reported %v; want writer_missing", failure)
+			}
+		})
 	}
 }
 

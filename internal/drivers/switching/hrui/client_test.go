@@ -7,8 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
@@ -184,6 +187,68 @@ func TestConnectAndReadSwitch(t *testing.T) {
 	if len(ports) != 10 || ports[8].Port != "9" || ports[8].PVID != 120 ||
 		ports[9].Port != "Trunk2" || ports[9].Admission != "Tag-only" {
 		t.Errorf("unexpected port VLANs: %+v", ports)
+	}
+}
+
+func TestHostnameResolvesOncePerQualifiedSession(t *testing.T) {
+	for _, profile := range append([]writeFixtureProfile{sodolaWriteFixture}, draftWriteFixtures...) {
+		t.Run(profile.model, func(t *testing.T) {
+			state := &writeSwitch{profile: profile, pvid: 1, admission: "All"}
+			var requests []string
+			var requestsMu sync.Mutex
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestsMu.Lock()
+				requests = append(requests, r.Method+" "+r.URL.RequestURI())
+				requestsMu.Unlock()
+				state.serve(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			var lookups atomic.Int32
+			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+				DNSStart: func(httptrace.DNSStartInfo) { lookups.Add(1) },
+			})
+			credentials := func(bool) (string, string, error) { return "lab-admin", "demo", nil }
+			target := strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
+			conn, err := Connect(ctx, target, true, credentials)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(conn.Close)
+			device := conn.Session.(*Device)
+			if device.mac == "" || device.Identity().Hardware != profile.hardware || device.Identity().Firmware != profile.firmware {
+				t.Fatalf("session did not qualify the expected identity: %+v", device.Identity())
+			}
+
+			ports, err := conn.Status.PortStatus(ctx)
+			if err != nil || len(ports) != profile.ports || ports[profile.ports-1].Negotiated != "10GFull" {
+				t.Fatalf("status did not report the qualified port layout: %+v, %v", ports, err)
+			}
+			want := []string{"GET /login.cgi", "POST /login.cgi", "GET /info.cgi"}
+			if conn.Draft {
+				want = append(want, "GET /vlan.cgi?page=port_based")
+			}
+			want = append(want, "GET /port.cgi")
+			requestsMu.Lock()
+			got := append([]string(nil), requests...)
+			requestsMu.Unlock()
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("startup and status requests = %v; want %v", got, want)
+			}
+			if got := lookups.Load(); got != 1 {
+				t.Errorf("hostname lookups = %d; want one for the public probe", got)
+			}
+
+			state.mu.Lock()
+			state.replacedMAC = true
+			state.mu.Unlock()
+			if err := device.RenewSession(ctx, credentials); !errors.Is(err, switches.ErrConflict) {
+				t.Fatalf("renewal must reject a different chassis, got %v", err)
+			}
+			if got := lookups.Load(); got != 2 {
+				t.Errorf("hostname lookups after renewal = %d; want one more for the new public probe", got)
+			}
+		})
 	}
 }
 

@@ -32,10 +32,14 @@ type SyslogReader interface {
 	Syslog(context.Context) (SyslogConfig, error)
 }
 
-var syslogDNSLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+var hostDNSLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 // SyslogHostKey validates a bare address or DNS name without looking it up.
 func SyslogHostKey(host string) string {
+	return networkHostKey(host)
+}
+
+func networkHostKey(host string) string {
 	if addr, err := netip.ParseAddr(host); err == nil && addr.Zone() == "" {
 		return addr.String()
 	}
@@ -45,7 +49,7 @@ func SyslogHostKey(host string) string {
 	}
 	numeric := true
 	for _, label := range strings.Split(name, ".") {
-		if !syslogDNSLabel.MatchString(label) {
+		if !hostDNSLabel.MatchString(label) {
 			return ""
 		}
 		if strings.ContainsFunc(label, func(r rune) bool { return r < '0' || r > '9' }) {

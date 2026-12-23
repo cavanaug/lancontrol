@@ -17,6 +17,9 @@ var ErrNoMatch = errors.New("switch did not match a known driver family")
 // ErrSessionExpired is a protocol-confirmed loss of an authenticated session.
 var ErrSessionExpired = errors.New("switch session expired")
 
+// ErrLoginRejected is an explicit rejection by the device's login endpoint.
+var ErrLoginRejected = errors.New("switch rejected the login")
+
 type Identity struct {
 	Brand, Model, Hardware, Firmware string
 	Boot                             string
@@ -58,6 +61,10 @@ type Connection struct {
 	// WriteCapabilityError means discovery could not determine write support.
 	// Inventory services may still be usable.
 	WriteCapabilityError error
+	// NTPWriteProbeError means discovery could not determine NTP write support.
+	NTPWriteProbeError error
+	LLDPWriteError     error
+	RSTPWriteError     error
 }
 
 // Services are bound by the exact device profile. A nil interface is
@@ -145,12 +152,18 @@ type Services struct {
 	ManagementUplink     ManagementUplinkReader
 	SystemInfoRead       SystemInfoReader
 	SNMPRead             SNMPReader
+	NTPRead              NTPReader
+	NTPWrite             NTPWriter
 	SyslogRead           SyslogReader
 	SyslogWrite          Mutator
 	FirmwareBootRead     FirmwareBootReader
 	FirmwareBootWrite    Mutator
+	FirmwareImagesRead   FirmwareImagesReader
+	FirmwareUpgrade      FirmwareUpgrader
 	ConfigBootRead       ConfigurationBootReader
 	ConfigBootWrite      Mutator
+	StartupSave          StartupSaver
+	Reboot               Rebooter
 	SNMPWrite            SNMPWriter
 	SystemSettingsWrite  SystemSettingsWriter
 }

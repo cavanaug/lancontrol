@@ -77,7 +77,7 @@ func decodeCatalog(data string) (catalog, error) {
 	if err := doc.OpenWrt.validate(); err != nil {
 		return catalog{}, fmt.Errorf("OpenWrt: %w", err)
 	}
-	if versionParts(openWrtVersion, doc.OpenWrt.Version) == nil {
+	if OpenWrtReleaseParts(doc.OpenWrt.Version) == nil {
 		return catalog{}, errors.New("OpenWrt version must be a stable release")
 	}
 	if len(doc.Switches) == 0 {

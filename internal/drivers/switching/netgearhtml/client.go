@@ -31,10 +31,16 @@ var gs324t = switches.Identity{
 	Brand: "NETGEAR", Model: "GS324T", Hardware: "not reported", Firmware: "1.0.0.43",
 }
 
+var errLoginNotEstablished = errors.New("NETGEAR login did not establish an authenticated session")
+
 type device struct {
 	origin        *url.URL
 	client        *http.Client
 	identity      switches.Identity
+	serial        string
+	credentials   switches.Credentials
+	rebootStatus  nativeRebootStatus
+	rebootEnabled bool
 	authenticated bool
 	lagDraft      bool
 	closeOnce     sync.Once
@@ -45,69 +51,21 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	client, err := webmgmt.Client(false)
+	client, err := webmgmt.Client(ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	d := &device{origin: origin, client: client}
-	connected := false
-	defer func() {
-		if !connected {
-			d.Close()
-		}
-	}()
-	page, err := d.page(ctx, "/", "", nil)
-	if err != nil {
-		var status responseStatus
-		if errors.As(err, &status) && status.code >= 300 && status.code < 500 {
-			return nil, switches.ErrNoMatch
-		}
+	if err := d.authenticate(ctx, credentials); err != nil {
+		d.Close()
 		return nil, err
 	}
-	login := page.Find(`form#login-form[action="/base/cheetah_login.html"]`)
-	passwordField := login.Find(`input[name=pwd]`)
-	fieldType, _ := passwordField.Attr("type")
-	if strings.TrimSpace(page.Find("title").Text()) != "NETGEAR "+gs324t.Model ||
-		!isPostForm(login) || passwordField.Length() != 1 || !strings.EqualFold(fieldType, "password") {
-		return nil, switches.ErrNoMatch
-	}
-	token, err := csrfToken(login)
-	if err != nil {
-		return nil, err
-	}
-	_, password, err := credentials(false)
-	if err != nil {
-		return nil, err
-	}
-	if password == "" {
-		return nil, errors.New("NETGEAR requires a password")
-	}
-	page, err = d.page(ctx, loginPath, "/", url.Values{
-		"CSRFToken": {token}, "pwd": {password}, "err_flag": {"0"}, "err_msg": {""}, "submt": {""},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if page.Find(`iframe[name=maincontent]`).Length() != 1 || page.Find("form#login-form").Length() != 0 {
-		return nil, errors.New("NETGEAR login did not establish an authenticated session")
-	}
-	d.authenticated = true
-	page, err = d.page(ctx, identityPath, loginPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	id, ok := qualifiedIdentity(page)
-	if !ok {
-		return nil, fmt.Errorf("%w: NETGEAR GS324T authenticated model or firmware", switches.ErrUnsupported)
-	}
-	d.identity = id
 	d.lagDraft = !webmgmt.VerifiedOnly(ctx)
-	connected = true
 	conn := &switches.Connection{
 		Session: d, Family: family, Services: switches.Services{
 			VLAN: d, PortVLAN: d, Status: d, Inventory: d, VLANWrite: d, InterfaceWrite: d,
 			LLDP: d, Counters: d, TrafficCounters: d, STP: d, IGMP: d, IGMPConfigRead: d, IGMPGroupsRead: d,
-			MAC: d, ManagementIPv4Read: d, SystemInfoRead: d,
+			MAC: d, ManagementIPv4Read: d, SystemInfoRead: d, NTPRead: d,
 		},
 	}
 	if d.lagDraft {
@@ -118,9 +76,75 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if !webmgmt.VerifiedOnly(ctx) {
 		// This exact profile's multi-resource write path is fixture-qualified.
 		conn.ChangeSet = d
+		if d.identity.Boot == ntpWriteBootloader {
+			conn.NTPWrite = d
+		}
+	}
+	if d.serial != "" && d.serial != "0" && d.rebootStatus.mac != "" && d.rebootStatus.hasUptime {
+		d.credentials = credentials
+		d.rebootEnabled = true
+		conn.Reboot = d
+	}
+	if d.identity.Boot == managementIPv4WriteBootloader && d.serial != "" {
+		d.credentials = credentials
+		conn.ManagementIPv4Plan = d
+		conn.ManagementIPv4Write = d
 	}
 	conn.BindStagedEdits()
 	return conn, nil
+}
+
+func (d *device) authenticate(ctx context.Context, credentials switches.Credentials) error {
+	page, err := d.page(ctx, "/", "", nil)
+	if err != nil {
+		var status responseStatus
+		if errors.As(err, &status) && status.code >= 300 && status.code < 500 {
+			return switches.ErrNoMatch
+		}
+		return err
+	}
+	login := page.Find(`form#login-form[action="/base/cheetah_login.html"]`)
+	passwordField := login.Find(`input[name=pwd]`)
+	fieldType, _ := passwordField.Attr("type")
+	if strings.TrimSpace(page.Find("title").Text()) != "NETGEAR "+gs324t.Model ||
+		!isPostForm(login) || passwordField.Length() != 1 || !strings.EqualFold(fieldType, "password") {
+		return switches.ErrNoMatch
+	}
+	token, err := csrfToken(login)
+	if err != nil {
+		return err
+	}
+	_, password, err := credentials(false)
+	if err != nil {
+		return err
+	}
+	if password == "" {
+		return errors.New("NETGEAR requires a password")
+	}
+	page, err = d.page(ctx, loginPath, "/", url.Values{
+		"CSRFToken": {token}, "pwd": {password}, "err_flag": {"0"}, "err_msg": {""}, "submt": {""},
+	})
+	if err != nil {
+		return err
+	}
+	if page.Find(`iframe[name=maincontent]`).Length() != 1 || page.Find("form#login-form").Length() != 0 {
+		return errLoginNotEstablished
+	}
+	d.authenticated = true
+	page, err = d.page(ctx, identityPath, loginPath, nil)
+	if err != nil {
+		return err
+	}
+	id, ok := qualifiedIdentity(page)
+	if !ok {
+		return fmt.Errorf("%w: NETGEAR GS324T authenticated model or firmware", switches.ErrUnsupported)
+	}
+	d.identity = id
+	d.serial = systemSerial(page)
+	if id.Boot == rebootBootloader {
+		d.rebootStatus = decodeRebootStatus(page)
+	}
+	return nil
 }
 
 func (d *device) Identity() switches.Identity { return d.identity }
@@ -214,6 +238,12 @@ func (s responseStatus) Error() string {
 	return fmt.Sprintf("NETGEAR %s returned HTTP %d", s.path, s.code)
 }
 
+type requestFailed string
+
+func (path requestFailed) Error() string {
+	return fmt.Sprintf("NETGEAR %s request failed", string(path))
+}
+
 func (d *device) page(ctx context.Context, path, referer string, form url.Values) (*goquery.Document, error) {
 	method := http.MethodGet
 	var body io.Reader
@@ -237,7 +267,7 @@ func (d *device) page(ctx context.Context, path, referer string, form url.Values
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("NETGEAR %s request failed", path)
+		return nil, requestFailed(path)
 	}
 	defer res.Body.Close()
 	if path == logoutPath && method == http.MethodPost && res.StatusCode == http.StatusNoContent {

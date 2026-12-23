@@ -30,6 +30,7 @@ const (
 )
 
 type Device struct {
+	firmware.OpenWrtReleaseSource
 	session               runner
 	identity              wireless.Device
 	bands                 []wireless.Band
@@ -128,6 +129,7 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 		return nil, wireless.Unsupported("SSH endpoint did not report complete OpenWrt board identity")
 	}
 	firmware.WarnOpenWrt(ctx, board.Release.Version)
+	d.OpenWrtReleaseSource = firmware.DecodeOpenWrtReleaseSource(text)
 	snapshot, err := d.readSnapshot(ctx)
 	if err != nil {
 		return nil, err

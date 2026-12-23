@@ -160,11 +160,15 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 	if err != nil {
 		return nil, err
 	}
+	return data.portStatus(), nil
+}
+
+func (data portSettings) portStatus() []switches.PortStatus {
 	ports := make([]switches.PortStatus, 0, portCount)
 	for i := range portCount {
 		ports = append(ports, data.status(i))
 	}
-	return ports, nil
+	return ports
 }
 
 func (data portSettings) status(i int) switches.PortStatus {
@@ -189,6 +193,19 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 	if err != nil {
 		return nil, err
 	}
+	return data.linkAggregation(), nil
+}
+
+// LinkAggregationWithPortStatus reads both views from one validated port page.
+func (d *device) LinkAggregationWithPortStatus(ctx context.Context) ([]switches.LAG, []switches.PortStatus, error) {
+	data, err := d.ports(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data.linkAggregation(), data.portStatus(), nil
+}
+
+func (data portSettings) linkAggregation() []switches.LAG {
 	var members [lagCount + 1][]string
 	for i, id := range data.LAG[:portCount] {
 		if id != 0 {
@@ -201,5 +218,5 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 			lags = append(lags, switches.LAG{ID: strconv.Itoa(id), Mode: string(switches.LAGModeStatic), Members: ports})
 		}
 	}
-	return lags, nil
+	return lags
 }

@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cavanaug/switchctl/internal/debuglog"
 )
 
 const readTimeout = 8 * time.Second
@@ -33,6 +36,7 @@ type Session struct {
 	shell              readShell
 	binary, host, user string
 	port               uint16
+	debug              *debuglog.Logger
 }
 
 const sshPolicy = "-o BatchMode=yes -o PreferredAuthentications=publickey " +
@@ -41,15 +45,25 @@ const sshPolicy = "-o BatchMode=yes -o PreferredAuthentications=publickey " +
 
 // Dial opens a shell with strict host-key checking and public-key authentication.
 // Callers must validate host and user before calling Dial. A zero port uses 22.
-func Dial(ctx context.Context, host, user string, port uint16) (*Session, error) {
+func Dial(ctx context.Context, host, user string, port uint16) (_ *Session, err error) {
+	if port == 0 {
+		port = defaultSSHPort
+	}
+	logger := debuglog.FromContext(ctx)
+	if logger.Enabled(1) {
+		target := sshDebugTarget(host, port)
+		start := time.Now()
+		logger.Printf(1, "ssh connect target=%s", target)
+		defer func() {
+			logger.Printf(1, "ssh connect target=%s outcome=%s elapsed=%s",
+				target, debuglog.Outcome(err), time.Since(start).Round(time.Microsecond))
+		}()
+	}
 	binary, err := exec.LookPath(sshExecutable)
 	if err != nil {
 		return nil, fmt.Errorf("OpenWrt SSH requires the local %s executable on PATH", sshExecutable)
 	}
-	if port == 0 {
-		port = defaultSSHPort
-	}
-	s := &Session{binary: binary, host: host, user: user, port: port}
+	s := &Session{binary: binary, host: host, user: user, port: port, debug: logger}
 	if err := s.openShell(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -74,7 +88,10 @@ func (s *Session) closeLocked() {
 
 // Read runs a trusted, read-only shell command and returns its framed output.
 // The label is used in diagnostics.
-func (s *Session) Read(ctx context.Context, label, command string) (string, error) {
+func (s *Session) Read(ctx context.Context, label, command string) (_ string, err error) {
+	if record := s.debugOperation(ctx, label); record != nil {
+		defer func() { record(err) }()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.shell == nil {
@@ -108,6 +125,7 @@ func (s *Session) Read(ctx context.Context, label, command string) (string, erro
 }
 
 var errSSHConnection = errors.New("OpenWrt SSH connection failed; check the known host key and SSH public-key credentials")
+var transferBootID = regexp.MustCompile(`^[a-f0-9-]{36}$`)
 
 func frameTrailer(end string) *regexp.Regexp {
 	return regexp.MustCompile(`\n` + regexp.QuoteMeta(end) + `[0-9]{1,3}\r?\n`)
@@ -125,11 +143,36 @@ func (s *Session) execArgs(remoteCommand string) []string {
 		"-l", s.user, "-p", strconv.Itoa(int(port)), "--", s.host, remoteCommand)
 }
 
+// Transfer runs a trusted internal command on a binary-safe exec channel.
+// A nonempty bootID binds the command to the boot observed on the main
+// session. The caller supplies the operation timeout and output bounds.
+func (s *Session) Transfer(ctx context.Context, label, bootID, script string, input io.Reader, output io.Writer) (err error) {
+	if record := s.debugOperation(ctx, label); record != nil {
+		defer func() { record(err) }()
+	}
+	if bootID != "" {
+		if !transferBootID.MatchString(bootID) {
+			return errors.New("invalid OpenWrt boot ID")
+		}
+		script = `test "$(cat /proc/sys/kernel/random/boot_id)" = '` + bootID + "' || exit 1\n" + script
+	}
+	args := append([]string{"-o", "ConnectTimeout=5"}, s.execArgs(script)...)
+	command := exec.CommandContext(ctx, s.binary, args...)
+	command.Stdin, command.Stdout = input, output
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("could not complete OpenWrt %s: %w", label, err)
+	}
+	return nil
+}
+
 // RunTransaction sends an internal script over a noninteractive SSH exec
 // channel. It checks the remote boot ID before transmitting the script. After
 // reporting status, the script can wait for stdin to close while verify reads
 // back state on the main session.
-func (s *Session) RunTransaction(ctx context.Context, label, bootID, script string, verify func(context.Context, string)) (string, error) {
+func (s *Session) RunTransaction(ctx context.Context, label, bootID, script string, verify func(context.Context, string)) (_ string, err error) {
+	if record := s.debugOperation(ctx, label); record != nil {
+		defer func() { record(err) }()
+	}
 	s.mu.Lock()
 	open := s.shell != nil
 	s.mu.Unlock()
@@ -185,6 +228,32 @@ func (s *Session) RunTransaction(ctx context.Context, label, bootID, script stri
 		return "", failure
 	}
 	return status, nil
+}
+
+func sshDebugTarget(host string, port uint16) string {
+	if port == 0 {
+		port = defaultSSHPort
+	}
+	return "ssh://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
+
+func (s *Session) debugOperation(ctx context.Context, label string) func(error) {
+	logger := debuglog.FromContext(ctx)
+	if logger == nil {
+		logger = s.debug
+	}
+	if !logger.Enabled(1) {
+		return nil
+	}
+	start := time.Now()
+	return func(err error) {
+		level := 2
+		if err != nil {
+			level = 1
+		}
+		logger.Printf(level, "ssh target=%s operation=%q outcome=%s elapsed=%s",
+			sshDebugTarget(s.host, s.port), label, debuglog.Outcome(err), time.Since(start).Round(time.Microsecond))
+	}
 }
 
 func transactionFrame(reader *bufio.Reader, prefix string) (string, error) {

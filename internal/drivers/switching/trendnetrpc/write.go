@@ -91,10 +91,28 @@ func (c *Client) withWriteSession(ctx context.Context, apply bool, operation fun
 	if err := s.checkWriteProfile(); err != nil {
 		return err
 	}
+	if apply && s.dualBoot {
+		// Keep the IP lock for existing callers and also serialize the exact
+		// stock profile when a writer connects through another interface.
+		mac, err := s.systemBaseMAC(ctx)
+		if err != nil || mac == "" || c.managementIPv4MAC != "" && mac != c.managementIPv4MAC {
+			return fmt.Errorf("%w: could not confirm TRENDnet chassis for the write lock", ErrConflict)
+		}
+		lock, err := writeLockKey("mac-" + mac)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		s.writeMAC = mac
+	}
 	return operation(s)
 }
 
 func writeLock(address netip.Addr) (*os.File, error) {
+	return writeLockKey(address.Unmap().String())
+}
+
+func writeLockKey(key string) (*os.File, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, errors.New("could not locate the TRENDnet write lock")
@@ -103,7 +121,7 @@ func writeLock(address netip.Addr) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errors.New("could not create the TRENDnet write lock directory")
 	}
-	return lockDeviceFile(dir, address.Unmap().String())
+	return lockDeviceFile(dir, key)
 }
 
 func (c *Client) SetVLAN(ctx context.Context, input VLANIntent, create bool) (VLAN, error) {
@@ -536,6 +554,8 @@ func (s *session) checkVLANBinding(ctx context.Context, id int) error {
 	return nil
 }
 
+var errInvalidStartupBackup = errors.New("could not qualify the TRENDnet startup image")
+
 func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
 	var config struct {
 		Slot number `json:"configCurrStartUpConfigID"`
@@ -544,7 +564,7 @@ func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if config.Slot != 1 && config.Slot != 2 {
-		return nil, errors.New("unrecognized TRENDnet startup slot")
+		return nil, fmt.Errorf("%w: unrecognized TRENDnet startup slot", errInvalidStartupBackup)
 	}
 	// issN.conf is binary; validate the model marker and checksum without
 	// persisting or exposing any of its contents.
@@ -567,7 +587,7 @@ func ValidateStartupBackup(image []byte) error {
 
 func validateStartupBackup(image []byte, model string) error {
 	if len(image) > MaxStartupBackupBytes || !validImage(image, model) {
-		return errors.New("could not qualify the TRENDnet startup image")
+		return errInvalidStartupBackup
 	}
 	return nil
 }

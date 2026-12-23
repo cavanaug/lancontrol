@@ -6,40 +6,54 @@
   "required": ["api_version", "operation"],
   "properties": {
     "api_version": {"const": 1},
-    "operation": {"enum": ["wlan.create", "wlan.update", "wlan.delete", "wlan.rotate-credentials", "radio.update", "regulatory.update"]},
+    "operation": {"enum": ["wlan.create", "wlan.update", "wlan.delete", "wlan.rotate-credentials", "radio.update", "regulatory.update", "client.disconnect"]},
     "ssid": {"$ref": "#/$defs/ssid"},
     "wlan": {"$ref": "#/$defs/wlan"},
     "radio": {"$ref": "#/$defs/radio"},
-    "regulatory": {"$ref": "#/$defs/regulatory"}
+    "regulatory": {"$ref": "#/$defs/regulatory"},
+    "client": {"$ref": "#/$defs/client"}
   },
   "oneOf": [
     {
-      "properties": {"operation": {"const": "wlan.create"}, "ssid": false, "radio": false, "regulatory": false, "wlan": {"required": ["credentials"]}},
+      "properties": {"operation": {"const": "wlan.create"}, "ssid": false, "radio": false, "regulatory": false, "client": false, "wlan": {"required": ["credentials"]}},
       "required": ["wlan"]
     },
     {
-      "properties": {"operation": {"const": "wlan.update"}, "radio": false, "regulatory": false},
+      "properties": {"operation": {"const": "wlan.update"}, "radio": false, "regulatory": false, "client": false},
       "required": ["ssid", "wlan"]
     },
     {
-      "properties": {"operation": {"const": "wlan.delete"}, "wlan": false, "radio": false, "regulatory": false},
+      "properties": {"operation": {"const": "wlan.delete"}, "wlan": false, "radio": false, "regulatory": false, "client": false},
       "required": ["ssid"]
     },
     {
-      "properties": {"operation": {"const": "wlan.rotate-credentials"}, "radio": false, "regulatory": false, "wlan": {"required": ["credentials"]}},
+      "properties": {"operation": {"const": "wlan.rotate-credentials"}, "radio": false, "regulatory": false, "client": false, "wlan": {"required": ["credentials"]}},
       "required": ["ssid", "wlan"]
     },
     {
-      "properties": {"operation": {"const": "radio.update"}, "ssid": false, "wlan": false, "regulatory": false},
+      "properties": {"operation": {"const": "radio.update"}, "ssid": false, "wlan": false, "regulatory": false, "client": false},
       "required": ["radio"]
     },
     {
-      "properties": {"operation": {"const": "regulatory.update"}, "ssid": false, "wlan": false, "radio": false},
+      "properties": {"operation": {"const": "regulatory.update"}, "ssid": false, "wlan": false, "radio": false, "client": false},
       "required": ["regulatory"]
+    },
+    {
+      "properties": {"operation": {"const": "client.disconnect"}, "ssid": false, "wlan": false, "radio": false, "regulatory": false},
+      "required": ["client"]
     }
   ],
   "$defs": {
     "ssid": {"type": "string", "minLength": 1, "maxLength": 32, "description": "SSID is additionally limited to 32 UTF-8 bytes."},
+    "client": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mac", "interface"],
+      "properties": {
+        "mac": {"type": "string", "pattern": "^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", "description": "Unicast station MAC address."},
+        "interface": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$", "description": "Exact running AP interface from GET /clients."}
+      }
+    },
     "vlan": {"type": "integer", "minimum": 1, "maximum": 4094},
     "wlan": {
       "type": "object",

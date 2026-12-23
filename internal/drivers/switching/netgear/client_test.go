@@ -75,8 +75,8 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	const password = "demo&+#"
-	var reorderPorts, expired, mstp atomic.Bool
-	var logins atomic.Int32
+	var reorderPorts, expired, mstp, failHome atomic.Bool
+	var logins, logouts atomic.Int32
 	sessionID := func() string { return fmt.Sprintf("%032d", logins.Load()) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, digest, present := strings.Cut(r.URL.RawQuery, "&bj4=")
@@ -125,16 +125,37 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				t.Error("invalid native session envelope")
 			}
 			decoded, err := rsa.DecryptPKCS1v15(nil, key, token)
-			if err != nil || string(decoded) != sessionID() || r.Method != http.MethodGet {
-				t.Error("missing authenticated read")
+			if err != nil || string(decoded) != sessionID() {
+				t.Error("missing authenticated session")
 				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if cmd == "home_logout" {
+				body, _ := io.ReadAll(r.Body)
+				const want = `{"_ds=1&empty=1&xsrf=fixture-logout-token&_de=1":{}}`
+				if r.Method != http.MethodPost || string(body) != want {
+					t.Error("logout did not submit the stock form")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				logouts.Add(1)
+				io.WriteString(w, `{"status":"ok"}`)
+				return
+			}
+			if r.Method != http.MethodGet {
+				t.Error("unexpected authenticated write")
+				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
 			}
 			switch cmd {
 			case "sys_info":
 				fmt.Fprintf(w, `{"data":{"txtVerModelName":"GS308T","txtSwVer":"1.0.5.12","txtBootVer":"1.0.0.%d"}}`, logins.Load()+1)
 			case "home_home":
-				io.WriteString(w, `{"data":{"model":"GS308T","sysSN":"fixture-switch","ports":[`)
+				if failHome.Swap(false) {
+					http.Error(w, "temporary read failure", http.StatusServiceUnavailable)
+					return
+				}
+				io.WriteString(w, `{"data":{"model":"GS308T","sysSN":"fixture-switch","xsrf":"fixture-logout-token","ports":[`)
 				for i := 0; i < 16; i++ {
 					if i != 0 {
 						io.WriteString(w, ",")
@@ -463,5 +484,19 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	}
 	if pvids, err := connection.PortVLAN.PortVLANs(ctx); err == nil || pvids != nil {
 		t.Fatalf("accepted positional PVID rows that disagree with named membership: %v", err)
+	}
+	connection.Close()
+	connection.Close()
+	if logouts.Load() != 1 {
+		t.Fatalf("native logout count = %d, want one for the current session", logouts.Load())
+	}
+	failHome.Store(true)
+	if _, err := Connect(ctx, server.URL, true, func(bool) (string, string, error) {
+		return "", password, nil
+	}); err == nil {
+		t.Fatal("connection succeeded after port inventory read failed")
+	}
+	if logouts.Load() != 2 {
+		t.Fatalf("native logout count = %d, want cleanup for the partially opened session", logouts.Load())
 	}
 }

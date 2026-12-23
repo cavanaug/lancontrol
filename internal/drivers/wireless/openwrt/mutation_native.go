@@ -40,7 +40,7 @@ finish() {
 )
 
 // Return only section identities and exact SSIDs for unrelated wifi-ifaces.
-// The native default BSS is inspected only for a request naming its exact SSID.
+// For a selected native BSS, project typed fields and the names of its options.
 const wlanMutationConfigCommand = `clean_uci() { ` + wlanPendingCheck + `; }
 read_baseline() { ` + wlanBaselineCommand + `; }
 clean_uci || { printf '%s' stale; exit 0; }
@@ -52,8 +52,8 @@ before=$(read_baseline) || exit 1
    if (type(w) != "object" || type(n) != "object") exit(1);
    let ssid = b64dec(getenv("WIFICTL_SSID"));
    let existing = w["` + existing5GHzBSS + `"];
-   let scoped = type(ssid) == "string" && ssid != "" &&
-     type(existing) == "object" && !existing[".anonymous"] && existing.ssid == ssid;
+   let has_ssid = type(ssid) == "string" && ssid != "";
+   let scoped = has_ssid && type(existing) == "object" && !existing[".anonymous"] && existing.ssid == ssid;
    for (let name, s in w) {
     if (s[".type"] == "wifi-device") {
       w[name] = { ".type": s[".type"], ".anonymous": s[".anonymous"],
@@ -67,7 +67,13 @@ before=$(read_baseline) || exit 1
       if (s[".anonymous"] || (!match(name, /^wifictl_[0-9a-f]{24}_radio1_v[1-9][0-9]*$/) &&
                               !(scoped && match(name, /^` + existing5GHzBSS + `_v[1-9][0-9]*$/))))
         w[name] = { ".type": s[".type"], iface: s.iface };
-    } else if (s[".type"] != "wifi-iface" || s[".anonymous"] ||
+     } else if (s[".type"] == "wifi-iface" && has_ssid && s.ssid == ssid && !s[".anonymous"] &&
+                name != "` + existing5GHzBSS + `" && !match(name, /^wifictl_[0-9a-f]{24}_radio1$/)) {
+       w[name] = { ".type": s[".type"], ".anonymous": s[".anonymous"], ".option_names": keys(s),
+         ssid: s.ssid, device: s.device, mode: s.mode, encryption: s.encryption, key: s.key, network: s.network };
+       for (let opt in ["disabled", "ieee80211w", "ocv"])
+         if (opt in s) w[name][opt] = s[opt];
+     } else if (s[".type"] != "wifi-iface" || s[".anonymous"] ||
                (!match(name, /^wifictl_[0-9a-f]{24}_[a-zA-Z0-9_]+$/) &&
                 !(scoped && name == "` + existing5GHzBSS + `"))) {
       w[name] = { ".type": s[".type"], ssid: s.ssid };
@@ -192,15 +198,22 @@ func (d *Device) readMutationRuntime(ctx context.Context) (mutationRuntimeState,
 
 func runtimeHasWLAN(state mutationRuntimeState, expected map[string]wlanInstance, ssid string) bool {
 	var seen int
-	section := ownedWLANSection(ssid, qualified5GHzRadio)
+	sections := map[string]bool{ownedWLANSection(ssid, qualified5GHzRadio): true}
+	for _, target := range expected {
+		sections[target.section] = true
+	}
 	for radio, status := range state {
 		target, wanted := expected[radio]
+		encryption := target.encryption
+		if encryption == "" {
+			encryption = "psk2"
+		}
 		for _, iface := range status.Interfaces {
-			if iface.SSID != ssid && iface.Section != section && (target.section == "" || iface.Section != target.section) {
+			if iface.SSID != ssid && !sections[iface.Section] {
 				continue
 			}
 			if !wanted || iface.Section != target.section || iface.SSID != ssid ||
-				!interfaceNamePattern.MatchString(iface.IfName) || iface.Mode != "ap" || iface.Encryption != "psk2" ||
+				!interfaceNamePattern.MatchString(iface.IfName) || iface.Mode != "ap" || iface.Encryption != encryption ||
 				!runtimeWLANAttachmentsMatch(iface, target) || !*status.Up || *status.Pending {
 				return false
 			}
@@ -297,6 +310,24 @@ const wlanStageScript = `
   let c = cursor("/etc/config", "/var/lock/wifictl-wireless", "");
   if (!c.load("wireless")) exit(1);
   for (let op in ops) {
+    if (op.ssid) {
+      if (!match(op.section, /^[a-zA-Z0-9_]{1,63}$/) || op.section == "` + existing5GHzBSS + `" ||
+          !(op.radio in ["radio0", "radio1"])) exit(1);
+      let target = c.get_all("wireless", op.section);
+      if (type(target) != "object" || target[".type"] != "wifi-iface" || target[".anonymous"] ||
+          target.mode != "ap" || target.device != op.radio || target.ssid != op.ssid ||
+          !(target.encryption in ["psk2", "sae", "sae-mixed"])) exit(1);
+      if (op.delete) {
+        if (op.option || !c.delete("wireless", op.section)) exit(1);
+        continue;
+      }
+      if (!(op.option in ["encryption", "network", "key"]) ||
+          (op.option == "encryption" && !(op.value in ["psk2", "sae", "sae-mixed"])) ||
+          (op.option == "network" && !match(op.value, /^[a-zA-Z0-9_]{1,63}$/))) exit(1);
+      let value = op.option == "network" && type(target.network) == "array" ? [op.value] : op.value;
+      if (!c.set("wireless", op.section, op.option, value)) exit(1);
+      continue;
+    }
     if (!match(op.section, /^(wifictl_[0-9a-f]{24}_radio1|` + existing5GHzBSS + `)(_[sv][1-9][0-9]*)?$/)) exit(1);
     if (op.section == "` + existing5GHzBSS + `") {
       if (!(op.option in ["network", "key", "dynamic_vlan"])) exit(1);

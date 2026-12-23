@@ -3,12 +3,127 @@ package switchcli
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 )
+
+func TestFrontPanelLAGOneShotTPLink(t *testing.T) {
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	const loginForm = `<FORM id="form0" method="POST" name="submitForm" action="%s"><input name="username"><input name="password"></FORM>`
+	const smartPortPage = `<script>var all_info = {
+ state:[1,1,1,1,1,1,1,0,0,0], spd_cfg:[1,1,1,1,1,1,1,1,0,0],
+ spd_act:[0,0,0,0,0,6,0,0,0,0], fc_cfg:[0,0,0,0,0,0,0,0,0,0], fc_act:[0,0,0,0,0,0,0,0,0,0],
+ trunk_info:[0,0,0,0,0,2,2,0,0,0]};</script>`
+	for _, tc := range []struct {
+		model, public, login, logout, portPage string
+		pages                                  map[string]string
+		wantReads                              int
+	}{
+		{
+			model: "TL-SG108E", public: `www.tp-link.com ` + strings.Replace(loginForm, "%s", "/logon.cgi", 1),
+			login: `<script>var logonInfo = new Array(0, 0);</script>`, logout: "/Logout.htm",
+			portPage: "/PortSettingRpm.htm", wantReads: 1,
+			pages: map[string]string{
+				"/SystemInfoRpm.htm": `<script>var info_ds = {hardwareStr:["TL-SG108E 4.0"],
+ firmwareStr:["1.0.0 Build 20211021 Rel.58928"],macStr:["02:00:00:00:00:03"]};</script>`,
+				"/PortSettingRpm.htm": smartPortPage,
+			},
+		},
+		{
+			model: "TL-SG208E", public: `www.tp-link.com logonInfo js/index.88854d62.js ` + strings.Replace(loginForm, "%s", "logon.cgi", 1),
+			login: `<script>var allow = 1;</script><script>top.location.href="homepage.html"</script>`, logout: "/logout.cgi",
+			portPage: "/sys_portsetting.html", wantReads: 2, // Connect qualification plus one overlay read.
+		},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			pages := tc.pages
+			if pages == nil {
+				pages = make(map[string]string)
+				for _, page := range []string{"sys_SystemInfoRpm.html", "sys_portsetting.html", "portCur.xml", "vlan_8021q.html", "vlanEntry.xml", "sys_Ipsetting.html"} {
+					data, err := os.ReadFile(filepath.Join("..", "drivers", "switching", "tplinkeasymanaged", "testdata", "tl-sg208e", page))
+					if err != nil {
+						t.Fatal(err)
+					}
+					pages["/"+page] = string(data)
+				}
+			}
+			var mu sync.Mutex
+			reads := make(map[string]int)
+			authenticated := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				path := r.URL.Path
+				reads[path]++
+				switch path {
+				case "/login.cgi":
+					http.NotFound(w, r) // Earlier HRUI family probe.
+				case "/":
+					io.WriteString(w, tc.public)
+				case "/logon.cgi":
+					if r.Method != http.MethodPost || r.ParseForm() != nil ||
+						r.PostForm.Get("username") != "fixture-user" || r.PostForm.Get("password") != "fixture-password" {
+						t.Error("invalid fixture login")
+						http.Error(w, "login rejected", http.StatusUnauthorized)
+						return
+					}
+					if tc.model == "TL-SG208E" {
+						http.SetCookie(w, &http.Cookie{Name: "Cookies", Value: "fixture-session"})
+					}
+					authenticated = true
+					io.WriteString(w, tc.login)
+				default:
+					if !authenticated || r.Method != http.MethodGet {
+						t.Errorf("unexpected unauthenticated or non-read request to %s", path)
+						http.Error(w, "rejected", http.StatusUnauthorized)
+						return
+					}
+					if path == tc.logout {
+						authenticated = false
+						return
+					}
+					body, ok := pages[path]
+					if !ok {
+						t.Errorf("unexpected native request to %s", path)
+						http.NotFound(w, r)
+						return
+					}
+					if path == "/sys_portsetting.html" && reads[path] > 1 {
+						// The post-connect read must see the newer association.
+						body = strings.Replace(body, "trunk_info:[0,0,0,0,0,0,0,0,]", "trunk_info:[0,0,0,0,0,0,2,2,]", 1)
+					}
+					io.WriteString(w, body)
+				}
+			}))
+			defer server.Close()
+			var out, stderr bytes.Buffer
+			args := []string{"command", "--host", server.URL, "--username", "fixture-user", "show", "visual", "lagg"}
+			if err := run(t.Context(), args, nil, &out, &stderr); err != nil {
+				t.Fatalf("show visual lagg: %v (%s)", err, stderr.String())
+			}
+			if text := out.String(); !strings.Contains(text, tc.model) || strings.Count(text, "▌  2 ▐") != 2 {
+				t.Fatalf("expected model and two members of group 2:\n%s", text)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if reads[tc.portPage] != tc.wantReads || reads["/logon.cgi"] != 1 || reads[tc.logout] != 1 {
+				t.Errorf("native requests = %v; want %d port reads, one login and one logout", reads, tc.wantReads)
+			}
+			if tc.model == "TL-SG208E" && (reads["/portCur.xml"] != 2 || reads["/vlan_8021q.html"] != 2 ||
+				reads["/vlanEntry.xml"] != 2 || reads["/sys_Ipsetting.html"] != 2 || reads["/sys_SystemInfoRpm.html"] != 1) {
+				t.Errorf("native requests = %v; want complete qualification and exactly one fresh snapshot", reads)
+			}
+		})
+	}
+}
 
 func TestFrontPanelLAGOneShotTRENDnetRPC(t *testing.T) {
 	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")

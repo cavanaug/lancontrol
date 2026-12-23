@@ -5,9 +5,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/wireless"
 )
 
@@ -163,6 +165,108 @@ func TestShellShowsVisualOnConnect(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShellShowsAvailableFirmwareAfterVisual(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"live", []string{"connect", "ap"}, true},
+		{"replay", []string{"connect", "--replay", "fixture"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ap := &visualReleaseAP{}
+			cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+			var out, stderr bytes.Buffer
+			if code := cli.Run(t.Context(), tc.args, strings.NewReader("exit\n"), &out, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			view := strings.Index(out.String(), "At-A-Glance")
+			notice := strings.Index(out.String(), "New OpenWrt firmware release available:")
+			if tc.want {
+				if view < 0 || notice < view || !strings.Contains(out.String(), "25.12.7") ||
+					!strings.Contains(out.String(), "Use switchctl to perform firmware upgrades.") || ap.checks != 1 {
+					t.Fatalf("expected a release notice after the visual:\n%s", &out)
+				}
+			} else if notice >= 0 || ap.checks != 0 {
+				t.Fatalf("replay unexpectedly checked for releases:\n%s", &out)
+			}
+		})
+	}
+}
+
+func TestShowImagesCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		input  string
+		checks int
+		want   string
+	}{
+		{"available", []string{"command", "--host", "ap", "show", "images", "available"}, "", 1, "25.12.7"},
+		{"available in shell", []string{"connect", "ap"}, "show images available\nexit\n", 2, "25.12.7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ap := &visualReleaseAP{}
+			cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+			var out, stderr bytes.Buffer
+			if code := cli.Run(t.Context(), tc.args, strings.NewReader(tc.input), &out, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			if ap.checks != tc.checks || !strings.Contains(out.String(), tc.want) ||
+				!strings.Contains(out.String(), "Use switchctl to perform firmware upgrades.") {
+				t.Fatalf("unexpected images output (%d release lookups):\n%s", ap.checks, &out)
+			}
+		})
+	}
+}
+
+func TestInteractiveConnectDoesNotWaitForFirmwareCatalog(t *testing.T) {
+	ap := &visualReleaseAP{releaseGate: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	s := console{
+		cli: CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }},
+		out: &out, interactive: true,
+	}
+	t.Cleanup(s.disconnect)
+
+	connected := make(chan error, 1)
+	go func() { connected <- s.execute(ctx, []string{"connect", "ap"}) }()
+	select {
+	case err := <-connected:
+		if err != nil || !strings.Contains(out.String(), "Connected to ") ||
+			!strings.Contains(out.String(), "Checking OpenWrt firmware releases in the background.") {
+			t.Fatalf("connect failed: %v\n%s", err, &out)
+		}
+	case <-time.After(time.Second):
+		t.Error("interactive connect waited for the firmware catalog")
+		cancel()
+		<-connected
+	}
+}
+
+type visualReleaseAP struct {
+	visualAP
+	checks      int
+	releaseGate chan struct{}
+}
+
+func (ap *visualReleaseAP) OpenWrtReleases(ctx context.Context) (firmware.OpenWrtReleaseInventory, error) {
+	ap.checks++
+	if ap.releaseGate != nil {
+		select {
+		case <-ap.releaseGate:
+		case <-ctx.Done():
+			return firmware.OpenWrtReleaseInventory{}, ctx.Err()
+		}
+	}
+	return firmware.OpenWrtReleaseInventory{
+		Running: firmware.ImageBuild{Version: "25.12.6"}, Latest: firmware.ImageBuild{Version: "25.12.7"}, SingleImage: true,
+	}, nil
 }
 
 func TestShellConnectionSurvivesAnUnavailableVisual(t *testing.T) {

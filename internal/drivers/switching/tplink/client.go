@@ -56,7 +56,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	client, err := webmgmt.Client(true)
+	client, err := webmgmt.Client(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -104,13 +104,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	// The switch keys login and logout by source IP. Keep this session on
 	// the exact endpoint that provided the fingerprint, even for DNS aliases.
-	transport := client.Transport.(*http.Transport).Clone()
-	dial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dial(ctx, network, endpoint)
-	}
-	client.CloseIdleConnections()
-	client.Transport = transport
+	webmgmt.PinPeer(client, endpoint)
 	username, password, err := credentials(true)
 	if err != nil {
 		return nil, err
@@ -133,9 +127,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d}
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, Counters: d, ManagementIPv4Read: d}
 	if !webmgmt.VerifiedOnly(ctx) {
-		services.Counters = d
 		services.IGMP, services.IGMPConfigRead, services.IGMPGroupsRead = d, d, d
 		services.Loop, services.LoopConfigRead = d, d
 		services.SystemInfoRead = d

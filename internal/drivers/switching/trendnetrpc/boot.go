@@ -30,7 +30,7 @@ func (s *session) readConfigBoot(ctx context.Context) (nativeConfigBoot, error) 
 
 func (state nativeConfigBoot) public() switches.ConfigurationBoot {
 	return switches.ConfigurationBoot{
-		Slots: []string{"slot1", "slot2"}, Current: fmt.Sprintf("slot%d", state.Current), NextBoot: fmt.Sprintf("slot%d", state.Next),
+		Slots: []string{"config1", "config2"}, Current: fmt.Sprintf("config%d", state.Current), NextBoot: fmt.Sprintf("config%d", state.Next),
 	}
 }
 
@@ -54,7 +54,7 @@ func (c *Client) SelectConfigurationBoot(ctx context.Context, intent *switches.B
 	if c.verifiedOnly || webmgmt.VerifiedOnly(ctx) {
 		return switches.Result{}, ErrUnsupportedProfile
 	}
-	if err := intent.Validate(action, "slot"); err != nil {
+	if err := intent.Validate(action, "config"); err != nil {
 		return switches.Result{}, err
 	}
 	var result switches.Result
@@ -71,7 +71,7 @@ func (c *Client) SelectConfigurationBoot(ctx context.Context, intent *switches.B
 		}
 		desired := before
 		desired.Next = 1
-		if intent.NextBoot == "slot2" {
+		if intent.NextBoot == "config2" {
 			desired.Next = 2
 		}
 		result = switches.Result{Before: before.public(), After: desired.public(), Changed: before.Next != desired.Next}

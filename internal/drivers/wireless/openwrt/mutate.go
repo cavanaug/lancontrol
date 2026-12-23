@@ -36,6 +36,7 @@ func (d *Device) addWriteCapabilities(caps *wireless.Capabilities) {
 		caps.PPSK = d.ppskCapable
 		caps.CredentialVLAN = d.credentialVLANCapable
 		caps.RegulatoryWrite = len(d.radioWriteRadios) == 2
+		caps.ClientDisconnect = true
 	}
 	d.addRadioWriteCapability(caps)
 }
@@ -48,21 +49,24 @@ func (o mutationOptions) value(name string) string {
 }
 
 type wlanInstance struct {
-	section string
-	radio   string
-	network string
-	key     string
-	keys    []stationCredential // PPSK credentials; mutually exclusive with key.
-	vlans   map[int]string      // Per-credential existing AP network attachments.
+	section    string
+	radio      string
+	network    string
+	key        string
+	encryption string              // Empty for the existing managed WPA2 path.
+	keys       []stationCredential // PPSK credentials; mutually exclusive with key.
+	vlans      map[int]string      // Per-credential existing AP network attachments.
 }
 
-// The native transaction accepts only managed wifi-iface, wifi-station and wifi-vlan
-// sections. Option is empty when creating or deleting the section itself.
+// SSID and Radio identify a conventional AP when editing it in place.
+// Option is empty when creating or deleting the section itself.
 type wlanEdit struct {
 	Section string `json:"section"`
 	Option  string `json:"option,omitempty"`
 	Value   string `json:"value,omitempty"`
 	Delete  bool   `json:"delete,omitempty"`
+	SSID    string `json:"ssid,omitempty"`
+	Radio   string `json:"radio,omitempty"`
 }
 
 type wlanBaseline struct {
@@ -74,6 +78,7 @@ type wlanBaseline struct {
 type wlanCandidate struct {
 	wlanBaseline
 	ssid         string
+	nativeWLAN   bool
 	stationFiles map[string]string
 	attachments  map[string]vlanAttachment
 	current      map[string]wlanInstance // keyed by radio
@@ -87,6 +92,9 @@ func (d *Device) checkMutation(req wireless.Mutation) error {
 		return err
 	}
 	caps := wireless.Capabilities{Bands: []wireless.Band{wireless.Band5GHz}}
+	if req.Operation == wireless.UpdateWLAN {
+		caps.Bands = append(caps.Bands, wireless.Band2GHz)
+	}
 	d.addWriteCapabilities(&caps)
 	return req.CheckCapabilities(caps)
 }
@@ -100,6 +108,9 @@ func (d *Device) Mutate(ctx context.Context, req wireless.Mutation, apply bool) 
 	}
 	if req.Operation == wireless.UpdateRegulatory {
 		return d.mutateRegulatory(ctx, *req.Regulatory, apply)
+	}
+	if req.Operation == wireless.DisconnectClient {
+		return d.disconnectClient(ctx, *req.Client, apply)
 	}
 	ssid, err := mutationSSID(req)
 	if err != nil {
@@ -132,8 +143,8 @@ func mutationSSID(req wireless.Mutation) (string, error) {
 	ssid := req.SSID
 	if req.WLAN != nil {
 		ssid = req.WLAN.SSID
-		if req.WLAN.Security != wireless.WPA2 {
-			return "", wireless.Unsupported("OpenWrt WLAN writes require WPA2-Personal")
+		if req.Operation == wireless.CreateWLAN && req.WLAN.Security != wireless.WPA2 {
+			return "", wireless.Unsupported("creating OpenWrt WLANs requires WPA2-Personal")
 		}
 	}
 	if strings.ContainsFunc(ssid, unicode.IsControl) {
@@ -165,27 +176,23 @@ func (d *Device) readWLANBaseline(ctx context.Context, existingSSID string) (wla
 
 func (d *Device) planWLAN(ctx context.Context, req wireless.Mutation, ssid string) (wlanCandidate, error) {
 	var existingSSID string
-	if req.Operation == wireless.UpdateWLAN {
+	if req.Operation == wireless.UpdateWLAN || req.Operation == wireless.DeleteWLAN {
 		existingSSID = ssid
 	}
-	config, err := d.readMutationConfig(ctx, existingSSID)
+	baseline, err := d.readWLANBaseline(ctx, existingSSID)
 	if err != nil {
 		return wlanCandidate{}, err
 	}
-	current, err := currentWLANInstances(config.Wireless, req.Operation, ssid)
-	if err != nil {
-		return wlanCandidate{}, err
-	}
-	runtime, digest, err := d.readMutationRuntime(ctx)
-	if err != nil {
-		return wlanCandidate{}, err
-	}
-	baseline := wlanBaseline{config: config, runtime: runtime, runtimeDigest: digest}
-	return d.planWLANWithCurrent(ctx, req, ssid, baseline, current)
+	return d.planWLANFrom(ctx, req, ssid, baseline)
 }
 
 func (d *Device) planWLANFrom(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline) (wlanCandidate, error) {
 	current, err := currentWLANInstances(baseline.config.Wireless, req.Operation, ssid)
+	if (req.Operation == wireless.UpdateWLAN || req.Operation == wireless.DeleteWLAN) &&
+		baseline.config.Wireless[existing5GHzBSS].value("ssid") != ssid &&
+		(err != nil || req.WLAN != nil && req.WLAN.Security != wireless.WPA2) {
+		return d.planNativeWLAN(ctx, req, ssid, baseline)
+	}
 	if err != nil {
 		return wlanCandidate{}, err
 	}
@@ -217,6 +224,9 @@ func currentWLANInstances(config map[string]mutationOptions, operation, ssid str
 }
 
 func (d *Device) planWLANWithCurrent(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline, current map[string]wlanInstance) (wlanCandidate, error) {
+	if req.WLAN != nil && req.WLAN.Security != wireless.WPA2 {
+		return wlanCandidate{}, wireless.Unsupported("the managed PPSK and default WLAN write scope requires WPA2-Personal")
+	}
 	config, runtime := baseline.config, baseline.runtime
 	section := ownedWLANSection(ssid, qualified5GHzRadio)
 	for radio, state := range runtime {
@@ -504,6 +514,10 @@ func (c *wlanCandidate) planEdits(ssid string) {
 			)
 			c.change.Steps = append(c.change.Steps, "Add a named WPA2 access point on a requested radio")
 		}
+		if current.encryption != desired.encryption {
+			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "encryption", Value: desired.encryption})
+			c.change.Steps = append(c.change.Steps, "Set the WLAN security mode to "+string(securityFor(desired.encryption)))
+		}
 		if current.network != desired.network {
 			c.edits = append(c.edits, wlanEdit{Section: desired.section, Option: "network", Value: desired.network, Delete: desired.network == ""})
 			c.change.Steps = append(c.change.Steps, "Set the WLAN's existing VLAN attachment")
@@ -525,7 +539,13 @@ func (c *wlanCandidate) planEdits(ssid string) {
 			c.planStationEdits(c.current[radio], wlanInstance{})
 			c.planCredentialVLANEdits(c.current[radio], wlanInstance{})
 			c.edits = append(c.edits, wlanEdit{Section: c.current[radio].section, Delete: true})
-			c.change.Steps = append(c.change.Steps, "Remove a managed access point for the selected SSID")
+			c.change.Steps = append(c.change.Steps, "Remove an access point for the selected SSID")
+		}
+	}
+	if c.nativeWLAN {
+		for i, edit := range c.edits {
+			c.edits[i].SSID = ssid
+			c.edits[i].Radio = c.config.Wireless[edit.Section].value("device")
 		}
 	}
 	c.change.Changed = len(c.edits) != 0
@@ -583,7 +603,7 @@ func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, target
 	if status == "not_started" {
 		return outcome, wireless.Unavailable("could not open a verified OpenWrt WLAN write channel")
 	}
-	needsAcknowledgement := slices.ContainsFunc(targets, wlanCandidate.needsPPSKReloadAcknowledgement)
+	needsAcknowledgement := slices.ContainsFunc(targets, wlanCandidate.needsCredentialReloadAcknowledgement)
 	if err == nil {
 		switch status {
 		case "busy":
@@ -605,7 +625,7 @@ func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, target
 		message = "OpenWrt saved the requested WLAN configuration, but running WLAN status could not be verified"
 	}
 	if verified && needsAcknowledgement {
-		message = "OpenWrt saved and generated the requested credentials, but did not confirm that hostapd loaded them"
+		message = "OpenWrt saved the requested credentials, but did not confirm that hostapd loaded them"
 	}
 	return outcome, &wireless.Failure{Code: "apply_uncertain", Message: message}
 }
@@ -644,7 +664,13 @@ func persistedWLANSectionsMatch(candidate wlanCandidate, readback map[string]mut
 	allowExisting := candidate.current[qualified5GHzRadio].section == existing5GHzBSS
 	for name, section := range readback {
 		if section.value(".type") == "wifi-iface" && section.value("ssid") == candidate.ssid {
-			instance, err := qualifiedWLANInstance(name, section, candidate.ssid, readback, allowExisting)
+			var instance wlanInstance
+			var err error
+			if candidate.nativeWLAN {
+				instance, err = nativeWLANInstance(name, section, readback)
+			} else {
+				instance, err = qualifiedWLANInstance(name, section, candidate.ssid, readback, allowExisting)
+			}
 			if err != nil {
 				return false
 			}
@@ -747,6 +773,9 @@ func (d *Device) verifyRuntimeStationFiles(ctx context.Context, runtime mutation
 	for _, radio := range runtime {
 		for _, iface := range radio.Interfaces {
 			if _, check := files[hostapdFile(iface.IfName, "psk")]; check && !d.hostapdBSSEnabled(ctx, iface.IfName) {
+				return false
+			}
+			if candidate.nativeWLAN && iface.SSID == candidate.ssid && !d.hostapdBSSEnabled(ctx, iface.IfName) {
 				return false
 			}
 		}

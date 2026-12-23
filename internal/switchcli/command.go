@@ -25,7 +25,7 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
-	apply := flags.Bool("apply", false, "apply a boot selection")
+	apply := flags.Bool("apply", false, "apply a boot selection, save startup configuration, or reload")
 	force := flags.Bool("force", false, "allow a supported protected-port change")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
@@ -44,7 +44,9 @@ An explicit URL forces its scheme.
   show inventory
   show snmp
   show logging
+  show ntp [status]
   show boot-config
+  show images [available [detail]]
   show configuration slots
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
@@ -55,8 +57,12 @@ An explicit URL forces its scheme.
   show ipv6 interface
 
 Standalone boot selection (requires --apply or --dry-run):
-  boot system {image1|image2}
-  boot startup-config {slot1|slot2}
+  boot system {image1:|image2:}
+  boot startup-config {config1:|config2:} (switchctl extension)
+
+Standalone lifecycle commands (require --apply):
+  write memory
+  reload
 
 Legacy one-command writes:
   hostname NAME
@@ -109,6 +115,7 @@ Legacy one-command writes:
 		return err
 	}
 	read := strings.EqualFold(words[0], "show")
+	lifecycle := lifecycleCommand(words)
 	var request switches.Mutation
 	if sessionCommands != nil {
 		if *dryRun {
@@ -116,6 +123,10 @@ Legacy one-command writes:
 		}
 		if *force {
 			sessionCommands[len(sessionCommands)-1] = append(sessionCommands[len(sessionCommands)-1], "--force")
+		}
+	} else if lifecycle != "" {
+		if !*apply || *dryRun || *force {
+			return fmt.Errorf("%s requires --apply without --dry-run or --force", lifecycle)
 		}
 	} else if read {
 		if *force {
@@ -145,8 +156,8 @@ Legacy one-command writes:
 	if boot && *apply == *dryRun {
 		return errors.New("boot selection requires exactly one of --apply or --dry-run")
 	}
-	if *apply && !boot {
-		return errors.New("--apply is only used for standalone boot selection")
+	if *apply && !boot && lifecycle == "" {
+		return errors.New("--apply is only used for standalone boot selection, startup save, or reload")
 	}
 	c := console{out: shellio.WithOutputMode(out, mode), stdin: in, in: bufio.NewScanner(in), allowHTTP: *allowHTTP, verifiedOnly: *verifiedOnly}
 	defer c.disconnect()
@@ -167,6 +178,9 @@ Legacy one-command writes:
 	}
 	if read {
 		return c.execute(ctx, words)
+	}
+	if lifecycle != "" {
+		return c.executeLifecycle(ctx, lifecycle)
 	}
 	protectionForce := *force && c.device.PortProtectionForce
 	if *force && !protectionForce {
@@ -240,7 +254,7 @@ func parseSessionBlock(args []string) ([][]string, error) {
 	}
 	for _, words := range commands[1 : len(commands)-1] {
 		switch strings.ToLower(words[0]) {
-		case "configure", "commit", "abort", "connect", "disconnect", "export":
+		case "configure", "commit", "abort", "connect", "disconnect", "export", "install", "write", "reload":
 			return nil, errors.New("a configuration block can contain only one session and one final commit")
 		}
 	}

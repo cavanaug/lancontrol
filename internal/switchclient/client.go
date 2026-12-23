@@ -40,6 +40,7 @@ type (
 
 type Config struct {
 	Host, Username, Password string
+	Vendor, Model            string // Optional discovery hints.
 	AllowHTTP                bool
 	VerifiedOnly             bool
 }
@@ -73,7 +74,10 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 	if config.Password == "" && switching.RequiresPassword(config.Host) {
 		return nil, fmt.Errorf("%w: password is required", ErrInvalidRequest)
 	}
-	options := switching.Options{AllowHTTP: config.AllowHTTP, VerifiedOnly: config.VerifiedOnly}
+	options := switching.Options{
+		AllowHTTP: config.AllowHTTP, VerifiedOnly: config.VerifiedOnly,
+		Vendor: config.Vendor, Model: config.Model,
+	}
 	connection, err := switching.Open(ctx, config.Host, options, func(usernameRequired bool) (string, string, error) {
 		if usernameRequired && strings.TrimSpace(config.Username) == "" {
 			return "", "", fmt.Errorf("%w: username is required for this profile", ErrInvalidRequest)
@@ -112,6 +116,12 @@ func (c *Client) SNMPConfig(ctx context.Context) (model.SNMPConfig, error) {
 
 func (c *Client) Syslog(ctx context.Context) (model.SyslogConfig, error) {
 	return readService(ctx, c.connection.SyslogRead, model.SyslogReader.Syslog)
+}
+
+func (c *Client) NTP(ctx context.Context) (model.NTPConfig, error) {
+	config, err := readService(ctx, c.connection.NTPRead, model.NTPReader.NTP)
+	config.Servers = nonNil(config.Servers)
+	return config, err
 }
 
 func (c *Client) FirmwareBoot(ctx context.Context) (model.FirmwareBoot, error) {
@@ -156,13 +166,18 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	for key, available := range map[string]bool{
 		"boot_firmware":            s.FirmwareBootRead != nil,
 		"boot_firmware_write":      s.FirmwareBootWrite != nil,
+		"firmware_upgrade":         s.FirmwareUpgrade != nil,
 		"boot_configuration":       s.ConfigBootRead != nil,
 		"boot_configuration_write": s.ConfigBootWrite != nil,
+		"startup_config_save":      s.StartupSave != nil,
+		"reboot":                   s.Reboot != nil,
 
 		"port_protection_force":  s.PortProtectionForce,
 		"system_info":            s.SystemInfoRead != nil,
 		"system_settings_write":  s.SystemSettingsWrite != nil,
 		"syslog":                 s.SyslogRead != nil,
+		"ntp":                    s.NTPRead != nil,
+		"ntp_write":              s.NTPWrite != nil,
 		"syslog_write":           s.SyslogWrite != nil,
 		"system_name_write":      systemFields&model.SystemName != 0,
 		"system_location_write":  systemFields&model.SystemLocation != 0,
@@ -395,6 +410,7 @@ func ValidateMutation(request Mutation) error {
 		"telnet_cli": request.TelnetCLI != nil, "ssh_cli": request.SSHCLI != nil, "management_ipv4": request.ManagementIPv4 != nil,
 		"system_settings": request.SystemSettings != nil,
 		"syslog":          request.Syslog != nil,
+		"ntp":             request.NTP != nil,
 		"lldp":            request.LLDP != nil, "storm_control": request.StormControl != nil, "qos_ports": request.PortQoS != nil,
 		"rstp": request.RSTP != nil, "rstp_ports": request.RSTPPort != nil, "loop_detection": request.LoopDetection != nil,
 		"bpdu_passthrough": request.BPDUPassthrough != nil,
@@ -475,10 +491,15 @@ func ValidateMutation(request Mutation) error {
 		return validateUpdate(request.Action, request.SystemSettings)
 	case "syslog":
 		return request.Syslog.Validate(request.Action)
+	case "ntp":
+		if request.Action != "update" {
+			return ErrInvalidRequest
+		}
+		return request.NTP.Validate()
 	case "boot_firmware":
 		return request.BootFirmware.Validate(request.Action, "image")
 	case "boot_configuration":
-		return request.BootConfig.Validate(request.Action, "slot")
+		return request.BootConfig.Validate(request.Action, "config")
 	case "vlan_mode":
 		return request.VLANMode.Validate(request.Action)
 	case "vlan":

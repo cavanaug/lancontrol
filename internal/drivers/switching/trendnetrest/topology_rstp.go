@@ -95,6 +95,10 @@ func validRSTPConfig(c switches.RSTPConfig) bool {
 }
 
 func (d *device) RSTPPorts(ctx context.Context) ([]switches.RSTPPortConfig, error) {
+	// The matched TEG-3102WS exposes configured RSTP ports even in MSTP mode.
+	if d.profile.model == "TEG-3102WS" && d.stockTopology() {
+		return d.readConfiguredRSTPPorts(ctx, false)
+	}
 	state, err := d.readRSTPState(ctx, false)
 	if err != nil {
 		return nil, err
@@ -115,9 +119,17 @@ func (d *device) readRSTPState(ctx context.Context, requireAdmin bool) (rstpStat
 	if err != nil || config.Protocol != "rstp" {
 		return rstpState{config: config}, err
 	}
-	native, err := d.readRSTPPortConfig(ctx, requireAdmin)
+	ports, err := d.readConfiguredRSTPPorts(ctx, requireAdmin)
 	if err != nil {
 		return rstpState{}, err
+	}
+	return rstpState{config: config, ports: ports}, nil
+}
+
+func (d *device) readConfiguredRSTPPorts(ctx context.Context, requireAdmin bool) ([]switches.RSTPPortConfig, error) {
+	native, err := d.readRSTPPortConfig(ctx, requireAdmin)
+	if err != nil {
+		return nil, err
 	}
 	ports := make([]switches.RSTPPortConfig, len(native))
 	for i, row := range native {
@@ -126,7 +138,7 @@ func (d *device) readRSTPState(ctx context.Context, requireAdmin bool) (rstpStat
 			Edge: row.Edge == "Yes", PointToPoint: rstpPointModes[row.Point],
 		}
 	}
-	return rstpState{config: config, ports: ports}, nil
+	return ports, nil
 }
 
 type nativeRSTPPortConfig struct {

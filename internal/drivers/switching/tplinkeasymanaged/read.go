@@ -336,14 +336,22 @@ func (s *snapshot) PortVLANs(context.Context) ([]switches.PortVLAN, error) {
 }
 
 func (s *snapshot) PortStatus(context.Context) ([]switches.PortStatus, error) {
+	return s.portStatus(), nil
+}
+
+func (s *snapshot) portStatus() []switches.PortStatus {
 	result := make([]switches.PortStatus, 0, s.profile.ports)
 	for i, row := range s.state.ports {
 		result = append(result, row.status(i, s.profile.omadaV2))
 	}
-	return result, nil
+	return result
 }
 
 func (s *snapshot) LinkAggregation(context.Context) ([]switches.LAG, error) {
+	return s.linkAggregation(), nil
+}
+
+func (s *snapshot) linkAggregation() []switches.LAG {
 	members := make([][]string, s.profile.lags+1)
 	for i, row := range s.state.ports {
 		if row.lag != 0 {
@@ -356,7 +364,7 @@ func (s *snapshot) LinkAggregation(context.Context) ([]switches.LAG, error) {
 			result = append(result, switches.LAG{ID: strconv.Itoa(id), Members: ports})
 		}
 	}
-	return result, nil
+	return result
 }
 
 func (s *snapshot) Inventory(ctx context.Context) (switches.Inventory, error) {

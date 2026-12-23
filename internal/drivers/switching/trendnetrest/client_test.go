@@ -270,6 +270,35 @@ func TestPortStatusReadsSFPModuleMedia(t *testing.T) {
 	}
 }
 
+func TestPortStatusKeepsResponsiveSFPWhenPeerTimesOut(t *testing.T) {
+	target, _ := newFixture(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/ports/sfpinfomation/9":
+			<-r.Context().Done()
+		case "/api/ports/sfpinfomation/10":
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-token" {
+				t.Error("SFP diagnostics did not use an authenticated GET")
+			}
+			fmt.Fprint(w, `{"restful_res":{"errCode":0,"SFPInformation":{"SFP":{"Present":true,"ConnectorType":"LC  [ 0x07 ]"}}}}`)
+		default:
+			return false
+		}
+		return true
+	})
+	conn, err := Connect(t.Context(), target, true, credentials(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	rows, err := conn.Status.PortStatus(t.Context())
+	if err != nil || len(rows) != 10 {
+		t.Fatalf("port status: %v, %v", rows, err)
+	}
+	if rows[8].SFPModule != switches.SFPModuleUnknown || rows[9].SFPModule != switches.SFPModuleFiber {
+		t.Fatalf("SFP modules: port 9 = %v, port 10 = %v", rows[8].SFPModule, rows[9].SFPModule)
+	}
+}
+
 func TestConnectAndRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

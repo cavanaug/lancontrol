@@ -205,7 +205,7 @@ func (c *console) commandGroups() []commandGroup {
 		},
 		{
 			title: "Management",
-			commands: []liveCommand{
+			commands: append([]liveCommand{
 				version,
 				bindRead(c, "show system", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo,
 					func(out io.Writer, info switches.SystemInfo) error {
@@ -216,21 +216,26 @@ func (c *console) commandGroups() []commandGroup {
 						return showSystemInfo(out, c.device.Identity(), info, true)
 					}),
 				bindRead(c, "show snmp", s.SNMPRead, switches.SNMPReader.SNMPConfig, showSNMPConfig),
+				bindRead(c, "show ntp", s.NTPRead, switches.NTPReader.NTP, showNTP),
+				bindRead(c, "show ntp status", s.NTPRead, switches.NTPReader.NTP, showNTPStatus),
 				bindRead(c, "show logging", s.SyslogRead, switches.SyslogReader.Syslog, showSyslog),
 				bindRead(c, "show boot-config", s.FirmwareBootRead, switches.FirmwareBootReader.FirmwareBoot, showFirmwareBoot),
 				bindRead(c, "show configuration slots", s.ConfigBootRead, switches.ConfigurationBootReader.ConfigurationBoot, showConfigurationBoot),
 				bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
 				bindRead(c, "show ipv6 interface", s.ManagementIPv6Read, switches.ManagementIPv6Reader.ManagementIPv6, showManagementIPv6),
-				{name: "write memory"},
-			},
+			}, c.imageCommands()...),
 			features: []capabilityItem{
 				{"Configure system name", systemFields&switches.SystemName != 0},
 				{"Configure system location", systemFields&switches.SystemLocation != 0},
 				{"Configure system contact", systemFields&switches.SystemContact != 0},
 				{"Provision a read-only SNMPv3 account", s.SNMPWrite != nil},
 				{"[no] logging host HOST", s.SyslogWrite != nil},
-				{"boot system IMAGE", s.FirmwareBootWrite != nil},
-				{"boot startup-config SLOT", s.ConfigBootWrite != nil},
+				{"[no] ntp server HOST (configure session)", s.NTPWrite != nil},
+				{"boot system {image1:|image2:}", s.FirmwareBootWrite != nil},
+				{"boot startup-config {config1:|config2:} (switchctl extension)", s.ConfigBootWrite != nil},
+				{"write memory --apply", s.StartupSave != nil && !c.configuring},
+				{"reload --apply", s.Reboot != nil && !c.configuring},
+				{"install source SOURCE [destination image:] [now] reload", s.FirmwareUpgrade != nil && !c.configuring},
 				{"Preview management IPv4 changes", s.ManagementIPv4Plan != nil},
 				{"export config PATH", s.Backup != nil},
 				{"configure session [NAME]", c.canConfigure()},

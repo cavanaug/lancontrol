@@ -60,7 +60,7 @@ func writeOpenAPI(out io.Writer) error {
 	for _, route := range wirelessMutationRoutes {
 		body := wirelessMutationBodySchema(defs, route)
 		addWirelessOpenAPIPath(document.Paths, route.method, route.path, route.operation, "Change", route.identifier, body)
-		if route.operation != wireless.UpdateRegulatory {
+		if route.supportsSession() {
 			routes = append(routes, apisession.Route{Method: route.method, Path: route.path, Body: body})
 		}
 	}
@@ -113,6 +113,11 @@ func addWirelessOpenAPIPath(paths map[string]any, method, path, operationID, dat
 	}
 	if operationID == "rf" {
 		operation["description"] = "Combine radio inventory, survey counters, cached neighbors and client observations. Does not trigger a scan."
+	}
+	if operationID == wireless.DisconnectClient {
+		operation["description"] = "Disconnect one associated station and block it from the selected AP interface for 60 seconds. Requires --dry-run or --apply and cannot be staged."
+		params := operation["parameters"].([]map[string]any)
+		params[0]["schema"] = map[string]any{"type": "string", "pattern": "^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$"}
 	}
 	if paths[path] == nil {
 		paths[path] = make(map[string]any)

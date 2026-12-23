@@ -9,6 +9,11 @@ for the current vendor and upstream releases.
 | --- | --- | --- |
 | GL.iNet GL-MT6000 | `25.12.6 r33311-981c978eff` | Host-key-verified SSH; WLAN, radio, client, cached neighbor and survey reads; scoped current-channel scan; managed 5 GHz single-credential WPA2 WLAN create/update/delete on an existing tagged VLAN; idle 5 GHz channel, width and transmit-power updates |
 
+The fleet operator has accepted `25.12.7 r33553-be3d18fc70` as verified
+for the Office, Family, and Master GL-MT6000s. This is operator attestation.
+The driver still advertises only WLAN and radio inventory on that build;
+the table above records the separate capability-level hardware tests.
+
 `wifictl` warns on stderr when any OpenWrt device reports a release other than
 the latest stable version tracked by this build. The advisory does not block
 access. See the [firmware policy](../supported-devices.md#firmware-policy).
@@ -19,8 +24,18 @@ available. Hostname hints and absent telemetry are covered by fixtures.
 On a split-VLAN 5 GHz PPSK BSS, client inventory included stations from
 the AP/VLAN interfaces. The visual's SSID total matched hostapd and its
 VLAN counts matched the kernel station lists during a read-only check.
+The standalone `client_disconnect` operation follows the stock LuCI action:
+one MAC on a specific AP interface, with a 60-second temporary block. Native
+association and block-list reads were checked on hardware; applying the
+action and verifying it are fixture-tested.
 
-The WLAN write scope is `radio1` and named sections created by `wifictl`.
+New WLAN creation is limited to named WPA2 sections on `radio1`.
+Named active WLANs created in LuCI or UCI can be deleted or edited in
+place on either band with a single personal credential. Changes among
+WPA2, WPA3 and WPA2/WPA3 transition are fixture-tested; read-only delete
+and security-mode previews were checked on an existing 2.4 GHz
+transition WLAN. Applying those edits on hardware remains unverified.
+
 The stock `default_radio1` BSS also supports a scoped PPSK update that keeps
 its current key on Primary VLAN 1, plus restoration to that single key.
 The in-place conversion, mixed tagged/access validation, and restoration
@@ -32,8 +47,7 @@ tagged VLANs assigned by passphrase. A lab client joined one temporary SSID
 with two credentials and the bridge learned it on VLAN 70 and VLAN 1005,
 respectively. The wrong credential was rejected. `wifictl` create, read,
 no-op update, and delete were checked separately. Association after an
-in-place credential rotation and persistence across reboot are unverified;
-WPA3 writes are unavailable.
+in-place credential rotation and persistence across reboot are unverified.
 The interactive `show wlan SSID passphrase` uses the same saved-key
 readback for managed WPA2 WLANs. The console command was tested with
 fixtures; it reports the saved key, not an on-air authentication result.
@@ -62,10 +76,10 @@ and constraints.
 The [API configuration session](api-v1.md#configuration-sessions) is
 fixture-qualified on the exact GL-MT6000 profile above. It can group
 create/update/delete operations on distinct managed single-credential WLANs
-in one guarded native transaction. Qualified PPSK operations are supported
-as individual session steps in a one-step commit. Grouped PPSK, repeated
-SSID edits, in-place single-credential replacement, and radio changes
-remain outside session coverage. Advertised as `change_set_write` on the
+in one guarded native transaction. PPSK operations and native WLAN edits
+are supported in one-step commits. Grouped PPSK and native edits, repeated
+SSID edits, in-place replacement of managed WPA2 credentials, and radio
+changes remain outside session coverage. Advertised as `change_set_write` on the
 qualified profile; hardware qualification of grouped commits remains open.
 
 ## Omada standalone
@@ -76,5 +90,5 @@ qualified profile; hardware qualification of grouped commits remains open.
 
 Use a local `--replay` directory. Live Omada authentication, management,
 RF telemetry, and standalone PPSK are unavailable. Associated-station
-telemetry remains open for this profile. See
+telemetry and disconnect remain open for this profile. See
 [ADR 0006](../adr/0006-standalone-omada-emulator-replay.md) for evidence.

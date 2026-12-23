@@ -1,88 +1,121 @@
 package shellio
 
-import (
-	"unicode"
+import "github.com/chzyer/readline"
 
-	"github.com/chzyer/readline"
-)
+const viUndoKey = 31 // Ctrl-_
 
-type viHistoryKeys struct {
+// viKeys owns command-mode editing. Readline still handles Insert mode,
+// completion, terminal input and redisplay.
+type viKeys struct {
 	operation *readline.Operation
 	normal    bool
+	pending   rune
+	prompt    string
+	history   []string
+	historyAt int
+	draft     viLine
+	search    *viSearch
+	lastQuery viQuery
+
+	count       int
+	command     viCommand
+	lastFind    viCommand
+	original    viLine
+	hasOriginal bool
+	undo        []viLine
+	register    []rune
+	insertion   *viInsertion
+	lastChange  viChange
 }
 
-func (v *viHistoryKeys) filter(key rune) (rune, bool) {
-	if v.normal && v.operation.IsSearchMode() {
-		return v.searchKey(key)
+func (v *viKeys) startLine(prompt string) {
+	*v = viKeys{
+		operation: v.operation,
+		prompt:    prompt,
+		history:   v.history,
+		historyAt: len(v.history),
+		lastQuery: v.lastQuery,
+		register:  v.register,
+		insertion: &viInsertion{command: viCommand{key: 'i', count: 1}},
 	}
-	if key == readline.CharDelete {
-		// Readline's vi handler can swallow Ctrl-D without restarting input.
-		return key, false
-	}
+}
+
+func (v *viKeys) filter(key rune) (rune, bool) {
 	if v.operation.IsInCompleteSelectMode() {
-		// The completion picker handles these keys before the vi keymap.
 		switch key {
 		case readline.CharPrev, readline.CharNext, readline.CharEnter, readline.CharInterrupt:
 			return key, true
+		case readline.CharEsc:
+			v.operation.ExitCompleteMode(true)
+		}
+	}
+	if v.search != nil {
+		switch key {
+		case 0, readline.CharEnter, readline.CharCtrlJ, readline.CharInterrupt, readline.CharDelete:
+			return v.finishSearchInput(key)
 		}
 	}
 	switch key {
-	case '/', '?':
-		if v.normal {
-			// Let Readline's search handle the query as text instead of
-			// interpreting its characters as vi commands.
-			v.operation.EnterVimInsertMode()
-			if key == '/' {
-				return readline.CharBckSearch, true
-			}
-			return readline.CharFwdSearch, true
-		}
-	case readline.CharEsc:
-		v.normal = true
-		if v.operation.IsSearchMode() {
-			// Cancel an insert-mode Ctrl-R/Ctrl-S search before going
-			// back to the normal keymap.
-			return v.searchKey(key)
-		}
-	case readline.CharPrev:
-		if v.normal {
-			return 'k', true
-		}
-	case readline.CharNext:
-		if v.normal {
-			return 'j', true
-		}
-	case readline.CharEnter, readline.CharInterrupt, 'i', 'I', 'a', 'A', 's', 'S', 'c':
-		v.normal = false
-	}
-	return key, true
-}
-
-func (v *viHistoryKeys) searchKey(key rune) (rune, bool) {
-	switch key {
-	case readline.CharEnter, readline.CharCtrlJ, readline.CharEsc, readline.CharInterrupt, 0:
-		accept := key == readline.CharEnter || key == readline.CharCtrlJ
-		v.operation.ExitSearchMode(!accept)
-		v.operation.ExitVimInsertMode()
-		// Consume Enter so it recalls the match without running the command.
-		return key, key == 0
-	case readline.CharBackspace, readline.CharCtrlH:
+	case readline.CharDelete:
+		v.command, v.count = viCommand{}, 0
 		return key, true
+	case 0, readline.CharEnter, readline.CharCtrlJ, readline.CharInterrupt:
+		return key, true
+	case readline.CharEsc, readline.CharPrev, readline.CharNext, readline.CharBckSearch, readline.CharFwdSearch, viUndoKey:
 	default:
-		return key, unicode.IsPrint(key)
+		if !v.normal && v.search == nil {
+			return key, true
+		}
 	}
+	// A benign editor event gives the listener the actual line and cursor
+	// without inserting the command key or having Readline consume a motion.
+	v.pending = key
+	return readline.CharBell, true
 }
 
-func (v *viHistoryKeys) placeCursor(line []rune, position int, key rune) ([]rune, int, bool) {
-	if v.normal && len(line) != 0 && position == len(line) &&
-		(key == readline.CharPrev || key == readline.CharNext) {
-		return line, position - 1, true
+func (v *viKeys) change(text []rune, position int, event rune) ([]rune, int, bool) {
+	// Readline also invokes the listener on the caller goroutine before a
+	// read and after publishing a submitted line. Those events carry no edit.
+	switch event {
+	case 0, readline.CharEnter, readline.CharCtrlJ, readline.CharInterrupt, readline.CharDelete:
+		return nil, 0, false
 	}
-	return nil, 0, false
+	if event != readline.CharBell || v.pending == 0 {
+		return nil, 0, false
+	}
+	key := v.pending
+	v.pending = 0
+	line := viLine{text, position}
+	var next viLine
+	switch {
+	case v.search != nil:
+		next = v.searchKey(line, key)
+	case key == readline.CharEsc:
+		next = v.escape(line)
+	case key == readline.CharPrev || key == readline.CharNext:
+		direction := -1
+		if key == readline.CharNext {
+			direction = 1
+		}
+		next = v.moveHistory(line, direction, v.takeCount())
+	case key == readline.CharBckSearch || key == readline.CharFwdSearch:
+		next = v.beginSearch(line, searchDirection(key == readline.CharBckSearch))
+	case !v.normal && key == viUndoKey:
+		line = v.finishInsert(line)
+		next = v.undoLine(line)
+		v.insertion = &viInsertion{before: next.clone(), base: next.clone(), command: viCommand{key: 'i', count: 1}}
+	default:
+		line.point = normalPoint(position, len(text))
+		next = v.normalKey(line, key)
+	}
+	if v.normal {
+		next.point = normalPoint(next.point, len(next.text))
+	}
+	return next.text, next.point, true
 }
 
-// Readline splits arrow sequences into individual keystrokes in vi mode.
-// Translate vertical arrows before they reach the vi keymap. Keep the same
+// Readline splits escape sequences into individual keystrokes in vi mode.
+// Translate cursor keys before they reach the vi keymap. Keep the same
 // one-byte reads as terminalInput so a following credential prompt can use stdin.
 type viTerminalInput struct {
 	terminalInput
@@ -119,6 +152,14 @@ func (v *viTerminalInput) Read(buffer []byte) (int, error) {
 			buffer[0], v.count = readline.CharPrev, 0
 		case 'B':
 			buffer[0], v.count = readline.CharNext, 0
+		case 'C':
+			buffer[0], v.count = readline.CharForward, 0
+		case 'D':
+			buffer[0], v.count = readline.CharBackward, 0
+		case 'F':
+			buffer[0], v.count = readline.CharLineEnd, 0
+		case 'H':
+			buffer[0], v.count = readline.CharLineStart, 0
 		}
 	}
 	return n, nil

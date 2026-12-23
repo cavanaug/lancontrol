@@ -38,6 +38,7 @@ type device struct {
 	trafficCounters     bool
 	layer2DraftWrites   bool
 	systemSettingsWrite bool
+	rebootAvailable     bool
 	mac                 string
 	serial              string
 	credentials         switches.Credentials
@@ -52,7 +53,7 @@ func connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	client, err := webmgmt.Client(false)
+	client, err := webmgmt.Client(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -79,8 +80,15 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 	if err := d.login(ctx, username, password); err != nil {
 		return nil, err
 	}
-	exactProtocol, err := d.qualify(ctx, matches, demo)
+	info, err := d.systemInfo(ctx)
 	if err != nil {
+		return nil, err
+	}
+	exactProtocol, err := d.qualify(info, matches, demo)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.checkLayout(ctx); err != nil {
 		return nil, err
 	}
 	services := switches.Services{
@@ -120,8 +128,10 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				if d.systemSettingsWrite {
 					services.SystemSettingsWrite = d
 				}
-			}
-			if d.hasStockSystemReads() {
+				d.rebootAvailable = d.canReboot(info)
+				if d.rebootAvailable {
+					services.Reboot = d
+				}
 				services.SNMPRead = d
 				if d.canProvisionSNMP(ctx) {
 					services.SNMPWrite = d
@@ -141,7 +151,7 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				services.MirroringRead, services.QoSGlobalRead, services.MSTPRead = d, d, d
 				services.ManagementUplink = d
 				services.ManagementIPv4Plan = d
-				if d.layer2DraftWrites {
+				if d.canWriteManagementIPv4(ctx) {
 					services.ManagementIPv4Write = d
 				}
 				if p.stockPoEBudget() != 0 {
@@ -150,6 +160,12 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				if d.layer2DraftWrites {
 					services.LLDPWrite = d
 					services.SSHCLIWrite, services.TelnetCLIWrite = d, d
+				}
+			}
+			if d.hasStockNTP() {
+				services.NTPRead = d
+				if d.canWriteNTP(ctx) {
+					services.NTPWrite = d
 				}
 			}
 			if !p.draft {
@@ -321,6 +337,7 @@ type nativeSystemInfo struct {
 	Fiber    int             `json:"fiberPortCount"`
 	MAC      string          `json:"macAddr"`
 	Serial   string          `json:"serialNo"`
+	Uptime   json.RawMessage `json:"upTime"`
 }
 
 func (d *device) systemInfo(ctx context.Context) (nativeSystemInfo, error) {
@@ -352,11 +369,7 @@ func (info nativeSystemInfo) deviceMAC() string {
 	return mac.String()
 }
 
-func (d *device) qualify(ctx context.Context, candidates []profile, demo bool) (bool, error) {
-	info, err := d.systemInfo(ctx)
-	if err != nil {
-		return false, err
-	}
+func (d *device) qualify(info nativeSystemInfo, candidates []profile, demo bool) (bool, error) {
 	if info.Model == candidates[0].model {
 		id := switches.Identity{Brand: "TRENDnet", Model: info.Model, Hardware: info.Hardware, Firmware: info.Firmware}
 		if err := id.CheckFirmware(); err != nil {
@@ -383,7 +396,7 @@ func (d *device) qualify(ctx context.Context, candidates []profile, demo bool) (
 	d.profile.sfpInfo = matched.sfpInfo && !demo
 	d.mac = info.deviceMAC()
 	d.serial = info.Serial
-	return matched.matchesProtocol(info), d.checkLayout(ctx)
+	return matched.matchesProtocol(info), nil
 }
 
 func (d *device) checkLayout(ctx context.Context) error {

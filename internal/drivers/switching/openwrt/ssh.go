@@ -17,11 +17,13 @@ import (
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 var sshName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]*$`)
 
 type device struct {
+	firmware.OpenWrtReleaseSource
 	identity switches.Identity
 	localIP  netip.Addr
 	bridge   string
@@ -101,26 +103,39 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 		return nil, err
 	}
 	d := &device{session: session, bridge: bridge}
-	identity, release, localIP, err := d.readBoard(ctx)
+	board, err := d.readBoard(ctx)
 	if err != nil {
 		d.Close()
 		return nil, err
 	}
-	d.localIP = localIP
-	d.identity = identity
-	firmware.WarnOpenWrt(ctx, release)
+	d.localIP = board.localIP
+	d.identity = board.identity
+	d.OpenWrtReleaseSource = board.release
+	firmware.WarnOpenWrt(ctx, board.release.Running.Version)
 	if _, err := d.Inventory(ctx); err != nil {
 		d.Close()
 		return nil, err
 	}
 	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d,
 		TrafficCounters: d, CounterDiscards: true, MAC: d, STP: d}
+	if matchesGLMT6000(d.identity) && openWrtBuild.MatchString(d.identity.Firmware) && user == "root" && !webmgmt.VerifiedOnly(ctx) {
+		services.FirmwareImagesRead = firmwareDevice{session: d.session}
+	}
+	if d.supportsNTP(ctx) {
+		services.NTPRead = d
+		if user == "root" && !webmgmt.VerifiedOnly(ctx) {
+			services.NTPWrite = d
+		}
+	}
 	if matchesGLMT6000Stock(d.identity) {
 		services.IGMP = d
 		services.SystemInfoRead = d
 		if d.supportsSyslog(ctx) {
 			services.SyslogRead, services.SyslogWrite = d, d
 			services.ChangeSet = d
+		}
+		if user == "root" && !webmgmt.VerifiedOnly(ctx) {
+			services.FirmwareUpgrade = firmwareDevice{session: d.session}
 		}
 		if d.localIP.IsValid() {
 			services.ManagementIPv6Read = d
@@ -132,14 +147,20 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	return &switches.Connection{Session: d, Family: "OpenWrt DSA", LoginUsername: user, Services: services}, nil
 }
 
-func (d *device) readBoard(ctx context.Context) (switches.Identity, string, netip.Addr, error) {
+type boardState struct {
+	identity switches.Identity
+	release  firmware.OpenWrtReleaseSource
+	localIP  netip.Addr
+}
+
+func (d *device) readBoard(ctx context.Context) (boardState, error) {
 	text, err := d.session.Read(ctx, "board identity", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
 	if err != nil {
-		return switches.Identity{}, "", netip.Addr{}, err
+		return boardState{}, err
 	}
 	endpoints, board, _ := strings.Cut(text, "\n")
-	identity, release, err := decodeIdentity(board)
-	return identity, release, sshLocalAddress(endpoints), err
+	identity, err := decodeIdentity(board)
+	return boardState{identity: identity, release: firmware.DecodeOpenWrtReleaseSource(board), localIP: sshLocalAddress(endpoints)}, err
 }
 
 func sshLocalAddress(endpoints string) netip.Addr {
@@ -151,7 +172,7 @@ func sshLocalAddress(endpoints string) netip.Addr {
 	return netip.Addr{}
 }
 
-func decodeIdentity(text string) (switches.Identity, string, error) {
+func decodeIdentity(text string) (switches.Identity, error) {
 	var board struct {
 		Model   string `json:"model"`
 		Board   string `json:"board_name"`
@@ -163,7 +184,7 @@ func decodeIdentity(text string) (switches.Identity, string, error) {
 	}
 	if err := json.Unmarshal([]byte(text), &board); err != nil || board.Release.Distribution != "OpenWrt" ||
 		board.Model == "" || board.Board == "" || board.Release.Version == "" || board.Release.Revision == "" {
-		return switches.Identity{}, "", fmt.Errorf("%w: SSH target did not report complete OpenWrt board identity", switches.ErrUnsupported)
+		return switches.Identity{}, fmt.Errorf("%w: SSH target did not report complete OpenWrt board identity", switches.ErrUnsupported)
 	}
 	id := switches.Identity{
 		Brand:    "OpenWrt",
@@ -172,9 +193,9 @@ func decodeIdentity(text string) (switches.Identity, string, error) {
 		Firmware: board.Release.Version + " " + board.Release.Revision,
 	}
 	if strings.ContainsFunc(id.Model+id.Hardware+id.Firmware, unicode.IsControl) {
-		return switches.Identity{}, "", errors.New("invalid OpenWrt board identity")
+		return switches.Identity{}, errors.New("invalid OpenWrt board identity")
 	}
-	return id, board.Release.Version, nil
+	return id, nil
 }
 
 func (d *device) Identity() switches.Identity { return d.identity }

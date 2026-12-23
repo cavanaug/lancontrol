@@ -1,6 +1,7 @@
 package tplink
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestStockSystemInfo(t *testing.T) {
 	}
 }
 
-func TestStockSystemInfoExcludedByVerifiedOnly(t *testing.T) {
+func TestVerifiedOnlyIncludesStockCountersAndExcludesSystemInfo(t *testing.T) {
 	f := newWriteFixture(t)
 	f.connection.Close()
 	conn, err := Connect(webmgmt.WithVerifiedOnly(t.Context()), f.origin, true, func(bool) (string, string, error) {
@@ -47,7 +48,7 @@ func TestStockSystemInfoExcludedByVerifiedOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if conn.SystemInfoRead != nil || conn.Status == nil {
+	if conn.SystemInfoRead != nil || conn.Status == nil || conn.Counters == nil {
 		t.Fatalf("unexpected verified-only services: %+v", conn.Services)
 	}
 }
@@ -105,6 +106,50 @@ func TestStockDiagnostics(t *testing.T) {
 	}
 	if f.writeCount() != 0 {
 		t.Fatal("diagnostic reads performed a write")
+	}
+}
+
+func TestStockPortCounterLayouts(t *testing.T) {
+	f := newWriteFixture(t)
+	const physicalStates = "1,1,1,1,1,1,1,1"
+	const physicalLinks = "6,0,0,0,0,0,0,5"
+	physicalPackets := "100,1,200,2" + strings.Repeat(",0,0,0,0", 6) + ",300,3,400,4"
+	for _, tt := range []struct {
+		name                            string
+		stateTail, linkTail, packetTail string
+		wantError                       bool
+	}{
+		{name: "physical ports only"},
+		{name: "full zero padding", stateTail: ",0,0", linkTail: ",0,0", packetTail: ",0,0,0,0,0,0,0,0"},
+		{name: "stock short zero padding", stateTail: ",0,0", linkTail: ",0,0", packetTail: ",0,0"},
+		{name: "short padding without padded state", linkTail: ",0,0", packetTail: ",0,0", wantError: true},
+		{name: "short padding without padded link", stateTail: ",0,0", packetTail: ",0,0", wantError: true},
+		{name: "unexpected packet count", stateTail: ",0,0", linkTail: ",0,0", packetTail: ",0,0,0,0", wantError: true},
+		{name: "nonzero short packet padding", stateTail: ",0,0", linkTail: ",0,0", packetTail: ",0,1", wantError: true},
+		{name: "nonzero full packet padding", stateTail: ",0,0", linkTail: ",0,0", packetTail: ",0,0,0,0,0,0,0,1", wantError: true},
+		{name: "nonzero state padding", stateTail: ",0,1", linkTail: ",0,0", packetTail: ",0,0", wantError: true},
+		{name: "nonzero link padding", stateTail: ",0,0", linkTail: ",0,1", packetTail: ",0,0", wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f.mu.Lock()
+			f.counterPage = fmt.Sprintf(`<script>var max_port_num = 8;
+var all_info = {state:[%s],link_status:[%s],pkts:[%s]};</script>`,
+				physicalStates+tt.stateTail, physicalLinks+tt.linkTail, physicalPackets+tt.packetTail)
+			f.mu.Unlock()
+
+			counters, err := f.connection.Counters.PortCounters(t.Context())
+			if tt.wantError {
+				if err == nil || counters != nil {
+					t.Fatalf("malformed counters returned %+v, %v", counters, err)
+				}
+				return
+			}
+			first := switches.PortCounters{Port: "1", Link: "1G full", TXGood: 100, TXBad: 1, RXGood: 200, RXBad: 2}
+			last := switches.PortCounters{Port: "8", Link: "100M full", TXGood: 300, TXBad: 3, RXGood: 400, RXBad: 4}
+			if err != nil || len(counters) != 8 || counters[0] != first || counters[7] != last {
+				t.Fatalf("port counters = %+v, %v; want 8 ports with first %+v and last %+v", counters, err, first, last)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package trendnetrest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -146,6 +147,49 @@ func rstpFixturePort(id string) map[string]any {
 		"portID": id, "enable": true, "priority": 128, "pathCost": 20000,
 		"edgePortConf": "No", "edgePortOper": "No", "p2PMacConf": "Auto", "p2PMacOper": "Yes",
 		"portRole": "Designated", "portState": "Forwarding",
+	}
+}
+
+func TestStockRSTPPortConfigWhileMSTPSelected(t *testing.T) {
+	portIDs := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"}
+	ports := make([]map[string]any, 0, len(portIDs))
+	for _, id := range portIDs {
+		port := rstpFixturePort(id)
+		delete(port, "enable")
+		ports = append(ports, port)
+	}
+	for _, modelName := range []string{"TEG-3102WS", "TPE-3102WS"} {
+		t.Run(modelName, func(t *testing.T) {
+			model := draftFixtureModel{modelName, "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}
+			conn := connectStockReadFixture(t, model, model.overrides(t), map[string]map[string]any{
+				"/api/stp": {"stpConfs": map[string]any{
+					"enable": false, "protocol": "mstp",
+					"globalStpSettings": map[string]any{"priority": 32768, "forwardDelay": 15, "maximumAge": 20, "helloTime": 2, "txHoldCount": 6},
+				}},
+				"/api/stp/rstp": {"rstpPortConfs": ports},
+			})
+			if conn.RSTPPortRead == nil {
+				t.Fatal("missing configured RSTP port reader")
+			}
+			rows, err := conn.RSTPPortRead.RSTPPorts(t.Context())
+			if modelName == "TPE-3102WS" {
+				if !errors.Is(err, switches.ErrUnsupported) {
+					t.Fatalf("unqualified sibling returned RSTP port configuration: %v", err)
+				}
+				return
+			}
+			if err != nil || len(rows) != len(portIDs) {
+				t.Fatalf("configured RSTP ports with MSTP selected: got %d rows, error %v", len(rows), err)
+			}
+			for i, row := range rows {
+				want := switches.RSTPPortConfig{
+					Port: portIDs[i], Priority: 128, PathCost: 20000, PointToPoint: switches.RSTPPointToPointAuto,
+				}
+				if row != want {
+					t.Errorf("RSTP port %s: got %+v, want %+v", want.Port, row, want)
+				}
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 )
 
 const rstpProtocolChunk = `"chunk-abc5378a":"55ca2395"`
+const rstpNativePrerequisite = "rstp_native_prerequisite"
 
 func hasRSTPProtocolUI(page []byte) bool {
 	// The native app selects this exact Protocol module via the chunk manifest.
@@ -75,9 +76,6 @@ func (c *Client) RSTPConfig(ctx context.Context) (switches.RSTPConfig, error) {
 }
 
 func (c *Client) MutateRSTP(ctx context.Context, intent switches.RSTPIntent, apply bool) (switches.Result, error) {
-	if c.verifiedOnly || webmgmt.VerifiedOnly(ctx) {
-		return switches.Result{}, ErrUnsupportedProfile
-	}
 	if intent.Enabled == nil || intent.EditsBridgeSettings() ||
 		(intent.Protocol != nil && *intent.Protocol != "rstp") {
 		return switches.Result{}, fmt.Errorf("%w: TRENDnet supports only global enable or disable in the existing RSTP mode", ErrInvalidIntent)
@@ -90,12 +88,15 @@ func (c *Client) MutateRSTP(ctx context.Context, intent switches.RSTPIntent, app
 		if !s.stock3284 {
 			return ErrUnsupportedProfile
 		}
+		if (c.verifiedOnly || webmgmt.VerifiedOnly(ctx)) && !s.dualBoot {
+			return switches.UnqualifiedWriter("RSTP")
+		}
 		page, err := s.webUIPage(ctx)
 		if err != nil {
 			return err
 		}
 		if !hasRSTPProtocolUI(page) {
-			return fmt.Errorf("%w: unqualified TRENDnet spanning-tree Protocol page", ErrUnsupportedProfile)
+			return switches.UnqualifiedWriter("RSTP")
 		}
 		bridge, err := s.rstpBridge(ctx)
 		if err != nil {
@@ -103,13 +104,13 @@ func (c *Client) MutateRSTP(ctx context.Context, intent switches.RSTPIntent, app
 		}
 		before, err := bridge.config()
 		if err != nil {
-			return err
+			return &switches.ConflictError{Reason: rstpNativePrerequisite, Message: err.Error()}
 		}
 		if intent.Expected != nil && *intent.Expected != before {
-			return fmt.Errorf("%w: TRENDnet RSTP configuration changed; abort and restage", ErrConflict)
+			return &switches.ConflictError{Reason: switches.ConflictStateChanged, Message: "TRENDnet RSTP configuration changed; abort and restage."}
 		}
 		if before.Protocol != "rstp" {
-			return fmt.Errorf("%w: TRENDnet global enable or disable requires RSTP to be already selected", ErrConflict)
+			return &switches.ConflictError{Reason: "rstp_protocol_required", Message: "RSTP must be already selected in the TRENDnet spanning-tree Protocol page before changing the global state."}
 		}
 		desired := before
 		desired.Enabled = *intent.Enabled
@@ -124,13 +125,23 @@ func (c *Client) MutateRSTP(ctx context.Context, intent switches.RSTPIntent, app
 		_, thresholdOK := rstpNumber(bridge.StpBridgeTcProtectThreshold, 1, 100)
 		_, cycleOK := rstpNumber(bridge.StpBridgeTcProtectCycle, 1, 10)
 		if !rstpStatus(bridge.StpBridgeTcProtect) || !hopOK || !thresholdOK || !cycleOK {
-			return fmt.Errorf("%w: TRENDnet max hop count or TC Protect settings could not be verified", ErrConflict)
+			return &switches.ConflictError{Reason: rstpNativePrerequisite, Message: "TRENDnet max hop count or TC Protect settings could not be verified."}
 		}
 		ports, err := s.rstpPorts(ctx)
+		if errors.Is(err, ErrConflict) {
+			return &switches.ConflictError{Reason: rstpNativePrerequisite, Message: strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")}
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := s.startupBackup(ctx); err != nil || !apply {
+		_, err = s.startupBackup(ctx)
+		if errors.Is(err, errInvalidStartupBackup) {
+			return &switches.ConflictError{
+				Reason:  "rstp_startup_backup_required",
+				Message: "TRENDnet did not provide a verifiable backup from its current startup slot. Verify that slot before changing RSTP.",
+			}
+		}
+		if err != nil || !apply {
 			return err
 		}
 		if err := s.checkRSTPState(ctx, bridge, ports, inventory, intent.ExpectedLivePorts); err != nil {
@@ -228,11 +239,13 @@ func (s *session) checkSpanningTreeState(ctx context.Context, bridge rstpBridge,
 
 func checkRSTPProtection(inventory State, expectedLive *[]string) error {
 	if err := checkTopologyProtection(inventory, expectedLive); err != nil {
-		return err
+		message := strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")
+		message = strings.TrimPrefix(message, switches.ErrConflict.Error()+": ")
+		return &switches.ConflictError{Reason: switches.ConflictRSTPTopology, Message: message}
 	}
 	rows, err := bpduPorts(inventory)
 	if err != nil {
-		return err
+		return &switches.ConflictError{Reason: switches.ConflictRSTPBPDUUnknown, Message: strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")}
 	}
 	var enabled []string
 	for _, port := range rows {
@@ -241,7 +254,8 @@ func checkRSTPProtection(inventory State, expectedLive *[]string) error {
 		}
 	}
 	if len(enabled) != 0 {
-		return fmt.Errorf("%w: BPDU passthrough is enabled on ports %s", ErrConflict, strings.Join(enabled, ","))
+		return &switches.ConflictError{Reason: switches.ConflictRSTPBPDUPassthrough, Message: fmt.Sprintf(
+			"BPDU passthrough is enabled on ports %s. TRENDnet requires it disabled on all ports before a global RSTP change.", strings.Join(enabled, ","))}
 	}
 	return nil
 }

@@ -16,6 +16,8 @@ import (
 type apiOperation struct {
 	Method, Path, ID, ReadSchema, WriteResource, Action, IDField, IDType string
 	BodyRequired, PreviewOnly                                            bool
+	RequestSchema                                                        string
+	ApplyOnly                                                            bool
 }
 
 type apiSchema = map[string]any
@@ -207,7 +209,7 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 	}
 	switch op.Method {
 	case "GET":
-		if op.WriteResource != "" || op.BodyRequired || op.PreviewOnly {
+		if op.WriteResource != "" || op.BodyRequired || op.PreviewOnly || op.ApplyOnly {
 			return nil, fmt.Errorf("GET must describe a read")
 		}
 		var err error
@@ -222,6 +224,35 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 			}
 		}
 	case "POST", "PATCH", "DELETE":
+		if op.RequestSchema != "" {
+			body, err := b.ref("resource", op.RequestSchema)
+			if err != nil {
+				return nil, err
+			}
+			data, err = b.ref("resource", op.ReadSchema)
+			if err != nil {
+				return nil, err
+			}
+			operation["requestBody"] = apiSchema{"required": true, "content": apiJSONContent(body)}
+			if op.ApplyOnly {
+				operation["x-switchctl-required-arguments"] = []string{"--apply"}
+			} else {
+				operation["x-switchctl-required-arguments"] = []string{}
+			}
+			break
+		}
+		if op.ApplyOnly {
+			if op.Method != "POST" || op.BodyRequired || op.PreviewOnly || op.WriteResource != "" || hasID {
+				return nil, fmt.Errorf("invalid standalone apply operation")
+			}
+			var err error
+			data, err = b.ref("resource", op.ReadSchema)
+			if err != nil {
+				return nil, err
+			}
+			operation["x-switchctl-required-arguments"] = []string{"--apply"}
+			break
+		}
 		expectedAction := map[string]string{"POST": "create", "PATCH": "update", "DELETE": "delete"}[op.Method]
 		if op.Action != expectedAction || hasID != (op.IDField != "") || op.Method == "DELETE" && hasID && op.BodyRequired {
 			return nil, fmt.Errorf("invalid mutation action, ID, or body policy")
@@ -288,6 +319,7 @@ var apiMutationResultShapes = map[string][]string{
 	"mld_fast_leave":   {"fast_leave_port"},
 	"mstp_instances":   {"mstp_instance"},
 	"mstp_region":      {"mstp_region"},
+	"ntp":              {"ntp"},
 	"poe_ports":        {"poe_config"},
 	"qos":              {"qos_global"},
 	"qos_ports":        {"qos_port"},
@@ -485,7 +517,7 @@ func apiOperationResponses(op apiOperation, data apiSchema) apiSchema {
 	}
 	for _, failure := range apiOpenAPIFailures {
 		if failure.code == "conflict" && op.Method == "GET" ||
-			failure.code == "apply_uncertain" && (op.Method == "GET" || op.PreviewOnly) {
+			failure.code == "apply_uncertain" && (op.Method == "GET" || op.PreviewOnly || op.RequestSchema != "" && !op.ApplyOnly) {
 			continue
 		}
 		responses[failure.status] = apiSchema{"$ref": "#/components/responses/" + failure.code}

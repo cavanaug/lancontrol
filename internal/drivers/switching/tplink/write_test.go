@@ -318,6 +318,7 @@ type writeFixture struct {
 	portBasedMask        uint
 	igmpPage             string
 	identityPage         string
+	counterPage          string
 	managementDHCP       bool
 	managementAddress    string
 	managementMask       string
@@ -374,6 +375,10 @@ vids:[1,42], names:["Default",%q], tagMbrs:[0,%#x], untagMbrs:[0xff,%#x]};</scri
 		case pvidPath:
 			fmt.Fprintf(w, `<script>var pvid_ds = {state:%d, portNum:8, pvids:[1,%d,1,1,1,1,1,1]};</script>`, f.mode, f.pvid)
 		case "/PortStatisticsRpm.htm":
+			if f.counterPage != "" {
+				fmt.Fprint(w, f.counterPage)
+				return
+			}
 			fmt.Fprint(w, `<script>var max_port_num = 8;
 var all_info = {state:[1,1,1,1,1,1,1,1,0,0], link_status:[6,0,0,0,0,0,0,0,0,0],
 pkts:[100,1,200,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]};</script>`)

@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,9 +44,12 @@ type Client struct {
 	password          string
 	profile           *profile // Pinned by Discover; direct callers qualify every session.
 	verifiedOnly      bool
+	managementIPv4MAC string
 	systemSettingsMAC string
 	vlanChangeSetMAC  string
+	startupSaveMAC    string
 	mu                sync.Mutex
+	rebootMAC         string
 }
 
 func New(config Config) (*Client, error) {
@@ -56,7 +60,7 @@ func New(config Config) (*Client, error) {
 	if config.Username == "" || config.Password == "" {
 		return nil, errors.New("TRENDnet username and password are required")
 	}
-	client, err := webmgmt.Client(true)
+	client, err := webmgmt.Client(context.Background(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +73,7 @@ type session struct {
 	profile   *profile
 	stock3284 bool
 	dualBoot  bool
+	writeMAC  string
 }
 
 // ErrNoLoginSurface indicates an unauthenticated family probe did not match.
@@ -81,7 +86,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 	if err != nil {
 		return nil, Info{}, err
 	}
-	httpClient, err := webmgmt.Client(true)
+	httpClient, err := webmgmt.Client(ctx, true)
 	if err != nil {
 		return nil, Info{}, err
 	}
@@ -107,7 +112,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 		return nil, Info{}, err
 	}
 	defer s.close()
-	info, err := s.identify(ctx)
+	info, uptime, err := s.identifyWithUptime(ctx)
 	if err != nil {
 		return nil, Info{}, err
 	}
@@ -127,29 +132,63 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 	if s.profile.managementIPv4 || info.WriteUIError == nil {
 		page, uiErr := s.webUIPage(ctx)
 		info.ManagementIPv4 = s.profile.managementIPv4 && uiErr == nil
+		managementIPv4Write := info.ManagementIPv4 && s.dualBoot && s.checkManagementIPv4UI(ctx, page) == nil
 		info.DualBoot = s.dualBoot && !c.verifiedOnly && uiErr == nil
-		info.RSTPConfigWrite = s.stock3284 && !c.verifiedOnly && uiErr == nil && hasRSTPProtocolUI(page)
-		if s.stock3284 && !c.verifiedOnly && uiErr == nil && info.Boot == vlanChangeSetBoot {
-			c.vlanChangeSetMAC, _ = s.systemBaseMAC(ctx)
-			info.VLANChangeSet = c.vlanChangeSetMAC != ""
+		if s.supportsNTPUI() {
+			probeErr := uiErr
+			if probeErr == nil {
+				probeErr = s.checkNTPUI(ctx, page)
+			}
+			canWrite := s.dualBoot || !c.verifiedOnly
+			if probeErr == nil {
+				info.NTPRead, info.NTPWrite = true, canWrite
+			} else if canWrite && !errors.Is(probeErr, ErrUnsupportedProfile) {
+				info.NTPWriteProbeError = probeErr
+			}
 		}
+		info.RSTPConfigWrite = s.stock3284 && (s.dualBoot || !c.verifiedOnly) && uiErr == nil && hasRSTPProtocolUI(page)
+		vlanChangeSet := s.stock3284 && !c.verifiedOnly && uiErr == nil && info.Boot == vlanChangeSetBoot
 		info.BPDUPassthroughRead = s.stock3284 && uiErr == nil && hasPhysicalInterfaceUI(page)
 		info.BPDUPassthroughWrite = info.BPDUPassthroughRead && !c.verifiedOnly && hasRSTPProtocolUI(page)
 		memberDescriptionUI = !c.verifiedOnly && uiErr == nil && hasPhysicalInterfaceUI(page)
 		info.MemberLAGDescriptionWrite = s.stock3284 && memberDescriptionUI
+		startupSave := s.dualBoot && uiErr == nil
+		systemSettingsWrite := false
 		if uiErr == nil && s.hasMultiGigLayer2() {
 			info.RSTPConfig = info.RSTPConfig || hasRSTPProtocolUI(page)
 			info.MACTable = hasDynamicFDBUI(page)
 			info.LLDPConfig = bytes.Contains(page, []byte(lldpSettingsChunk))
+			info.LLDPWrite = s.dualBoot && info.LLDPConfig
 			info.LoopPorts = bytes.Contains(page, []byte(loopDetectionChunk))
 			info.LoopWrite = info.LoopPorts && s.stock3284 && !c.verifiedOnly
 			info.MLDConfig = bytes.Contains(page, []byte(mldSettingsChunk))
 			info.IGMPGroups = bytes.Contains(page, []byte(igmpSettingsChunk))
 			info.DHCPBindings = bytes.Contains(page, []byte(dhcpBindingChunk))
 			info.MSTP = bytes.Contains(page, []byte(mstSettingsChunk))
-			if !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil {
-				c.systemSettingsMAC, _ = s.systemBaseMAC(ctx)
-				info.SystemSettingsWrite = c.systemSettingsMAC != ""
+			systemSettingsWrite = !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil
+		}
+		if startupSave || managementIPv4Write || vlanChangeSet || systemSettingsWrite {
+			mac, _ := s.systemBaseMAC(ctx)
+			if startupSave {
+				c.startupSaveMAC = mac
+				// The qualified identity already included native TimeTicks.
+				// Applying a reboot still requires a fresh uptime read.
+				if ticks, err := strconv.ParseUint(strings.Trim(string(uptime), `"`), 10, 32); mac != "" && err == nil && ticks > 0 {
+					c.rebootMAC = mac
+					info.Reboot = true
+				}
+			}
+			if managementIPv4Write {
+				c.managementIPv4MAC = mac
+				info.ManagementIPv4Plan, info.ManagementIPv4Write = mac != "", mac != ""
+			}
+			if vlanChangeSet {
+				c.vlanChangeSetMAC = mac
+				info.VLANChangeSet = mac != ""
+			}
+			if systemSettingsWrite {
+				c.systemSettingsMAC = mac
+				info.SystemSettingsWrite = mac != ""
 			}
 		}
 		if info.WriteUIError == nil {
@@ -229,6 +268,9 @@ func (c *Client) loginWithKey(ctx context.Context, key *rsa.PublicKey) (*session
 }
 
 func (s *session) close() {
+	if s.token == "" {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = s.client.request(ctx, "/wmi/logout", url.Values{"Gambit": {s.token}}.Encode(), "")
@@ -245,6 +287,11 @@ type rpcReply struct {
 	Result json.RawMessage `json:"result"`
 }
 
+var (
+	errRPCRejected      = errors.New("TRENDnet rejected the operation")
+	errRequestTransport = errors.New("TRENDnet request failed")
+)
+
 func decodeReply(raw []byte) (rpcReply, error) {
 	var reply rpcReply
 	start := bytes.IndexByte(raw, '{')
@@ -252,7 +299,7 @@ func decodeReply(raw []byte) (rpcReply, error) {
 		return reply, errors.New("unrecognized TRENDnet RPC response")
 	}
 	if code := string(reply.Error.Code); code != "0" && code != `"0"` {
-		return reply, errors.New("TRENDnet rejected the operation")
+		return reply, errRPCRejected
 	}
 	return reply, nil
 }
@@ -282,7 +329,7 @@ func (c *Client) request(ctx context.Context, path, query, body string, timeout 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("TRENDnet request failed for %s", path)
+		return nil, fmt.Errorf("%w for %s", errRequestTransport, path)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

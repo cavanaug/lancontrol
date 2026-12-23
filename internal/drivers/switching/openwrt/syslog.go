@@ -223,6 +223,11 @@ func (s syslogState) writeScript(after switches.SyslogConfig) string {
 	if *s.config.Enabled != *after.Enabled {
 		fmt.Fprintf(&change, "stage set \"$work/system.%s.log_remote=1\" || exit 1\n", s.section)
 	}
+	return systemConfigWriteScript(s.digest, change.String(), "/etc/init.d/log reload")
+}
+
+// System settings writers share a lock because UCI commits the entire package.
+func systemConfigWriteScript(baseline [sha256.Size]byte, delta, reload string) string {
 	// Absolute package paths bypass UCI's shared deltas. Stage in the same
 	// filesystem as the committed file so installing the result is atomic.
 	return fmt.Sprintf(`set +x
@@ -255,11 +260,11 @@ case "$?" in
 esac
 persisted=$(%s) || exit 1
 [ "$persisted" = "$expected" ] && %s || exit 1
-/etc/init.d/log reload >/dev/null 2>&1 || exit 1
+%s >/dev/null 2>&1 || exit 1
 report committed
 # Hold the lock until readback finishes.
 IFS= read -r result || :
-`, syslogCheckClean, s.digest, change.String(), syslogNoDeltas, syslogUCI, syslogNoDeltas)
+`, syslogCheckClean, baseline, delta, syslogNoDeltas, syslogUCI, syslogNoDeltas, reload)
 }
 
 func syslogServiceMatches(text string, expected switches.SyslogConfig) bool {

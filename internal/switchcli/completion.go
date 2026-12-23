@@ -30,6 +30,11 @@ func (c *console) completionCommands() []string {
 	if c.device.Backup != nil {
 		commands = append(commands, "export config")
 	}
+	if c.device.FirmwareUpgrade != nil && !c.configuring {
+		commands = append(commands, "install --help",
+			"install source image-latest: destination image: reload",
+			"install source image-latest: destination image: now reload")
+	}
 	return append(commands, c.configurationCommands()...)
 }
 
@@ -55,6 +60,12 @@ func (c *console) configurationCommands() []string {
 	}
 	if !c.configuring {
 		commands = append(commands, "configure session [NAME]")
+		if c.device.StartupSave != nil {
+			commands = append(commands, "write memory --apply")
+		}
+		if c.device.Reboot != nil {
+			commands = append(commands, "reload --apply")
+		}
 		if c.canWrite() && c.configSession == "" {
 			commands = append(commands, "configure terminal")
 		}
@@ -88,13 +99,16 @@ func (c *console) configurationCommands() []string {
 	}
 	if c.configMode == "" {
 		if c.liveConfig && c.device.FirmwareBootWrite != nil {
-			commands = append(commands, "boot system image1", "boot system image2")
+			commands = append(commands, "boot system image1:", "boot system image2:")
 		}
 		if c.liveConfig && c.device.ConfigBootWrite != nil {
-			commands = append(commands, "boot startup-config slot1", "boot startup-config slot2")
+			commands = append(commands, "boot startup-config config1:", "boot startup-config config2:")
 		}
 		if c.configSession != "" && c.device.SNMPWrite != nil {
 			commands = append(commands, snmpGroupUsage, snmpUserUsage)
+		}
+		if c.configSession != "" && c.device.NTPWrite != nil {
+			commands = append(commands, "ntp server HOST", "no ntp server HOST")
 		}
 		if writer := c.device.SystemSettingsWrite; writer != nil {
 			fields := writer.WritableSystemSettings()

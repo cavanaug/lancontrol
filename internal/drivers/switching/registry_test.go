@@ -1,6 +1,7 @@
 package switching
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,11 +11,36 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/debuglog"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
+
+func TestSSHDiscoveryLogsRejectedConnectionWithoutCredentials(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var stderr bytes.Buffer
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1"}, "switchctl", &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, connectErr := Open(ctx, "ssh://fixture-user:fixture-password@switch.example:2222/fixture-bridge", Options{}, func(bool) (string, string, error) {
+		t.Fatal("invalid target must not request credentials")
+		return "", "", nil
+	})
+	finish(connectErr == nil)
+	if conn != nil || !errors.Is(connectErr, switches.ErrInvalidRequest) {
+		t.Fatalf("rejected target returned %v, %v", conn, connectErr)
+	}
+	path := strings.TrimSpace(strings.TrimPrefix(stderr.String(), "Debug log: "))
+	log, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(log), `target=ssh://switch.example:2222 driver="OpenWrt DSA" outcome=failed`) ||
+		strings.Contains(string(log), "fixture-") {
+		t.Fatalf("unexpected discovery log: %s, %v", log, err)
+	}
+}
 
 func TestRejectsTelnetTargetWithoutRequestingCredentials(t *testing.T) {
 	called := false

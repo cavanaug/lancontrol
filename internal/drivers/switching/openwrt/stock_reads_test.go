@@ -70,7 +70,7 @@ while IFS= read -r input; do
   case "$input" in
     *'ubus call system board'*)
       data="${FIXTURE_SSH_CONNECTION:-192.0.2.1 50000 192.0.2.2 22}
-{\"hostname\":\"fixture-switch\",\"model\":\"GL.iNet GL-MT6000\",\"board_name\":\"glinet,gl-mt6000\",\"release\":{\"distribution\":\"OpenWrt\",\"version\":\"25.12.6\",\"revision\":\"${FIXTURE_REVISION:-r33311-981c978eff}\"}}";;
+ {\"hostname\":\"fixture-switch\",\"model\":\"GL.iNet GL-MT6000\",\"board_name\":\"glinet,gl-mt6000\",\"release\":{\"distribution\":\"OpenWrt\",\"version\":\"${FIXTURE_VERSION:-25.12.6}\",\"revision\":\"${FIXTURE_REVISION:-r33311-981c978eff}\"}}";;
     *'uci -q -C "" -X show /etc/config/system'*)
       log_options="system.cfg01.log_remote='0'"
       if [ -n "$FIXTURE_SYSLOG_STATE" ]; then
@@ -211,6 +211,9 @@ done`
 		if conn.SyslogRead == nil || conn.SyslogWrite == nil {
 			t.Fatal("stock OpenWrt did not expose syslog")
 		}
+		if conn.FirmwareUpgrade == nil {
+			t.Fatal("stock root connection did not expose firmware maintenance")
+		}
 		config, err := conn.SyslogRead.Syslog(t.Context())
 		if err != nil || config.Enabled == nil || *config.Enabled || config.Destinations == nil || len(config.Destinations) != 0 {
 			t.Fatalf("configured syslog = %+v, %v", config, err)
@@ -237,6 +240,29 @@ done`
 		t.Cleanup(verified.Close)
 		if verified.SyslogRead != nil || verified.SyslogWrite != nil || verified.ChangeSet != nil {
 			t.Fatal("draft syslog operations advertised in verified-only mode")
+		}
+		if verified.FirmwareUpgrade != nil {
+			t.Fatal("firmware deployment advertised in verified-only mode")
+		}
+	})
+	t.Run("firmware service requires root login", func(t *testing.T) {
+		conn, err := Connect(t.Context(), "ssh://192.0.2.2/br-lan", func(bool) (string, string, error) {
+			return "operator", "", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		if conn.FirmwareUpgrade != nil {
+			t.Fatal("firmware maintenance advertised on a non-root connection")
+		}
+	})
+	t.Run("newer release exposes image reads without enabling deployment", func(t *testing.T) {
+		t.Setenv("FIXTURE_VERSION", "25.12.7")
+		t.Setenv("FIXTURE_REVISION", "r33553-be3d18fc70")
+		conn := connect(t)
+		if conn.FirmwareImagesRead == nil || conn.FirmwareUpgrade != nil {
+			t.Fatal("expected read-only image checks on the newer release")
 		}
 	})
 	t.Run("remote syslog apply checks persisted and running state", func(t *testing.T) {

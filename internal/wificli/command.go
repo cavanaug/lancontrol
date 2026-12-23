@@ -21,6 +21,8 @@ import (
 const commandUsage = `Usage:
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
   wifictl command [--output MODE] --host HOST [--username USER] show clients [detail]
+  wifictl command [--output MODE] --host HOST [--username USER] show images available
+  wifictl command --host HOST [--username USER] disconnect client MAC interface IFACE {--dry-run|--apply}
   wifictl command [--output MODE] --host HOST [--username USER] show rf [RADIO] [detail]
   wifictl command [--output MODE] --host HOST [--username USER] scan RADIO [frequency MHZ ...]
   wifictl command [--output MODE] --replay DIRECTORY show RESOURCE
@@ -28,6 +30,8 @@ const commandUsage = `Usage:
 Tables default to --output simple. Use --output pretty for styled tables on a terminal.
 Use show capabilities to see which commands the access point supports.
 `
+
+const firmwareUpgradeHint = "Use switchctl to perform firmware upgrades."
 
 func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("command", flag.ContinueOnError)
@@ -52,7 +56,7 @@ func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error
 		return invalid("provide one --host or --replay; see command --help")
 	}
 	if operation, _, _, err := readCommand(flags.Args()); err != nil || operation == "pending" {
-		return invalid("expected show RESOURCE or scan RADIO [frequency MHZ ...]; see command --help")
+		return invalid("expected show RESOURCE, scan RADIO, or disconnect client; see command --help")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -74,8 +78,15 @@ func addScanFrequency(frequencies *[]int, value string) error {
 }
 
 func readCommand(words []string) (operation, radio string, frequencies []int, err error) {
+	if len(words) >= 2 && words[0] == "disconnect" && words[1] == "client" {
+		_, _, err := parseClientDisconnectCommand(words)
+		return wireless.DisconnectClient, "", nil, err
+	}
 	if slices.Equal(words, []string{"show", "clients", "detail"}) {
 		return "clients", "", nil, nil
+	}
+	if slices.Equal(words, []string{"show", "images", "available"}) {
+		return "images available", "", nil, nil
 	}
 	if len(words) >= 2 && words[0] == "show" && words[1] == "rf" {
 		selection := words[2:]
@@ -123,8 +134,30 @@ func (s *console) read(ctx context.Context, words []string) error {
 		return err
 	}
 	switch operation {
+	case wireless.DisconnectClient:
+		mutation, apply, err := parseClientDisconnectCommand(words)
+		if err != nil {
+			return err
+		}
+		change, err := runMutation(ctx, s.backend, s.caps, mutation, apply)
+		if err != nil {
+			return err
+		}
+		target := change.ClientDisconnect
+		if target == nil {
+			return wireless.Unavailable("client disconnect did not return a station")
+		}
+		action := "Would disconnect"
+		if change.Applied {
+			action = "Disconnected"
+		}
+		_, err = fmt.Fprintf(s.out, "%s %s on %s; reconnect block: %d seconds.\n",
+			action, display.Value(target.MAC), display.Value(target.Interface), change.ReconnectBlockSeconds)
+		return err
 	case "visual":
 		return s.showVisual(ctx)
+	case "images available":
+		return s.showAvailableImages(ctx)
 	case "rf":
 		report, err := wireless.ReadRFReport(ctx, s.backend, s.caps)
 		if err != nil {
@@ -154,6 +187,32 @@ func (s *console) read(ctx context.Context, words []string) error {
 		return printClients(s.out, clients, len(words) == 3)
 	}
 	return printObservation(s.out, result)
+}
+
+func (s *console) showAvailableImages(ctx context.Context) error {
+	if s.releases == nil {
+		return wireless.Unsupported("firmware release checks are not available on this connection")
+	}
+	releases, err := s.releases.OpenWrtReleases(ctx)
+	if err != nil {
+		return wireless.Unavailable(err.Error())
+	}
+	if err := shellio.ShowOpenWrtReleases(s.out, releases); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(s.out, firmwareUpgradeHint)
+	return err
+}
+
+func parseClientDisconnectCommand(words []string) (wireless.Mutation, bool, error) {
+	if len(words) != 6 || words[3] != "interface" || words[5] != "--apply" && words[5] != "--dry-run" {
+		return wireless.Mutation{}, false, invalid("usage: disconnect client MAC interface IFACE {--dry-run|--apply}")
+	}
+	mutation := wireless.Mutation{
+		Version: 1, Operation: wireless.DisconnectClient,
+		Client: &wireless.ClientDisconnect{MAC: words[2], Interface: words[4]},
+	}
+	return mutation, words[5] == "--apply", mutation.Validate()
 }
 
 func (s *console) showPassphrase(ctx context.Context, args []string) error {

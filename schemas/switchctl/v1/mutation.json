@@ -11,7 +11,7 @@
       "vlan", "vlan_mode", "interface", "telnet_cli", "ssh_cli", "management_ipv4", "lldp", "storm_control", "qos_ports",
       "rstp", "rstp_ports", "bpdu_passthrough", "lag_config", "loop_detection", "lacp", "lacp_ports", "igmp_config", "mld_config",
       "dhcp_snooping", "mirror_sessions", "poe_ports", "qos", "mstp_region", "mstp_instances", "arp_inspection",
-      "igmp_fast_leave", "mld_fast_leave", "system_settings", "syslog", "boot_firmware", "boot_configuration"
+      "igmp_fast_leave", "mld_fast_leave", "system_settings", "syslog", "ntp", "boot_firmware", "boot_configuration"
     ]},
     "action": {"enum": ["create", "update", "delete", "enable"]},
     "vlan": {"$ref": "#/$defs/vlan"},
@@ -27,13 +27,24 @@
     },
     "boot_configuration": {
       "type": "object", "additionalProperties": false, "required": ["next_boot"],
-      "properties": {"next_boot": {"enum": ["slot1", "slot2"]}}
+      "properties": {"next_boot": {"enum": ["config1", "config2"]}}
     },
     "syslog": {
       "type": "object",
       "additionalProperties": false,
       "required": ["host"],
       "properties": {"host": {"type": "string", "minLength": 1, "maxLength": 254}}
+    },
+    "ntp": {
+      "type": "object", "additionalProperties": false,
+      "oneOf": [{"required": ["add"]}, {"required": ["remove"]}, {"required": ["mode"]}],
+      "dependentRequired": {"servers": ["mode"]},
+      "properties": {
+        "mode": {"const": "unicast"},
+        "servers": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"$ref": "#/$defs/ntp_server"}},
+        "remove": {"type": "string", "minLength": 1, "maxLength": 254},
+        "add": {"$ref": "#/$defs/ntp_server"}
+      }
     },
     "lldp": {"$ref": "#/$defs/lldp"},
     "storm_control": {"$ref": "#/$defs/storm_control"},
@@ -92,6 +103,7 @@
     {"required": ["boot_firmware"], "properties": {"resource": {"const": "boot_firmware"}, "action": {"const": "update"}}},
     {"required": ["boot_configuration"], "properties": {"resource": {"const": "boot_configuration"}, "action": {"const": "update"}}},
     {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"enum": ["create", "delete"]}}},
+    {"required": ["ntp"], "properties": {"resource": {"const": "ntp"}, "action": {"const": "update"}}},
     {"required": ["lldp"], "properties": {"resource": {"const": "lldp"}, "action": {"const": "update"}}},
     {"required": ["storm_control"], "properties": {"resource": {"const": "storm_control"}, "action": {"const": "update"}}},
     {"required": ["qos_ports"], "properties": {"resource": {"const": "qos_ports"}, "action": {"const": "update"}}},
@@ -123,6 +135,16 @@
     }
   ],
   "$defs": {
+    "ntp_server": {
+      "type": "object", "additionalProperties": false, "required": ["host"],
+      "properties": {
+        "host": {"type": "string", "minLength": 1, "maxLength": 254},
+        "role": {"enum": ["primary", "secondary"]},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "priority": {"type": "integer", "minimum": 1, "maximum": 3},
+        "version": {"type": "integer", "minimum": 1, "maximum": 4}
+      }
+    },
     "port_id": {"type": "string", "pattern": "\\S"},
     "vlan": {
       "type": "object",

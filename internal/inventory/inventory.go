@@ -28,14 +28,19 @@ var (
 )
 
 type device struct {
-	Host     string `yaml:"host"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
+	Host     string   `yaml:"host"`
+	Vendor   string   `yaml:"vendor"`
+	Model    string   `yaml:"model"`
+	Type     string   `yaml:"type"` // Shorthand for a single type.
+	Types    []string `yaml:"types"`
+	Username string   `yaml:"username"`
+	Password string   `yaml:"password"`
 }
 
 type document struct {
-	Devices map[string]device    `yaml:"devices"`
-	SOPS    map[string]yaml.Node `yaml:"sops"`
+	Devices                 map[string]device    `yaml:"devices"`
+	FirmwareBackupDirectory string               `yaml:"firmware_backup_directory"`
+	SOPS                    map[string]yaml.Node `yaml:"sops"`
 }
 
 type source struct {
@@ -48,6 +53,8 @@ type source struct {
 // target if the input did not name a configured alias.
 type Target struct {
 	Host, Username string
+	Vendor, Model  string
+	Types          []string
 	alias          string
 	config         *source
 }
@@ -66,7 +73,10 @@ func Resolve(name string) (Target, error) {
 	if !found {
 		return direct, nil
 	}
-	return Target{Host: row.Host, Username: row.Username, alias: alias, config: config}, nil
+	return Target{
+		Host: row.Host, Username: row.Username, Vendor: row.Vendor, Model: row.Model,
+		Types: slices.Clone(row.Types), alias: alias, config: config,
+	}, nil
 }
 
 // Endpoint applies an explicit username override to an alias, including one
@@ -116,8 +126,11 @@ func (t Target) Password(ctx context.Context) (string, error) {
 		return "", errors.New("sops did not return a verified device inventory")
 	}
 	row, found := decrypted.Devices[t.alias]
-	hasPassword := t.config.Devices[t.alias].Password != ""
-	if !found || row.Host != t.Host || row.Username != t.Username || hasPassword != (row.Password != "") || encrypted(row.Password) {
+	original := t.config.Devices[t.alias]
+	hasPassword := original.Password != ""
+	if !found || row.Host != t.Host || row.Username != t.Username ||
+		row.Vendor != t.Vendor || row.Model != t.Model || !slices.Equal(row.Types, original.Types) ||
+		hasPassword != (row.Password != "") || encrypted(row.Password) {
 		return "", errors.New("the decrypted inventory does not match the selected device alias")
 	}
 	return row.Password, nil
@@ -129,6 +142,15 @@ func Aliases() ([]string, error) {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(config.Devices)), nil
+}
+
+// FirmwareBackupDirectory reads the optional client-side backup root.
+func FirmwareBackupDirectory() (string, error) {
+	config, err := load()
+	if err != nil {
+		return "", err
+	}
+	return config.FirmwareBackupDirectory, nil
 }
 
 func List(w io.Writer) error {
@@ -208,16 +230,36 @@ func decode(data []byte) (document, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return document{}, errConfig
 	}
+	if path := doc.FirmwareBackupDirectory; path != "" &&
+		(!filepath.IsAbs(path) || strings.ContainsFunc(path, unicode.IsControl)) {
+		return document{}, errors.New("firmware_backup_directory in lancontrol config.yaml must be an absolute path without control characters")
+	}
 	for name, row := range doc.Devices {
-		if !aliasName.MatchString(name) || !validHost(row.Host) || strings.ContainsFunc(row.Username, unsafeCharacter) {
+		if !aliasName.MatchString(name) || !validHost(row.Host) || strings.ContainsFunc(row.Username, unsafeCharacter) ||
+			strings.ContainsFunc(row.Vendor, unsafeHintCharacter) || strings.ContainsFunc(row.Model, unsafeHintCharacter) ||
+			(row.Type != "" && row.Types != nil) {
 			return document{}, errConfig
 		}
+		if row.Type != "" {
+			row.Types = []string{row.Type}
+		}
+		slices.Sort(row.Types)
+		for i, kind := range row.Types {
+			if !aliasName.MatchString(kind) || (i > 0 && row.Types[i-1] == kind) {
+				return document{}, errConfig
+			}
+		}
+		doc.Devices[name] = row
 	}
 	return doc, nil
 }
 
 func unsafeCharacter(r rune) bool {
 	return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+func unsafeHintCharacter(r rune) bool {
+	return r != ' ' && unsafeCharacter(r)
 }
 
 func validHost(host string) bool {
@@ -256,7 +298,7 @@ func (s *source) checkAuthentication() error {
 	if option, found := s.SOPS["mac_only_encrypted"]; found {
 		var enabled bool
 		if option.Decode(&enabled) != nil || enabled {
-			return errors.New("sops must authenticate the whole inventory, including hosts and usernames")
+			return errors.New("sops must authenticate the whole inventory, including hosts, usernames, and discovery hints")
 		}
 	}
 	return nil

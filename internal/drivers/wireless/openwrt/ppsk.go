@@ -226,9 +226,12 @@ func (d *Device) hostapdBSSEnabled(ctx context.Context, ifname string) bool {
 	return err == nil && json.Unmarshal([]byte(out), &state) == nil && state.Status == "ENABLED"
 }
 
-func (c wlanCandidate) needsPPSKReloadAcknowledgement() bool {
+func (c wlanCandidate) needsCredentialReloadAcknowledgement() bool {
 	for radio, desired := range c.desired {
 		prior := c.current[radio]
+		if c.nativeWLAN && prior.key != desired.key {
+			return true
+		}
 		// A running BSS can retain its old credentials after an in-place
 		// reload. This OpenWrt build does not propagate every reload result.
 		if prior.section != "" && (len(prior.keys) != 0 || len(desired.keys) != 0) &&

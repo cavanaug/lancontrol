@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cavanaug/switchctl/internal/switches"
@@ -311,9 +312,18 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 		// does not delay the panel by a full HTTP timeout per cage.
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
+		var reads sync.WaitGroup
+		parallel := d.profile.model == "TEG-3102WS" && d.profile.isPhysicalServicesStock()
 		for i := d.profile.physicalPorts - d.profile.fiberPorts; i < len(rows) && ctx.Err() == nil; i++ {
-			rows[i].SFPModule = d.sfpModule(ctx, rows[i].Port)
+			if parallel {
+				reads.Go(func() {
+					rows[i].SFPModule = d.sfpModule(ctx, rows[i].Port)
+				})
+			} else {
+				rows[i].SFPModule = d.sfpModule(ctx, rows[i].Port)
+			}
 		}
+		reads.Wait()
 	}
 	return rows, nil
 }

@@ -20,6 +20,115 @@
       "required": ["vlans", "interfaces", "lags", "vlan_write", "vlan_mode_write", "interface_write", "telnet_cli_write", "ssh_cli_write", "management_ipv4", "management_ipv4_plan", "management_ipv4_write"],
       "additionalProperties": {"type": "boolean"}
     },
+    "startup_save_result": {
+      "type": "object", "additionalProperties": false, "required": ["verified_resources"],
+      "properties": {
+        "slot": {"type": "string", "minLength": 1},
+        "verified_resources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "reboot_result": {
+      "type": "object", "additionalProperties": false, "required": ["uptime_before_seconds", "uptime_after_seconds"],
+      "properties": {
+        "uptime_before_seconds": {"type": "integer", "minimum": 0},
+        "uptime_after_seconds": {"type": "integer", "minimum": 0}
+      }
+    },
+    "ntp": {
+      "type": "object", "additionalProperties": false, "required": ["mode", "servers"],
+      "properties": {
+        "mode": {"enum": ["local", "disabled", "unicast", "broadcast", "cloud"]},
+        "poll_interval_seconds": {"type": "integer", "minimum": 1},
+        "servers": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["host"],
+          "properties": {
+            "host": {"type": "string", "minLength": 1},
+            "role": {"enum": ["primary", "secondary"]},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "priority": {"type": "integer", "minimum": 1},
+            "version": {"type": "integer", "minimum": 1, "maximum": 4}
+          }
+        }},
+        "status": {
+          "type": "object", "additionalProperties": false,
+          "description": "Operational data reported by the switch. A past successful update does not establish current synchronization.",
+          "properties": {
+            "server": {"type": "string"},
+            "stratum": {"type": "integer", "minimum": 1, "maximum": 16},
+            "last_update": {"type": "string"},
+            "last_attempt": {"type": "string"},
+            "last_attempt_status": {"type": "string"}
+          }
+        }
+      }
+    },
+    "firmware_prepare_request": {
+      "type": "object", "additionalProperties": false, "required": ["directory"],
+      "properties": {
+        "directory": {"type": "string", "pattern": "\\S", "description": "New private directory on the controller."},
+        "image": {"type": "string", "pattern": "\\S", "description": "Path to a firmware image on the controller."},
+        "latest": {"type": "boolean"},
+        "keep_settings": {"type": "boolean", "default": true}
+      },
+      "oneOf": [
+        {"required": ["image"], "properties": {"latest": {"const": false}}},
+        {"required": ["latest"], "properties": {"latest": {"const": true}, "image": false}}
+      ]
+    },
+    "firmware_deploy_request": {
+      "type": "object", "additionalProperties": false, "required": ["directory"],
+      "properties": {
+        "directory": {"type": "string", "pattern": "\\S", "description": "Existing prepared firmware directory on the controller."}
+      }
+    },
+    "firmware_upgrade_request": {
+      "type": "object", "additionalProperties": false, "required": ["directory"],
+      "description": "Prepare and deploy the latest firmware available through the device's native attended upgrade mechanism.",
+      "properties": {
+        "directory": {"type": "string", "pattern": "\\S", "description": "New private directory on the controller."},
+        "keep_settings": {"type": "boolean", "default": true}
+      }
+    },
+    "firmware_upgrade_plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "activation", "model", "hardware", "device_id", "current_build", "target_build", "sha256", "image_bytes", "keep_settings"],
+      "properties": {
+        "source": {"enum": ["file", "latest"]},
+        "activation": {"enum": ["flash_and_reboot", "separate_boot"]},
+        "model": {"type": "string", "minLength": 1},
+        "hardware": {"type": "string", "minLength": 1},
+        "device_id": {"type": "string", "minLength": 1},
+        "current_build": {"type": "string", "minLength": 1},
+        "target_build": {"type": "string", "minLength": 1},
+        "bank": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "image_bytes": {"type": "integer", "minimum": 1, "maximum": 134217728},
+        "keep_settings": {"type": "boolean"}
+      },
+      "if": {"properties": {"activation": {"const": "separate_boot"}}},
+      "then": {"required": ["bank"]},
+      "else": {"properties": {"bank": false}}
+    },
+    "firmware_upgrade_result": {
+      "type": "object", "additionalProperties": false, "required": ["status"],
+      "properties": {
+        "status": {"enum": ["prepared", "up_to_date", "submitted", "deployed"]},
+        "plan": {"$ref": "#/$defs/firmware_upgrade_plan"},
+        "backup_path": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "up_to_date"}}},
+          "then": {"properties": {"plan": false}},
+          "else": {"required": ["plan"]}
+        },
+        {
+          "if": {"properties": {"status": {"enum": ["submitted", "deployed"]}}},
+          "then": {"required": ["backup_path"]},
+          "else": {"properties": {"backup_path": false}}
+        }
+      ]
+    },
     "boot_firmware": {
       "type": "object", "additionalProperties": false, "required": ["images", "current", "next_boot"],
       "properties": {
@@ -41,9 +150,9 @@
     "boot_configuration": {
       "type": "object", "additionalProperties": false, "required": ["slots", "current", "next_boot"],
       "properties": {
-        "slots": {"type": "array", "items": {"enum": ["slot1", "slot2"]}, "minItems": 2, "maxItems": 2, "uniqueItems": true},
-        "current": {"enum": ["slot1", "slot2"]},
-        "next_boot": {"enum": ["slot1", "slot2"]}
+        "slots": {"type": "array", "items": {"enum": ["config1", "config2"]}, "minItems": 2, "maxItems": 2, "uniqueItems": true},
+        "current": {"enum": ["config1", "config2"]},
+        "next_boot": {"enum": ["config1", "config2"]}
       }
     },
     "syslog": {
@@ -652,6 +761,7 @@
         {"$ref": "#/$defs/management_ipv4"},
         {"$ref": "#/$defs/system_settings"},
         {"$ref": "#/$defs/syslog"},
+        {"$ref": "#/$defs/ntp"},
         {"$ref": "#/$defs/lldp"},
         {"$ref": "#/$defs/storm_port"},
         {"$ref": "#/$defs/qos_port"},

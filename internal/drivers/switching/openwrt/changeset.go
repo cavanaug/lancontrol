@@ -112,11 +112,11 @@ func (d *device) planSyslogChangeSet(ctx context.Context, ops []changeset.Operat
 		}
 	}
 	if len(ops) > 0 {
-		identity, _, _, err := d.readBoard(ctx)
+		board, err := d.readBoard(ctx)
 		if err != nil {
 			return plan, -1, err
 		}
-		if identity != d.identity {
+		if board.identity != d.identity {
 			return plan, -1, fmt.Errorf("%w: OpenWrt identity changed", switches.ErrConflict)
 		}
 		plan.before, err = d.readCleanSyslog(ctx)

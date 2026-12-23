@@ -1,7 +1,10 @@
 package wireless
 
 import (
+	"net"
+	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -22,6 +25,8 @@ func (w WLAN) EffectiveVLAN(credential Credential) *int {
 
 func validVLAN(vlan *int) bool { return vlan != nil && *vlan >= 1 && *vlan <= 4094 }
 
+var clientInterfacePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$`)
+
 func (m Mutation) Validate() error {
 	if m.Version != 1 {
 		return invalid("api_version must be 1")
@@ -29,7 +34,21 @@ func (m Mutation) Validate() error {
 	if m.Regulatory != nil && m.Operation != UpdateRegulatory {
 		return invalid("country is only valid on a regulatory update")
 	}
+	if m.Client != nil && m.Operation != DisconnectClient {
+		return invalid("client is only valid on a client disconnect")
+	}
 	switch m.Operation {
+	case DisconnectClient:
+		if m.Client == nil || m.SSID != "" || m.WLAN != nil || m.Radio != nil ||
+			!clientInterfacePattern.MatchString(m.Client.Interface) {
+			return invalid("client.disconnect requires a station MAC and exact AP interface")
+		}
+		mac, err := net.ParseMAC(m.Client.MAC)
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" ||
+			!strings.EqualFold(mac.String(), m.Client.MAC) {
+			return invalid("client.disconnect requires a unicast MAC in colon-separated form")
+		}
+		return nil
 	case UpdateRegulatory:
 		if m.Regulatory == nil || !ValidCountry(m.Regulatory.Country) || m.Radio != nil || m.WLAN != nil || m.SSID != "" {
 			return invalid("regulatory.update requires a two-letter uppercase country code")
@@ -106,6 +125,12 @@ func (w WLAN) validate(credentialsRequired bool) error {
 }
 
 func (m Mutation) CheckCapabilities(c Capabilities) error {
+	if m.Operation == DisconnectClient {
+		if !c.ClientDisconnect {
+			return Unsupported("client disconnect is not qualified for this profile")
+		}
+		return nil
+	}
 	if m.Operation == UpdateRegulatory {
 		if !c.RegulatoryWrite {
 			return Unsupported("regulatory country changes are not qualified for this profile")

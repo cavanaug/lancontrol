@@ -38,7 +38,9 @@ func TestGS308TVLANCreateWithMembershipAndDelete(t *testing.T) {
 		defer mu.Unlock()
 		command := r.URL.Query().Get("cmd")
 		if r.Method == http.MethodPost && command != "home_loginAuth" && command != "home_loginStatus" {
-			posts = append(posts, command)
+			if command != "home_logout" {
+				posts = append(posts, command)
+			}
 			var payload map[string]json.RawMessage
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload) != 1 {
 				t.Error("invalid write form")
@@ -55,6 +57,10 @@ func TestGS308TVLANCreateWithMembershipAndDelete(t *testing.T) {
 					t.Errorf("%s did not use the current form token", command)
 				}
 				switch command {
+				case "home_logout":
+					if form.Get("empty") != "1" {
+						t.Error("logout did not use the stock empty form")
+					}
 				case "vlan_confAdd":
 					if form.Get("vlan") != "120" {
 						t.Error("unexpected VLAN ID")

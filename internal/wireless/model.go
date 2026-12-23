@@ -35,6 +35,7 @@ type Capabilities struct {
 	WLANs             bool                       `json:"wlans"`
 	Radios            bool                       `json:"radios"`
 	Clients           bool                       `json:"clients"`
+	ClientDisconnect  bool                       `json:"client_disconnect,omitempty"`
 	Neighbors         bool                       `json:"neighbors"`
 	Survey            bool                       `json:"survey"`
 	Scan              bool                       `json:"active_scan"`
@@ -229,6 +230,11 @@ type RegulatoryUpdate struct {
 	Country string `json:"country"`
 }
 
+type ClientDisconnect struct {
+	MAC       string `json:"mac"`
+	Interface string `json:"interface"`
+}
+
 const (
 	CreateWLAN       = "wlan.create"
 	UpdateWLAN       = "wlan.update"
@@ -236,6 +242,7 @@ const (
 	RotateWLAN       = "wlan.rotate-credentials"
 	UpdateRadio      = "radio.update"
 	UpdateRegulatory = "regulatory.update"
+	DisconnectClient = "client.disconnect"
 )
 
 type Mutation struct {
@@ -245,21 +252,24 @@ type Mutation struct {
 	WLAN       *WLAN             `json:"wlan,omitempty"`
 	Radio      *RadioUpdate      `json:"radio,omitempty"`
 	Regulatory *RegulatoryUpdate `json:"regulatory,omitempty"`
+	Client     *ClientDisconnect `json:"client,omitempty"`
 }
 
 type Change struct {
-	Resource                   string          `json:"resource"`
-	Changed                    bool            `json:"changed"`
-	Applied                    bool            `json:"applied"`
-	SavedConfigurationVerified bool            `json:"saved_configuration_verified,omitempty"`
-	Verification               string          `json:"verification,omitempty"`
-	Steps                      []string        `json:"steps,omitempty"`
-	Proposed                   *RadioUpdate    `json:"proposed,omitempty"`
-	OperatingBefore            *RadioOperating `json:"operating_before,omitempty"`
-	OperatingAfter             *RadioOperating `json:"operating_after,omitempty"`
-	ProposedCountry            string          `json:"proposed_country,omitempty"`
-	DFSCACRequired             bool            `json:"dfs_cac_required,omitempty"`
-	AssociatedStations         *int            `json:"associated_stations,omitempty"`
+	Resource                   string            `json:"resource"`
+	Changed                    bool              `json:"changed"`
+	Applied                    bool              `json:"applied"`
+	SavedConfigurationVerified bool              `json:"saved_configuration_verified,omitempty"`
+	Verification               string            `json:"verification,omitempty"`
+	Steps                      []string          `json:"steps,omitempty"`
+	Proposed                   *RadioUpdate      `json:"proposed,omitempty"`
+	OperatingBefore            *RadioOperating   `json:"operating_before,omitempty"`
+	OperatingAfter             *RadioOperating   `json:"operating_after,omitempty"`
+	ProposedCountry            string            `json:"proposed_country,omitempty"`
+	DFSCACRequired             bool              `json:"dfs_cac_required,omitempty"`
+	AssociatedStations         *int              `json:"associated_stations,omitempty"`
+	ClientDisconnect           *ClientDisconnect `json:"client_disconnect,omitempty"`
+	ReconnectBlockSeconds      int               `json:"reconnect_block_seconds,omitempty"`
 }
 
 // Failure is safe to serialize. A driver must translate native errors rather

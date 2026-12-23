@@ -46,6 +46,8 @@ func (c *Client) LLDPConfig(ctx context.Context) (switches.LLDPConfig, error) {
 	})
 }
 
+var errIncompleteLLDP = errors.New("invalid or incomplete TRENDnet LLDP settings")
+
 func (s *session) lldpConfig(ctx context.Context) (switches.LLDPConfig, error) {
 	var row struct {
 		LldpSysStatus, LldpMsgTxInterval, LldpMsgTxHoldMultiplier, LldpReinitDelay, LldpTxDelay string
@@ -58,7 +60,7 @@ func (s *session) lldpConfig(ctx context.Context) (switches.LLDPConfig, error) {
 	reinit, reinitOK := rstpNumber(row.LldpReinitDelay, 1, 10)
 	delay, delayOK := rstpNumber(row.LldpTxDelay, 1, 8192)
 	if !rstpStatus(row.LldpSysStatus) || !intervalOK || !holdOK || !reinitOK || !delayOK {
-		return switches.LLDPConfig{}, errors.New("invalid or incomplete TRENDnet LLDP settings")
+		return switches.LLDPConfig{}, errIncompleteLLDP
 	}
 	return switches.LLDPConfig{
 		Enabled: row.LldpSysStatus == "1", AdvertisementIntervalSeconds: interval,

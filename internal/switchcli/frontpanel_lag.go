@@ -9,27 +9,21 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
+// lagPortStatusReader returns membership and physical status from the same live snapshot.
+type lagPortStatusReader interface {
+	LinkAggregationWithPortStatus(context.Context) ([]switches.LAG, []switches.PortStatus, error)
+}
+
 func (c *console) frontPanelLAGCommand() liveCommand {
 	const name = visualCommand + " lagg"
 	s := c.device.Services
 	return bindRead(c, name, s.LAG, func(reader switches.LAGReader, ctx context.Context) (panelRead, error) {
-		groups, err := reader.LinkAggregation(ctx)
+		groups, ports, err := c.readPanelLAG(ctx, reader)
 		if err != nil {
 			return panelRead{}, err
 		}
 
-		// Port state and descriptions enrich the configured membership.
-		// A failed optional read must not hide confirmed members.
-		var ports []switches.PortStatus
-		if readPorts := c.frontPanelPortReader(); readPorts != nil {
-			rows, err := readPorts(ctx)
-			if errors.Is(err, switches.ErrSessionExpired) {
-				return panelRead{}, err
-			}
-			if err == nil {
-				ports = rows
-			}
-		}
+		// Descriptions enrich membership; a failed optional read must not hide it.
 		var descriptions []switches.PortStatus
 		if s.InterfaceDescRead != nil {
 			rows, err := s.InterfaceDescRead.InterfaceDescriptions(ctx)
@@ -47,6 +41,26 @@ func (c *console) frontPanelLAGCommand() liveCommand {
 	}, func(out io.Writer, data panelRead) error {
 		return c.showFrontPanel(out, data.ports, data.view)
 	})
+}
+
+func (c *console) readPanelLAG(ctx context.Context, reader switches.LAGReader) ([]switches.LAG, []switches.PortStatus, error) {
+	if combined, ok := reader.(lagPortStatusReader); ok && c.device.Services.Status != nil {
+		return combined.LinkAggregationWithPortStatus(ctx)
+	}
+	groups, err := reader.LinkAggregation(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if readPorts := c.frontPanelPortReader(); readPorts != nil {
+		ports, err := readPorts(ctx)
+		if errors.Is(err, switches.ErrSessionExpired) {
+			return nil, nil, err
+		}
+		if err == nil {
+			return groups, ports, nil
+		}
+	}
+	return groups, nil, nil
 }
 
 func (view *panelView) setLAGs(groups []switches.LAG, descriptions []switches.PortStatus) {

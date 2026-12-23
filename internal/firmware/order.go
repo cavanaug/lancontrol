@@ -13,6 +13,12 @@ var (
 	openWrtVersion  = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 )
 
+// OpenWrtReleaseParts returns the numeric components of a stable release, or
+// nil for a snapshot, prerelease, or malformed release.
+func OpenWrtReleaseParts(version string) []uint64 {
+	return versionParts(openWrtVersion, version)
+}
+
 func older(vendor, running, latest string) bool {
 	var format *regexp.Regexp
 	switch vendor {

@@ -3,12 +3,14 @@
 package openwrtssh
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/debuglog"
 	"github.com/scrapli/scrapligo/v2/cli"
 )
 
@@ -34,16 +36,29 @@ printf '%s\n' stale
 	if err := os.WriteFile(binary, []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var stderr bytes.Buffer
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "3"}, "fixture", &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	session := Session{shell: &scrapliShell{new(cli.Cli)}, binary: binary, host: "fixture.test", user: "root"}
-	out, err := session.RunTransaction(t.Context(), "staged wireless configuration", fixtureBootID,
+	out, err := session.RunTransaction(ctx, "staged wireless configuration", fixtureBootID,
 		"private=fixture-private\nreport committed\n", func(context.Context, string) {})
 	if err != nil || out != "committed" {
 		t.Fatalf("result = %q, error = %v", out, err)
 	}
-	out, err = session.RunTransaction(t.Context(), "staged wireless configuration", fixtureBootID,
+	out, err = session.RunTransaction(ctx, "staged wireless configuration", fixtureBootID,
 		"printf '%s\\n' fixture-private-error >&2\nexit 1\n", func(context.Context, string) {})
 	if err == nil || strings.Contains(err.Error(), "fixture-private-error") || out != "" {
 		t.Fatalf("unsafe native failure: output %q, error %v", out, err)
+	}
+	finish(true)
+	path := strings.TrimSpace(strings.TrimPrefix(stderr.String(), "Debug log: "))
+	log, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(log), `target=ssh://fixture.test:22 operation="staged wireless configuration"`) ||
+		!strings.Contains(string(log), "outcome=failed") || strings.Contains(string(log), "fixture-private") {
+		t.Fatalf("SSH debug log: %s, %v", log, err)
 	}
 }
 
@@ -74,5 +89,39 @@ func TestSensitiveTransactionVerifiesBeforeRemoteExit(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil || !verified {
 		t.Fatalf("verification did not finish before remote transaction exit: %v", err)
+	}
+}
+
+func TestFirmwareTransferUsesBinaryStreamAndBootGuard(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "ssh")
+	fake := `#!/bin/sh
+case " $* " in
+  *" -T "*" StrictHostKeyChecking=yes "*" -p 22 -- fixture.test "*) ;;
+  *) exit 8;;
+esac
+cat() {
+  if [ "$1" = /proc/sys/kernel/random/boot_id ]; then
+    printf '%s\n' '` + fixtureBootID + `'
+  else
+    command cat "$@"
+  fi
+}
+for remote; do :; done
+eval "$remote"
+`
+	if err := os.WriteFile(binary, []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	session := Session{binary: binary, host: "fixture.test", user: "root"}
+	data := []byte{0, 10, 13, 255, 0}
+	var output bytes.Buffer
+	if err := session.Transfer(t.Context(), "firmware", fixtureBootID, "cat", bytes.NewReader(data), &output); err != nil ||
+		!bytes.Equal(output.Bytes(), data) {
+		t.Fatalf("transfer changed the image bytes: %v, %v", output.Bytes(), err)
+	}
+	output.Reset()
+	const staleBoot = "00000000-0000-0000-0000-000000000000"
+	if err := session.Transfer(t.Context(), "firmware", staleBoot, "cat", bytes.NewReader(data), &output); err == nil || output.Len() != 0 {
+		t.Fatalf("command ran against a stale boot: %v, %v", output.Bytes(), err)
 	}
 }

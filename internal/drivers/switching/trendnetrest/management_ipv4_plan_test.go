@@ -1,6 +1,7 @@
 package trendnetrest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,10 +9,88 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
+
+func TestVerifiedOnlyManagementIPv4LimitsWriteScope(t *testing.T) {
+	model := draftFixtureModel{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}
+	p := withFixtureWriteDigest(profileForFixture(t, model))
+	overrides := model.overrides(t)
+	overrides["/"] = loginPage + fmt.Sprintf(`<script src="%s"></script>`, p.writeBundle.path)
+	target, _ := newFixture(t, overrides)
+	ctx := webmgmt.WithVerifiedOnly(t.Context())
+	conn, err := connect(ctx, target, true, credentials(t), []profile{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.ManagementIPv4Write == nil {
+		t.Fatal("missing hardware-verified management IPv4 writer")
+	}
+	before, err := conn.ManagementIPv4Read.ManagementIPv4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := conn.ManagementIPv4Write.ApplyManagementIPv4(ctx, switches.ManagementIPv4Intent{Address: &before.Configured.Address})
+	if err != nil || result.Changed {
+		t.Fatalf("no-op apply = %+v, %v", result, err)
+	}
+	for _, intent := range []switches.ManagementIPv4Intent{
+		{Mode: new(switches.IPv4DHCP)},
+		{Address: new("192.0.2.20/25")},
+		{Gateway: new("192.0.2.2")},
+		{NameServers: new([]string{"192.0.2.54"})},
+	} {
+		if _, err := conn.ManagementIPv4Write.ApplyManagementIPv4(t.Context(), intent); !errors.Is(err, switches.ErrUnsupported) {
+			t.Errorf("unverified IPv4 apply = %v, want unsupported", err)
+		}
+	}
+}
+
+func TestManagementIPv4ReconnectWaitsForPublicPage(t *testing.T) {
+	model := draftFixtureModel{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}
+	p := withFixtureWriteDigest(profileForFixture(t, model))
+	overrides := model.overrides(t)
+	overrides["/"] = loginPage + fmt.Sprintf(`<script src="%s"></script>`, p.writeBundle.path)
+	var probes, readbacks atomic.Int32
+	target, fixture := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasPrefix(r.Host, "localhost:") {
+			switch {
+			case r.URL.Path == "/" && probes.Add(1) == 1:
+				http.Error(w, "starting management service", http.StatusServiceUnavailable)
+				return true
+			case r.URL.Path == managementIPv4Path && readbacks.Add(1) == 1:
+				fmt.Fprint(w, strings.ReplaceAll(overrides[managementIPv4Path], `"uplinkPort":"1"`, `"uplinkPort":""`))
+				return true
+			}
+		}
+		return false
+	})
+	original := strings.Replace(target, "127.0.0.1", "localhost", 1)
+	connection, err := connect(t.Context(), original, true, credentials(t), []profile{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	d := connection.Session.(*device)
+	before, err := d.readManagementIPv4(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := d.verifyManagementIPv4(ctx, "127.0.0.1", before)
+	want, _ := before.decode()
+	if err != nil || !got.SameConfiguration(want) || probes.Load() != 2 || readbacks.Load() != 2 || fixture.login.Load() != 2 {
+		t.Fatalf("reconnect = %v, probes=%d logins=%d reads=%d, want two probes, one new login and two readbacks",
+			err, probes.Load(), fixture.login.Load(), readbacks.Load())
+	}
+}
 
 func TestStockManagementIPv4ApplyKeepsNativeFields(t *testing.T) {
 	models := append([]draftFixtureModel{{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"}}, draftFixtureModels...)

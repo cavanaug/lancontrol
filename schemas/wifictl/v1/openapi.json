@@ -31,7 +31,7 @@
     "mutation": {
       "apply": ["--apply"],
       "preview": ["--dry-run"],
-      "description": "Append exactly one of --apply or --dry-run for configuration mutations. An explicit POST /scan requires --radio instead."
+      "description": "Append exactly one of --apply or --dry-run for mutations and client disconnect. An explicit POST /scan requires --radio instead."
     },
     "status": {
       "stdout": "One JSON envelope per completed API invocation.",
@@ -70,7 +70,8 @@
       "wlans": {"POST": "wlan.create", "PATCH": "wlan.update", "DELETE": "wlan.delete"},
       "wlans/credentials": {"PATCH": "wlan.rotate-credentials"},
       "radios": {"PATCH": "radio.update"},
-      "regulatory": {"PATCH": "regulatory.update"}
+      "regulatory": {"PATCH": "regulatory.update"},
+      "clients/disconnect": {"POST": "client.disconnect"}
     },
     "operations": {
       "device": {"args": ["api", "device"], "data": "Device"},

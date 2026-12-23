@@ -49,6 +49,7 @@ func ViMode(mode, editor string) (bool, error) {
 
 type Editor struct {
 	line           *readline.Instance
+	vi             *viKeys
 	cancelInput    func()
 	out            io.Writer
 	errOut         io.Writer
@@ -76,7 +77,7 @@ func Open(in io.Reader, out, errOut io.Writer, name string, vi bool, complete Co
 	}
 	input := readline.NewCancelableStdin(keys)
 	var raw *readline.State
-	line, err := newReadline(&readline.Config{
+	line, viKeys, err := newReadline(&readline.Config{
 		Stdin:                  input,
 		Stdout:                 stdout,
 		Stderr:                 errOut,
@@ -110,25 +111,26 @@ func Open(in io.Reader, out, errOut io.Writer, name string, vi bool, complete Co
 		input.Close()
 		return nil, fmt.Errorf("initialize console editor: %w", err)
 	}
-	editor := &Editor{line: line, cancelInput: func() { input.Close() }, out: stdout, errOut: errOut, name: name}
+	editor := &Editor{line: line, vi: viKeys, cancelInput: func() { input.Close() }, out: stdout, errOut: errOut, name: name}
 	if err := editor.restoreHistory(); err != nil {
 		fmt.Fprintf(errOut, "%s: could not load command history: %v\n", name, err)
 	}
 	return editor, nil
 }
 
-func newReadline(config *readline.Config) (*readline.Instance, error) {
+func newReadline(config *readline.Config) (*readline.Instance, *viKeys, error) {
 	if !config.VimMode {
-		return readline.NewEx(config)
+		line, err := readline.NewEx(config)
+		return line, nil, err
 	}
-	history := &viHistoryKeys{}
-	config.FuncFilterInputRune = history.filter
-	config.Listener = readline.FuncListener(history.placeCursor)
+	keys := &viKeys{}
+	config.FuncFilterInputRune = keys.filter
+	config.Listener = readline.FuncListener(keys.change)
 	line, err := readline.NewEx(config)
 	if err == nil {
-		history.operation = line.Operation
+		keys.operation = line.Operation
 	}
-	return line, err
+	return line, keys, err
 }
 
 func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
@@ -142,15 +144,20 @@ func (e *Editor) ReadLineFiltered(ctx context.Context, prompt string, remember f
 	}
 	stop := context.AfterFunc(ctx, e.cancelInput)
 	defer stop()
+	if e.vi != nil {
+		e.vi.startLine(prompt)
+	}
 	e.line.SetPrompt(prompt)
 	line, err := e.line.Readline()
-	if err == nil && e.hasHistory {
+	if err == nil && e.vi == nil && e.hasHistory {
 		// Manual history mode leaves the cursor on the recalled entry
 		// after Enter. Reset it without recording the submitted text.
 		_ = e.line.SaveHistory("")
 	}
 	if err == nil && line != "" && line[0] != ' ' && (remember == nil || remember(line)) {
 		e.record(line)
+	} else if e.vi != nil && (err == ErrInterrupt || line != "") {
+		e.vi.register = nil
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -160,11 +167,22 @@ func (e *Editor) ReadLineFiltered(ctx context.Context, prompt string, remember f
 }
 
 func (e *Editor) record(line string) {
-	e.line.SaveHistory(line)
-	e.hasHistory = true
+	_ = e.remember(line)
 	if e.historyPath != "" {
 		e.pending = appendShellHistory(e.pending, line)
 	}
+}
+
+func (e *Editor) remember(line string) error {
+	if e.vi != nil {
+		e.vi.history = appendShellHistory(e.vi.history, line)
+		return nil
+	}
+	if err := e.line.SaveHistory(line); err != nil {
+		return err
+	}
+	e.hasHistory = true
+	return nil
 }
 
 func (e *Editor) Close() {
@@ -188,10 +206,9 @@ func (e *Editor) restoreHistory() error {
 	}
 	for _, line := range lines {
 		if strings.TrimSpace(line) != "" {
-			if err := e.line.SaveHistory(line); err != nil {
+			if err := e.remember(line); err != nil {
 				return err
 			}
-			e.hasHistory = true
 		}
 	}
 	e.historyPath = path

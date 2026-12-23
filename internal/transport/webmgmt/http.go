@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/cavanaug/switchctl/internal/debuglog"
 )
 
 // ErrHTTPSUnavailable signals an HTTPS transport mismatch during a public login probe.
@@ -85,7 +87,7 @@ func WithAddress(origin *url.URL, address string) string {
 	return next.String()
 }
 
-func Client(shortConnections bool) (*http.Client, error) {
+func Client(ctx context.Context, shortConnections bool) (*http.Client, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
@@ -104,12 +106,39 @@ func Client(shortConnections bool) (*http.Client, error) {
 		}
 		return probeDialer.DialContext(ctx, network, address)
 	}
+	var requests http.RoundTripper = transport
+	if logger := debuglog.FromContext(ctx); logger.Enabled(1) {
+		requests = &loggedTransport{Transport: transport, logger: logger}
+	}
 	return &http.Client{
-		Transport: transport,
+		Transport: requests,
 		Jar:       jar,
 		Timeout:   8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}, nil
+}
+
+// PinPeer keeps a Client's authentication and subsequent requests on the exact
+// endpoint that supplied the public fingerprint, while TLS checks the URL host.
+func PinPeer(client *http.Client, endpoint string) {
+	var transport *http.Transport
+	switch current := client.Transport.(type) {
+	case *http.Transport:
+		transport = current
+	case *loggedTransport:
+		transport = current.Transport
+	}
+	pinned := transport.Clone()
+	dial := pinned.DialContext
+	pinned.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dial(ctx, network, endpoint)
+	}
+	client.CloseIdleConnections()
+	if logged, ok := client.Transport.(*loggedTransport); ok {
+		client.Transport = &loggedTransport{Transport: pinned, logger: logged.logger}
+	} else {
+		client.Transport = pinned
+	}
 }

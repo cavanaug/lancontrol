@@ -19,27 +19,32 @@ const ipConfigurationPath = "/ipConfiguration.html"
 const dnsConfigurationPath = "/dnsConfiguration.html"
 
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
+	state, _, err := d.managementIPv4(ctx)
+	return state, err
+}
+
+func (d *device) managementIPv4(ctx context.Context) (switches.ManagementIPv4, *goquery.Selection, error) {
 	page, err := d.page(ctx, ipConfigurationPath, loginPath, nil)
 	if err != nil {
-		return switches.ManagementIPv4{}, err
+		return switches.ManagementIPv4{}, nil, err
 	}
 	if !xuiAck(page, ipConfigurationPath) {
-		return switches.ManagementIPv4{}, errors.New("invalid NETGEAR management IPv4 page")
+		return switches.ManagementIPv4{}, nil, errors.New("invalid NETGEAR management IPv4 page")
 	}
 	form := page.Find(`form[action="/ipConfiguration.html/a1"]`)
 	state, err := decodeManagementIPv4(form)
 	if err != nil {
-		return switches.ManagementIPv4{}, err
+		return switches.ManagementIPv4{}, nil, err
 	}
 	page, err = d.page(ctx, dnsConfigurationPath, loginPath, nil)
 	if err != nil {
-		return switches.ManagementIPv4{}, err
+		return switches.ManagementIPv4{}, nil, err
 	}
 	if !xuiAck(page, dnsConfigurationPath) {
-		return switches.ManagementIPv4{}, errors.New("invalid NETGEAR DNS configuration page")
+		return switches.ManagementIPv4{}, nil, errors.New("invalid NETGEAR DNS configuration page")
 	}
-	form = page.Find(`form[action="/dnsConfiguration.html/a1"]`)
-	return decodeIPv4DNS(form, state)
+	state, err = decodeIPv4DNS(page.Find(`form[action="/dnsConfiguration.html/a1"]`), state)
+	return state, form, err
 }
 
 func decodeManagementIPv4(form *goquery.Selection) (switches.ManagementIPv4, error) {

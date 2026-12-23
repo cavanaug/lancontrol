@@ -38,6 +38,12 @@ type panelRead struct {
 	view  panelView
 }
 
+// A status service can provide scoped, qualified readers for the optional
+// topology annotations so they don't each need a separate device session.
+type portTopologyReader interface {
+	WithPortTopology(context.Context, func([]switches.PortStatus, switches.STPReader, switches.LLDPReader)) error
+}
+
 func (c *console) frontPanelPortReader() func(context.Context) ([]switches.PortStatus, error) {
 	s := c.device.Services
 	switch {
@@ -73,6 +79,14 @@ func (c *console) frontPanelCommand() liveCommand {
 	}
 	return bindRead(c, visualCommand, readPorts,
 		func(read func(context.Context) ([]switches.PortStatus, error), ctx context.Context) (panelRead, error) {
+			s := c.device.Services
+			if topology, ok := s.Status.(portTopologyReader); ok && s.STP != nil && s.LLDP != nil && s.ManagementUplink == nil {
+				var data panelRead
+				err := topology.WithPortTopology(ctx, func(ports []switches.PortStatus, stp switches.STPReader, lldp switches.LLDPReader) {
+					data = panelRead{ports: ports, view: panelDirections(ctx, ports, stp, lldp, nil)}
+				})
+				return data, err
+			}
 			ports, err := read(ctx)
 			if err != nil {
 				return panelRead{}, err
@@ -86,8 +100,12 @@ func (c *console) frontPanelCommand() liveCommand {
 
 func (c *console) frontPanelDirections(ctx context.Context, ports []switches.PortStatus) panelView {
 	s := c.device.Services
-	if s.STP != nil {
-		tree, err := s.STP.SpanningTree(ctx)
+	return panelDirections(ctx, ports, s.STP, s.LLDP, s.ManagementUplink)
+}
+
+func panelDirections(ctx context.Context, ports []switches.PortStatus, stp switches.STPReader, lldp switches.LLDPReader, uplink switches.ManagementUplinkReader) panelView {
+	if stp != nil {
+		tree, err := stp.SpanningTree(ctx)
 		protocol := strings.ToLower(strings.TrimSpace(tree.Version))
 		if err == nil && tree.Enabled && (protocol == "rstp" || protocol == "ieee 802.1w") {
 			root := panelRSTPRoot(tree)
@@ -107,15 +125,15 @@ func (c *console) frontPanelDirections(ctx context.Context, ports []switches.Por
 				})
 			}
 			view := panelView{rstpUplink: root}
-			if knownRoot && s.LLDP != nil {
-				view.rstpDownlinks = panelLLDPDownlinks(ctx, s.LLDP, tree.Ports, ports)
+			if knownRoot && lldp != nil {
+				view.rstpDownlinks = panelLLDPDownlinks(ctx, lldp, tree.Ports, ports)
 			}
 			return view
 		}
 	}
 	// Direction is optional metadata; a failed read must not hide the panel.
-	if s.ManagementUplink != nil {
-		port, err := s.ManagementUplink.ManagementUplink(ctx)
+	if uplink != nil {
+		port, err := uplink.ManagementUplink(ctx)
 		if err == nil && port != "" && slices.ContainsFunc(ports, func(row switches.PortStatus) bool { return row.Port == port }) {
 			return panelView{managementUplink: port}
 		}

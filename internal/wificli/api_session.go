@@ -125,6 +125,11 @@ var wirelessMutationRoutes = []wirelessMutationRoute{
 	{"PATCH", "/wlans/{ssid}/credentials", wireless.RotateWLAN, "wlan", "ssid"},
 	{"PATCH", "/radios/{id}", wireless.UpdateRadio, "radio", "id"},
 	{"PATCH", "/regulatory", wireless.UpdateRegulatory, "regulatory", ""},
+	{"POST", "/clients/{mac}/disconnect", wireless.DisconnectClient, "client", "mac"},
+}
+
+func (r wirelessMutationRoute) supportsSession() bool {
+	return r.operation != wireless.UpdateRegulatory && r.operation != wireless.DisconnectClient
 }
 
 func parseSessionMutation(method, path string, body json.RawMessage, force bool) (wireless.Mutation, error) {
@@ -135,8 +140,8 @@ func parseSessionMutation(method, path string, body json.RawMessage, force bool)
 	if err != nil {
 		return wireless.Mutation{}, err
 	}
-	if route.operation == wireless.UpdateRegulatory {
-		return wireless.Mutation{}, wireless.Unsupported("regulatory changes require a standalone apply")
+	if !route.supportsSession() {
+		return wireless.Mutation{}, wireless.Unsupported("this operation requires a standalone apply")
 	}
 	return route.mutation(id, body)
 }
@@ -172,7 +177,7 @@ func (r wirelessMutationRoute) match(method string, raw, decoded []string) (stri
 	}
 	var id string
 	for i, part := range want {
-		if part == "{id}" || part == "{ssid}" {
+		if part == "{"+r.identifier+"}" {
 			id = decoded[i]
 		} else if part != raw[i] {
 			return "", false

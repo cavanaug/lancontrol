@@ -16,12 +16,12 @@ func TestTEG3284WSConfigurationBootSelection(t *testing.T) {
 		changeOther                bool
 		want                       error
 	}{
-		{name: "select", target: "slot2", next: "1", status: "0"},
-		{name: "select current for next boot", target: "slot1", next: "2", status: "0"},
-		{name: "no-op", target: "slot2", next: "2", status: "0"},
-		{name: "transfer in progress", target: "slot2", next: "1", status: "3", want: ErrConflict},
-		{name: "unchanged readback", target: "slot2", next: "1", status: "0", ignoreWrite: true},
-		{name: "firmware selector changed too", target: "slot2", next: "1", status: "0", changeOther: true},
+		{name: "select", target: "config2", next: "1", status: "0"},
+		{name: "select current for next boot", target: "config1", next: "2", status: "0"},
+		{name: "no-op", target: "config2", next: "2", status: "0"},
+		{name: "transfer in progress", target: "config2", next: "1", status: "3", want: ErrConflict},
+		{name: "unchanged readback", target: "config2", next: "1", status: "0", ignoreWrite: true},
+		{name: "firmware selector changed too", target: "config2", next: "1", status: "0", changeOther: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, client := newChangeSetFixture(t)
@@ -31,7 +31,7 @@ func TestTEG3284WSConfigurationBootSelection(t *testing.T) {
 			f.bootFixture = state
 			f.mu.Unlock()
 			before, err := client.ConfigurationBoot(t.Context())
-			if err != nil || before.Current != "slot1" || before.NextBoot != "slot"+tc.next {
+			if err != nil || before.Current != "config1" || before.NextBoot != "config"+tc.next {
 				t.Fatalf("read configuration slots: %+v, %v", before, err)
 			}
 			intent := &switches.BootSelection{NextBoot: tc.target}
@@ -58,7 +58,7 @@ func TestTEG3284WSConfigurationBootSelection(t *testing.T) {
 			}
 			if err == nil {
 				actual, err := client.ConfigurationBoot(t.Context())
-				if err != nil || actual.Current != "slot1" || actual.NextBoot != tc.target || !reflect.DeepEqual(result.After, actual) {
+				if err != nil || actual.Current != "config1" || actual.NextBoot != tc.target || !reflect.DeepEqual(result.After, actual) {
 					t.Fatalf("readback: %+v, %v", actual, err)
 				}
 			}
@@ -96,7 +96,7 @@ func TestTEG3284WSFirmwareBootSelection(t *testing.T) {
 		t.Fatalf("firmware readback: %+v, %v", actual, err)
 	}
 	config, err := client.ConfigurationBoot(t.Context())
-	if err != nil || config.Current != "slot1" || config.NextBoot != "slot2" {
+	if err != nil || config.Current != "config1" || config.NextBoot != "config2" {
 		t.Fatalf("firmware selection altered configuration selection: %+v, %v", config, err)
 	}
 }

@@ -53,8 +53,8 @@ var profiles = []profile{{
 			MAC:               d, Counters: d, TrafficCounters: d, STP: d, RSTPConfigRead: d, MSTPRead: d, IGMP: d,
 			IGMPGroupsRead: d, IGMPFastLeaveRead: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			VLANWrite: d, InterfaceWrite: d, TelnetCLIWrite: d, SSHCLIWrite: d,
-			ManagementIPv4Read: d, ManagementIPv4Plan: d,
-			SystemInfoRead: d,
+			ManagementIPv4Read: d,
+			SystemInfoRead:     d, NTPRead: d,
 		}
 	},
 }}
@@ -69,6 +69,7 @@ type device struct {
 	serial       string
 	verifiedOnly bool
 	systemWrite  bool
+	rebootMAC    string
 	credentials  switches.Credentials
 }
 
@@ -83,15 +84,27 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if d.systemWrite {
 		conn.SystemSettingsWrite = d
 	}
-	if !d.verifiedOnly {
-		conn.SyslogRead, conn.SyslogWrite = d, d
-		conn.FirmwareBootRead, conn.FirmwareBootWrite = d, d
+	if d.rebootMAC != "" {
+		conn.Reboot = d
+	}
+	if d.startupSaveAvailable() {
+		conn.StartupSave = d
+	}
+	if !d.verifiedOnly || verifiedManagementIPv4Profile(d.Identity()) {
+		conn.ManagementIPv4Plan = d
 		if d.serial != "" {
 			conn.ManagementIPv4Write = d
 		}
+	}
+	if !d.verifiedOnly {
+		conn.SyslogRead, conn.SyslogWrite = d, d
+		conn.FirmwareBootRead, conn.FirmwareBootWrite = d, d
 		if d.profile.vlanChangeSet {
 			conn.ChangeSet = d
 		}
+	}
+	if d.serial != "" && (!d.verifiedOnly || d.verifiedNTPWriter()) {
+		conn.NTPWrite = d
 	}
 	if d.profile.igmpGlobal {
 		conn.IGMPConfigRead = d
@@ -108,7 +121,7 @@ func openWeb(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	client, err := webmgmt.Client(false)
+	client, err := webmgmt.Client(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +179,10 @@ func openWeb(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, err
 	}
 	var system nativeSystemInfo
-	d.systemWrite = !d.verifiedOnly && json.Unmarshal(record, &system) == nil && system.configurable(d.serial)
+	if json.Unmarshal(record, &system) == nil {
+		d.systemWrite = !d.verifiedOnly && system.configurable(d.serial)
+		d.rebootMAC = system.rebootIdentityMAC(d.serial)
+	}
 	connected = true
 	return d, nil
 }
@@ -180,7 +196,9 @@ func (d *device) RenewSession(ctx context.Context, credentials switches.Credenti
 		fresh.Close()
 		return fmt.Errorf("%w: could not verify the original NETGEAR identity", switches.ErrConflict)
 	}
-	d.Close()
+	// The replacement is already authenticated. Discard the expired local
+	// session without sending a logout after the replacement login.
+	d.releaseTransport()
 	d.client, d.session, d.key = fresh.client, fresh.session, fresh.key
 	d.profile.identity.Boot = fresh.Identity().Boot
 	return nil
@@ -194,6 +212,20 @@ func (d *device) readIdentity(ctx context.Context) (switches.Identity, error) {
 }
 
 func (d *device) Close() {
+	if d.key != nil && d.profile.ports != 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		var home homeInfo
+		if err := d.get(ctx, "home_home", &home); err == nil && home.Model == d.profile.identity.Model &&
+			(d.serial == "" || home.Serial == d.serial) && validFormToken(home.XSRF) {
+			var reply struct{ Status string }
+			_ = d.postForm(ctx, "home_logout", "empty=1", home.XSRF, &reply)
+		}
+		cancel()
+	}
+	d.releaseTransport()
+}
+
+func (d *device) releaseTransport() {
 	clear(d.session)
 	d.session, d.key = nil, nil
 	d.client.CloseIdleConnections()
@@ -245,7 +277,7 @@ func (d *device) login(ctx context.Context, password string) error {
 		}
 		switch reply.Data.Status {
 		case "fail":
-			return errors.New("NETGEAR rejected the login")
+			return fmt.Errorf("NETGEAR: %w", switches.ErrLoginRejected)
 		case "ok":
 			if reply.Data.FirstLogin == nil {
 				return errors.New("NETGEAR login did not report first-login status")

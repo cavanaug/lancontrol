@@ -575,6 +575,12 @@ func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 		{"missing CLI setting", "patch", "/management/telnet-cli", []string{"--dry-run", "-d", `{}`}},
 		{"extra CLI setting", "patch", "/management/telnet-cli", []string{"--dry-run", "-d", `{"enabled":true,"ssh_cli":{"enabled":false}}`}},
 		{"unknown CLI setting field", "patch", "/management/ssh-cli", []string{"--dry-run", "-d", `{"enabled":true,"port":22}`}},
+		{"two NTP operations", "patch", "/ntp", []string{"--dry-run", "-d", `{"add":{"host":"time.example"},"remove":""}`}},
+		{"explicit zero NTP port", "patch", "/ntp", []string{"--dry-run", "-d", `{"add":{"host":"time.example","port":0}}`}},
+		{"NTP activation with remove", "patch", "/ntp", []string{"--dry-run", "-d", `{"mode":"unicast","remove":"time.example"}`}},
+		{"NTP bootstrap peers without activation", "patch", "/ntp", []string{"--dry-run", "-d", `{"servers":[{"host":"time.example"}]}`}},
+		{"empty NTP bootstrap peers", "patch", "/ntp", []string{"--dry-run", "-d", `{"mode":"unicast","servers":[]}`}},
+		{"invalid NTP bootstrap field", "patch", "/ntp", []string{"--dry-run", "-d", `{"mode":"unicast","servers":[{"host":"time.example","offset":5}]}`}},
 		{"credential flag", "delete", "/vlans/42", []string{"--dry-run", "--password", "fixture-password"}},
 		{"unknown method", "fixture-password", "/device", nil},
 	} {
@@ -586,6 +592,37 @@ func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 				t.Fatalf("input was echoed: %s", printed)
 			}
 		})
+	}
+}
+
+func TestAPINETGEARLoginRejectionIsDistinctFromReadFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("cmd") {
+		case "home_login":
+			io.WriteString(w, `{"data":{"model":"GS308T","title":"NETGEAR GS308T"}}`)
+		case "home_loginAuth":
+			attempts.Add(1)
+			io.WriteString(w, `{"authId":42}`)
+		case "home_loginStatus":
+			io.WriteString(w, `{"data":{"status":"fail","message":"private-native-detail"}}`)
+		case "":
+			http.NotFound(w, r)
+		default:
+			t.Error("authentication rejection reached an authenticated route")
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	envelope, _, err := callAPI(t, "get", "/system", "", "--host", server.URL)
+	expectAPIError(t, "unavailable", envelope, err)
+	failure := envelope["error"].(map[string]any)
+	if failure["reason"] != "login_rejected" || attempts.Load() != 1 ||
+		strings.Contains(fmt.Sprint(failure["message"]), "private-native-detail") {
+		t.Fatalf("unexpected rejection: %v, attempts=%d", failure, attempts.Load())
 	}
 }
 
@@ -629,6 +666,8 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 			return
 		}
 		switch command {
+		case "home_logout":
+			io.WriteString(w, `{"status":"ok"}`)
 		case "sys_info":
 			if r.Method != http.MethodGet {
 				writes.Add(1)
@@ -1461,6 +1500,8 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					info["sysInfoBootloaderVersion"] = "2.00.001"
 				}
 				result(info)
+			case "sysSystemCtrl":
+				result(map[string]string{"systemSwitchBaseMacAddress": "02-00-00-00-00-41"})
 			case "sysConfig":
 				result(map[string]string{"configCurrStartUpConfigID": "1", "configStartUpConfigID": s.nextConfigSlot, "configOperStatus": "0"})
 			case "sysFW":

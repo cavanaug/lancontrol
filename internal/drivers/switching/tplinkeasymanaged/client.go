@@ -52,7 +52,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	// Native mutations use GET. A fresh connection per request avoids an
 	// automatic replay after a stale idle socket when sending a mutation.
-	client, err := webmgmt.Client(true)
+	client, err := webmgmt.Client(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -99,15 +99,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	// Keep credentials and cookie traffic on the peer that served the
 	// fingerprint. TLS still verifies the hostname in the original URL.
-	transport := client.Transport.(*http.Transport)
-	dial := transport.DialContext
-	endpoint := address.String()
-	isolated := transport.Clone()
-	isolated.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dial(ctx, network, endpoint)
-	}
-	client.CloseIdleConnections()
-	client.Transport = isolated
+	webmgmt.PinPeer(client, address.String())
 	user, password, err := credentials(true)
 	if err != nil {
 		return nil, err
@@ -304,6 +296,15 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		return nil, err
 	}
 	return current.LinkAggregation(ctx)
+}
+
+// LinkAggregationWithPortStatus uses one freshly read snapshot for both views.
+func (d *device) LinkAggregationWithPortStatus(ctx context.Context) ([]switches.LAG, []switches.PortStatus, error) {
+	current, err := d.current(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return current.linkAggregation(), current.portStatus(), nil
 }
 
 func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {

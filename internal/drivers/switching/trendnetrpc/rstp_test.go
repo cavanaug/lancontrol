@@ -31,7 +31,8 @@ func TestStockRPCGlobalRSTPServices(t *testing.T) {
 		canRead, canWrite bool
 	}{
 		{name: "exact", canRead: true, canWrite: true},
-		{name: "verified only", verifiedOnly: true, canRead: true},
+		{name: "verified only", verifiedOnly: true, canRead: true, canWrite: true},
+		{name: "unverified boot", verifiedOnly: true, change: func(f *rstpFixture) { f.boot = "2.00.002" }, canRead: true},
 		{name: "different boot", change: func(f *rstpFixture) { f.boot = "2.00.002" }, canRead: true, canWrite: true},
 		{name: "different model", change: func(f *rstpFixture) { f.model = "TEG-3284WS-OTHER" }},
 		{name: "different STP page", change: func(f *rstpFixture) { f.chunk = "deadbeef" }, canRead: true},
@@ -63,7 +64,7 @@ func TestStockRPCGlobalRSTPServices(t *testing.T) {
 func TestStockRPCGlobalRSTPApply(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	f := newRSTPFixture(t)
-	conn := f.open(t, false)
+	conn := f.open(t, true)
 	writer := f.writer(t, conn)
 	enabled, rstp := true, "rstp"
 	intent := switches.RSTPIntent{Enabled: &enabled, Protocol: &rstp}
@@ -180,6 +181,35 @@ func TestStockRPCGlobalRSTPRefusesBeforeWrite(t *testing.T) {
 	}
 }
 
+func TestStockRPCGlobalRSTPReportsNativePrerequisites(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*rstpFixture)
+	}{
+		{"missing TC Protect", "rstp_native_prerequisite", func(f *rstpFixture) {
+			delete(f.config, "stpBridgeTcProtect")
+		}},
+		{"missing port configuration", "rstp_native_prerequisite", func(f *rstpFixture) {
+			f.readOverrides["stpPortConfigurationEntry"] = []string{}
+		}},
+		{"invalid startup image", "rstp_startup_backup_required", func(f *rstpFixture) {
+			f.effect = "invalid startup image"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRSTPFixture(t)
+			tc.change(f)
+			writer := f.writer(t, f.open(t, true))
+			_, err := writer.MutateRSTP(t.Context(), switches.RSTPIntent{Enabled: new(true)}, false)
+			var conflict *switches.ConflictError
+			if !errors.As(err, &conflict) || conflict.Reason != tc.reason {
+				t.Fatalf("preview error = %v, want %q", err, tc.reason)
+			}
+			f.assertWrites(t, 0)
+		})
+	}
+}
+
 func TestStockRPCGlobalRSTPRequiresVerifiedReadback(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, effect := range []string{"reject", "ignore", "wrong timer", "wrong TC Protect", "wrong port priority", "wrong BPDU", "wrong VLAN", "lost readback"} {
@@ -268,7 +298,9 @@ func newRSTPFixture(t *testing.T) *rstpFixture {
 		ports: 28, copper: 24, vlanBitmap: "ff:ff:ff:f0:00:00:00:00",
 		chunk: "55ca2395", physicalChunk: "a41f2fa6",
 		link: "2", bpdu: "2", lagMode: "4", lagMembers: "00:00:00:00:00:00:00:00",
-		readOverrides: make(map[string]any),
+		readOverrides: map[string]any{
+			"sysSystemCtrl": map[string]string{"systemSwitchBaseMacAddress": "02-00-00-00-32-84"},
+		},
 		portAdmission: make(map[int]string),
 		config: map[string]string{
 			"stpStatus": "2", "stpVersion": "2", "stpBridgePriority": "40960", "stpBridgeMaxAge": "21",
@@ -332,6 +364,10 @@ func (f *rstpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.fdbPage(w, r)
 	case "/iss1.conf":
+		if f.effect == "invalid startup image" {
+			_, _ = io.WriteString(w, "invalid startup image")
+			return
+		}
 		image := make([]byte, 56)
 		model := "TEG-3284WS"
 		if f.model == "TEG-3182WS" {
@@ -405,6 +441,15 @@ func (f *rstpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				if data := f.read(get.Template); data != nil {
 					result(data)
+					return
+				}
+			}
+		} else if rpc.Method == "CommonSet" {
+			var fields map[string]string
+			if json.Unmarshal(rpc.Params, &fields) == nil && f.applyLayer2 != nil {
+				f.writes = append(f.writes, fields)
+				if f.applyLayer2(fields) {
+					result(nil)
 					return
 				}
 			}

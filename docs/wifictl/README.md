@@ -10,7 +10,11 @@ Tab completion, command history, and Emacs/Vi editing with `switchctl`.
 Use `?` to see commands for the current mode and profile, and `exit` or `quit`
 to leave the shell.
 See [shell command history](../cli.md#shell-command-history) for search keys.
+When a newer release supports the connected OpenWrt board, the shell
+shows the [firmware release table](../cli.md#upgrading-firmware) after the visual.
+Run `show images available` to check again. Use `switchctl` to perform firmware upgrades.
 Use `wifictl devices` to list [shared device aliases](../device-inventory.md).
+Use `wifictl --debug 2 shell` for [network debug logging](../cli.md#network-debug-logs).
 
 The shell defaults to [pretty tables](../cli.md#table-output) on a terminal.
 Use `wifictl shell --output simple` for the classic layout. One-shot `command`
@@ -117,6 +121,11 @@ An unavailable measurement is shown as `-`. Use `--output pretty` with
 `command` to see the colors on a terminal.
 The Link column shows RX/TX rates in Mb/s, for example `72.2 / 65`.
 `show clients detail` expands those rates onto separate lines.
+
+On profiles supporting client disconnect, use the MAC and interface shown in
+`show clients` with `disconnect client MAC interface IFACE --dry-run`.
+Use `--apply` to disconnect the station and block it from rejoining that AP
+interface for 60 seconds.
 
 The GL-MT6000 profile supports scan requests on both radios. List enabled
 frequencies with `show radios` or `GET /capabilities`. Explicit off-channel

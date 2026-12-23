@@ -146,7 +146,7 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 		ssids[i] = ssid
 	}
 	var existingSSID string
-	if len(ops) == 1 && ops[0].Mutation.Operation == wireless.UpdateWLAN {
+	if len(ops) == 1 && (ops[0].Mutation.Operation == wireless.UpdateWLAN || ops[0].Mutation.Operation == wireless.DeleteWLAN) {
 		existingSSID = ssids[0]
 	}
 	baseline, err := d.readWLANBaseline(ctx, existingSSID)
@@ -169,7 +169,7 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 			return wlanChangeSetPlan{}, -1, staleWLANChangeSet()
 		}
 		before, after := target.current[qualified5GHzRadio], target.desired[qualified5GHzRadio]
-		if before.key != "" && after.key != "" && before.key != after.key {
+		if !target.nativeWLAN && before.key != "" && after.key != "" && before.key != after.key {
 			err := wireless.Unsupported("OpenWrt cannot verify an in-place single-credential replacement in a change set")
 			return wlanChangeSetPlan{}, i, wlanChangeSetStepError(op.Step, err)
 		}
@@ -177,6 +177,10 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 		if len(ops) == 1 {
 			plan.native = target // Preserve the exact one-shot PPSK and VLAN guards.
 			continue
+		}
+		if target.nativeWLAN {
+			err := wireless.Unsupported("native OpenWrt WLAN edits require a one-step change set")
+			return wlanChangeSetPlan{}, i, wlanChangeSetStepError(op.Step, err)
 		}
 		if wlanUsesPPSK(target.current) || wlanUsesPPSK(target.desired) {
 			err := wireless.Unsupported("grouped OpenWrt WLAN changes require single-credential WLANs")
@@ -252,6 +256,32 @@ func wlanChangeSetStep(step int, target wlanCandidate) changeset.Step {
 }
 
 func wlanChangeSetValue(target wlanCandidate, instances map[string]wlanInstance) any {
+	if target.nativeWLAN {
+		if len(instances) == 0 {
+			return nil
+		}
+		state := wlanChangeSetState{SSID: target.ssid, CredentialCount: 1}
+		for _, radio := range []string{"radio0", "radio1"} {
+			instance, ok := instances[radio]
+			if !ok {
+				continue
+			}
+			mode := securityFor(instance.encryption)
+			vid := configuredNativeVLAN(target.config.Network, instance.network)
+			if len(state.Bands) == 0 {
+				state.Security, state.VLAN = mode, vid
+			} else {
+				if state.Security != mode {
+					state.Security = ""
+				}
+				if state.VLAN != vid {
+					state.VLAN = 0
+				}
+			}
+			state.Bands = append(state.Bands, bandFor(radioMutationBand(radio)))
+		}
+		return state
+	}
 	instance, ok := instances[qualified5GHzRadio]
 	if !ok {
 		return nil

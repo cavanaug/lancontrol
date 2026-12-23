@@ -29,6 +29,15 @@ func getRoute[T any](path, opID, schema string, read func(*switchclient.Client, 
 	}
 }
 
+func applyRoute[T any](path, opID, schema string, apply func(*switchclient.Client, context.Context) (T, error)) apiRoute {
+	return apiRoute{
+		apiOperation: apiOperation{Method: "POST", Path: path, ID: opID, ReadSchema: schema, ApplyOnly: true},
+		read: func(client *switchclient.Client, ctx context.Context, _ string) (any, error) {
+			return apply(client, ctx)
+		},
+	}
+}
+
 func instanceRoute[T any](path, opID, schema, idType string,
 	read func(*switchclient.Client, context.Context) ([]T, error), key func(T) string,
 ) apiRoute {
@@ -89,6 +98,11 @@ var apiRoutes = []apiRoute{
 	patchRoute("/boot/firmware", "patchFirmwareBoot", "boot_firmware", "", ""),
 	getRoute("/boot/configuration", "getConfigurationBoot", "boot_configuration", (*switchclient.Client).ConfigurationBoot),
 	patchRoute("/boot/configuration", "patchConfigurationBoot", "boot_configuration", "", ""),
+	applyRoute("/startup-config/save", "saveStartupConfiguration", "startup_save_result", (*switchclient.Client).SaveStartup),
+	applyRoute("/system/reboot", "rebootSwitch", "reboot_result", (*switchclient.Client).Reboot),
+	firmwareRoute("/firmware/prepare", "prepareFirmware", "prepare", "firmware_prepare_request"),
+	firmwareRoute("/firmware/deploy", "deployFirmware", "deploy", "firmware_deploy_request"),
+	firmwareRoute("/firmware/upgrade", "upgradeFirmware", "upgrade", "firmware_upgrade_request"),
 	getRoute("/vlans", "listVLANs", "vlans", (*switchclient.Client).VLANs),
 	instanceRoute("/vlans/{id}", "getVLAN", "vlan", "integer", (*switchclient.Client).VLANs,
 		func(row switchclient.VLAN) string { return strconv.Itoa(row.ID) }),
@@ -128,6 +142,8 @@ var apiRoutes = []apiRoute{
 	getRoute("/management/ipv6", "getManagementIPv6", "management_ipv6", (*switchclient.Client).ManagementIPv6),
 	patchRoute("/management/telnet-cli", "patchTelnetCLI", "telnet_cli", "", ""),
 	patchRoute("/management/ssh-cli", "patchSSHCLI", "ssh_cli", "", ""),
+	getRoute("/ntp", "getNTP", "ntp", (*switchclient.Client).NTP),
+	patchRoute("/ntp", "patchNTP", "ntp", "", ""),
 	getRoute("/syslog", "getSyslog", "syslog", (*switchclient.Client).Syslog),
 	writeRoute("POST", "/syslog", "createSyslogDestination", "syslog", "", "", "create"),
 	writeRoute("DELETE", "/syslog/{id}", "deleteSyslogDestination", "syslog", "host", "string", "delete"),
@@ -278,6 +294,7 @@ var apiWriteFields = map[string][]string{
 	"management_ipv4":  {"mode", "address", "gateway", "name_servers"},
 	"system_settings":  {"name", "location", "contact"},
 	"syslog":           {"host"},
+	"ntp":              {"add", "remove", "mode", "servers"},
 	"lldp":             {"enabled", "advertisement_interval_seconds", "hold_multiplier"},
 	"storm_control":    {"port", "broadcast_kbps", "unknown_multicast_kbps", "unknown_unicast_kbps"},
 	"qos_ports":        {"port", "cos", "trust_enabled"},

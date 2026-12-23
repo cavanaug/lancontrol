@@ -221,7 +221,7 @@ or require acknowledgement and can accompany `apply_uncertain`.
 | `method_not_allowed` | The registered path has no operation for that method. Check the contract. |
 | `unsupported` | The profile, operation, or requested field is unavailable. |
 | `conflict` | Running state, a safety guard, or a competing apply prevented the change. Reread and resolve the conflict. |
-| `unavailable` | Connection, authentication, or a required device read/probe failed. Diagnose before continuing. |
+| `unavailable` | Connection, authentication, or a required device read/probe failed. `reason: "login_rejected"` identifies an explicit device login rejection when the driver can distinguish it. |
 | `apply_uncertain` | At least one native write was attempted. `error.outcome` is `"unknown"`. Reread running state before proceeding. |
 
 One-shot `conflict` responses can include a machine-readable `reason`,
@@ -253,8 +253,10 @@ collection. The OpenAPI export is the reference for field-level schemas.
 | Status and counters | `/interface-status`, `/interface-counters`, `/interfaces/{id}/status`, `/interfaces/{id}/counters` | — |
 | PoE | `/poe/ports`, `/interfaces/{id}/poe` | `PATCH /interfaces/{id}/poe` |
 | Aggregation | `/lags`, `/lags/{id}`, `/lag-config` | `PATCH /lag-config/{id}`, `/lacp`, `/lacp/ports/{id}` |
-| Management | `/management/ipv4`, `/management/ipv6` | `PATCH /management/ipv4` (preview only), `/management/telnet-cli`, `/management/ssh-cli` |
+| Management | `/management/ipv4`, `/management/ipv6` | `PATCH /management/ipv4` (apply where supported), `/management/telnet-cli`, `/management/ssh-cli` |
+| Switch lifecycle | — | `POST /startup-config/save`, `POST /system/reboot` (standalone `--apply`) |
 | Remote syslog | `/syslog` | `POST /syslog`; `DELETE /syslog/{id}` (`{id}` is the host) |
+| Time synchronization | `/ntp` | `PATCH /ntp` |
 | LLDP | `/lldp/config`, `/lldp/local`, `/lldp/neighbors` | `PATCH /lldp/config` |
 | STP and RSTP | `/spanning-tree`, `/spanning-tree/rstp`, `/spanning-tree/rstp/ports`, `/spanning-tree/bpdu-passthrough` | `PATCH /spanning-tree/rstp`, `/spanning-tree/rstp/ports/{id}`, `/spanning-tree/bpdu-passthrough` |
 | MSTP | `/spanning-tree/mstp` | `PATCH /spanning-tree/mstp/region`; `POST /spanning-tree/mstp/instances`; `PATCH` and `DELETE /spanning-tree/mstp/instances/{id}` |
@@ -308,17 +310,19 @@ route. Global IGMP and MLD configuration keep their IP families independent;
 
 ### Next-boot selection
 
-`GET /boot/firmware` reports the device's two installed image banks,
-their versions (omitted for empty banks), the current `image1` or `image2`,
+`GET /boot/firmware` reports the device's two firmware slots,
+their image versions (omitted for empty slots), the current `image1` or `image2`,
 and `next_boot`. `GET /boot/configuration` reports native configuration
-slots as `slot1` and `slot2`, with separate `current` and `next_boot`
+slots as `config1` and `config2`, with separate `current` and `next_boot`
 selections. `current` is the slot used at boot.
+The API uses bare slot IDs; the connected shell spells storage names with
+a trailing colon, such as `image2:` or `config2:`.
 
 ```sh
 switchctl api get /boot/firmware --host HOST
 switchctl api patch /boot/firmware --host HOST -d '{"next_boot":"image2"}' --dry-run
 switchctl api get /boot/configuration --host HOST
-switchctl api patch /boot/configuration --host HOST -d '{"next_boot":"slot2"}' --dry-run
+switchctl api patch /boot/configuration --host HOST -d '{"next_boot":"config2"}' --dry-run
 ```
 
 Use `--apply` to update and verify a selection. Applying an already selected
@@ -333,6 +337,77 @@ whether to retry.
 See [boot selection qualification](supported-devices.md#boot-selection-qualification).
 `GET /capabilities` reports `boot_firmware`, `boot_firmware_write`,
 `boot_configuration`, and `boot_configuration_write` when available.
+
+### Firmware maintenance
+
+The standalone firmware routes use local paths on the controller and cannot
+be staged in JSON Lines configuration sessions. Check `firmware_upgrade`
+in `/capabilities` on a supported switch profile.
+
+| Route | Request | Authorization |
+| --- | --- | --- |
+| `POST /firmware/prepare` | `directory`, exactly one of `image` (local path) or `latest: true`, optional `keep_settings` (default `true`) | None; may transfer and validate an image, with no flash write |
+| `POST /firmware/deploy` | `directory` from prepare | `--apply` |
+| `POST /firmware/upgrade` | New `directory`, optional `keep_settings` | `--apply`; prepare and deploy using Attended Sysupgrade |
+
+Prepare returns the exact build and image checksum in `plan`, with
+`status: "prepared"`. An attended request can return `up_to_date`.
+Deployment saves a native backup in the prepared directory. A successful
+OpenWrt handoff returns `submitted`. An unconfirmed handoff reports
+`apply_uncertain`; the prepared directory and backup remain available.
+
+### Time synchronization
+
+`GET /ntp` reports the configured clock mode, a known polling interval in
+seconds, and the configured servers. `servers` is an array, even when empty.
+Server role, port, priority, and version are reported only where the profile
+supplies them. The optional `status` contains observed update and attempt
+details when available; it does not assert synchronization. See the `ntp`
+capability and the [profile coverage](supported-devices.md#ntp-and-sntp).
+
+On profiles with `ntp_write`, use standalone `PATCH /ntp` with one operation:
+`add`, `remove`, or `mode: "unicast"` to enable the time client. To add, supply
+a bare IP address or DNS name as `host`.
+Depending on the device, `add` optionally accepts `role` (`primary` or
+`secondary`), `port`, `priority` (1–3), or `version` (1–4). To remove, supply
+the configured host as a string. Adding a matching entry or removing a
+missing entry is a no-op. Adding the same host with different options is a
+conflict. Peer-only requests preserve the current clock mode.
+
+```sh
+switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"add":{"host":"time.example"}}'
+switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"remove":"time.example"}'
+switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"mode":"unicast"}'
+```
+
+The GS308T and TEG-3284WS accept peer additions while in Local Time. Add the
+primary and then the secondary before enabling SNTP. On NETGEAR these are
+priorities `1` and `2`; an existing third peer is retained. On TRENDnet RPC use
+`role` instead of priority. The GS308T omits unicast poll settings in Local
+Time; in that case activation uses its documented defaults (64-second interval,
+5-second timeout, one retry). TRENDnet REST needs active SNTP for peer edits, so
+from Local Time send mode and the initial peers in the same request:
+
+```sh
+switchctl api patch /ntp --host 192.0.2.2 --dry-run \
+  -d '{"mode":"unicast","servers":[{"host":"192.0.2.10","role":"primary","port":123},{"host":"time.example","role":"secondary","port":123}]}'
+```
+
+The optional `servers` array is for profiles that enable SNTP and set peers in
+one native operation. It adds the listed peers without replacing omitted peers.
+On OpenWrt, add addresses first; activation sets UCI `system.ntp.enabled`.
+
+Use `--apply` to send the edit and verify native running readback. `before` and
+`after` show mode and peers, including in dry-run. These requests do not invoke
+a separate switch-wide save; where the native UI requires one, save separately.
+OpenWrt applies through its persistent UCI configuration. `GET /ntp` reports
+operational status where available. A successful apply or previous time update
+does not establish current synchronization. This patch is not a JSON Lines
+configuration-session step.
+
+Clients can distinguish `ntp_writer_unqualified` (unsupported under the current
+profile or connection policy), `ntp_clock_mode_required`, `ntp_native_prerequisite`,
+and `ntp_primary_required` in the error's `reason`.
 
 ### Remote syslog
 
@@ -373,6 +448,9 @@ Write flags track each resource independently; for example, `lldp_write`,
 `port_isolation_write` and `igmp_config_write`. `--verified-only` excludes
 the fixture-tested writes. Omitted fields are preserved; use
 explicit `false` to disable LLDP or isolation and `0` to remove a storm limit.
+On the TRENDnet TEG-3284WS `1.00.003` / boot `2.00.001`, the LLDP writer
+accepts `{"enabled":true}` or `{"enabled":false}` and verifies that the
+existing timers and all physical-port settings are retained.
 
 | Route | Example JSON body |
 | --- | --- |
@@ -408,6 +486,13 @@ with the same request before applying. On TEG-3284WS, `/spanning-tree/bpdu-passt
 accepts `{"enabled":true}` or `{"enabled":false}`. Include `"port":"7"`
 to target a single physical port; omit `port` to target all ports.
 Spanning tree must be disabled to change BPDU passthrough.
+On the exact TEG-3284WS profile above, global RSTP enablement and global
+LLDP writes are available under `--verified-only`. In the TRENDnet RPC driver,
+`writer_missing` means the profile has no implementation, while
+`writer_unqualified` means an implementation exists but the connected
+profile or options do not qualify it. RSTP prerequisites report `conflict`
+with a specific reason, such as `rstp_topology_prerequisite` or
+`rstp_bpdu_passthrough_enabled`.
 
 An MSTP VLAN already assigned to another instance cannot be moved atomically.
 See the [cross-driver qualification record](adr/0013-layer2-cross-driver-qualification.md)
@@ -446,10 +531,10 @@ values, and trailing JSON values are rejected.
 | `PATCH /vlans/mode` | `mode: "802.1q"` enables switch-wide 802.1Q; `mode: "none"` disables it. |
 | `PATCH /interfaces/{id}` | One or more of `pvid` (integer 1–4094), `description` (string), `enabled` (Boolean), `admission` (`all`, `tagged-only`, or `untagged-only`), and `isolated` (Boolean). Applicable fields depend on the profile. `force: true` is a qualified description-only override, not an interface setting. |
 | `PATCH /management/telnet-cli`, `/management/ssh-cli` | `enabled` (Boolean). Changes the corresponding switch CLI listener. |
-| `PATCH /management/ipv4` | At least one of `mode`, `address`, `gateway`, or `name_servers`. Preview only. |
+| `PATCH /management/ipv4` | At least one of `mode`, `address`, `gateway`, or `name_servers`. Apply support depends on the exact profile and requested fields. |
 | `PATCH /system` | At least one of `name`, `location`, or `contact`. An empty string requests a clear where supported. |
 | `PATCH /boot/firmware` | `next_boot: "image1"` or `"image2"`. The selected bank must contain firmware. |
-| `PATCH /boot/configuration` | `next_boot: "slot1"` or `"slot2"`. The alias identifies an existing device slot. |
+| `PATCH /boot/configuration` | `next_boot: "config1"` or `"config2"`. The identifier selects an existing device slot. |
 
 For system metadata, use `get /system` for current settings and
 `get /capabilities` to check `system_name_write`, `system_location_write`,
@@ -560,6 +645,13 @@ On DHCP, `configured` is absent and `effective` reports active address
 settings when available. `name_servers` lists the configured IPv4 DNS servers;
 `dns_enabled` reports whether the switch's DNS client is enabled.
 
+The hardware-qualified TEG-3102WS and GS324T allow static address changes
+within the current subnet under `--verified-only`. Both require fresh
+same-device readback after the management service returns. The TEG-3102WS
+also verifies the original uplink. See the
+[per-profile qualification](supported-devices.md#management-ipv4-write-qualification)
+for other IPv4 fields and modes.
+
 The GS324T reports the management VLAN and IPv4 DNS settings. The
 SL-SWTGW218AS reports the mode and static configuration; its IP settings
 page has no IPv4 DNS fields or verified active DHCP lease data.
@@ -604,6 +696,24 @@ a different IPv4 address; use the lease table and the original device MAC to
 locate it. This operation is not accepted in JSON Lines configuration sessions.
 An address-changing preview or apply includes a `management_ipv4_reconnect`
 advisory naming the new static address or explaining how to find the DHCP lease.
+
+## Save startup configuration or reboot
+
+Check `/capabilities` for `startup_config_save` and `reboot`.
+These actions require an explicit `--apply` and accept no request body.
+They are separate from boot image selection and cannot be staged in a
+JSON Lines configuration session.
+
+```sh
+switchctl api post /startup-config/save --host HOST --apply
+switchctl api post /system/reboot --host HOST --apply
+```
+
+A successful save reports `verified_resources` and the selected `slot`
+when the switch exposes named slots. A successful reboot reports
+`uptime_before_seconds` and `uptime_after_seconds` from the same switch.
+Reboot does not implicitly save running settings. An unverified outcome
+after either action is attempted returns `apply_uncertain`.
 
 ## Recover after an uncertain or partial apply
 

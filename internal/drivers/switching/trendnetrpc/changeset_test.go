@@ -282,6 +282,9 @@ type changeSetFixture struct {
 	pause                 chan struct{}
 	resume                <-chan struct{}
 	bootFixture           *configBootFixture
+	ntpFixture            *ntpRPCFixture
+	ntpAssetStatus        int
+	ipv4Fixture           *managementIPv4RPCFixture
 }
 
 func newChangeSetFixture(t *testing.T) (*changeSetFixture, *Client) {
@@ -328,6 +331,9 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply := func(result any) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]int{"code": 0}, "result": result})
 	}
+	if f.ipv4Fixture != nil && f.ipv4Fixture.serve(w, r, reply) {
+		return
+	}
 	switch r.URL.Path {
 	case keyPath:
 		_, _ = w.Write(f.key)
@@ -343,6 +349,15 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-f.resume
 		}
 		_, _ = io.WriteString(w, `<script src="/static/js/app.d38fe595.gzip.js"></script>`)
+		if f.ntpAssetStatus != 0 {
+			_, _ = io.WriteString(w, `"chunk-1467741d":"bcb9ec04"`)
+		}
+	case ntpAsset:
+		if f.ntpAssetStatus != http.StatusOK {
+			http.Error(w, "fixture UI asset unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "wrong System Time asset")
 	case "/iss1.conf":
 		image := make([]byte, 56)
 		copy(image, Model)
@@ -384,6 +399,9 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+		case rpc.Method == "BatchPost" && f.ntpFixture != nil:
+			f.ntpFixture.edit(w, rpc.Params, reply)
+			return
 		case rpc.Method == "BatchPost" && f.write(rpc.Params):
 			reply(nil)
 			return
@@ -397,6 +415,11 @@ func (f *changeSetFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *changeSetFixture) read(template string) any {
+	if f.ntpFixture != nil {
+		if state := f.ntpFixture.read(template); state != nil {
+			return state
+		}
+	}
 	if f.bootFixture != nil {
 		if state := f.bootFixture.read(template); state != nil {
 			return state

@@ -192,7 +192,9 @@ def check_switchctl(binary):
             token.replace("{method-lowercase}", method).replace("{resource-path}", path)
             for token in transport["argv"]
         ]
-        if method != "get":
+        if "x-switchctl-required-arguments" in operation:
+            args.extend(operation["x-switchctl-required-arguments"])
+        elif method != "get":
             args.extend(transport["mutation"][mode or "preview"])
         if body is not None:
             validator = schema_validator(document, json_schema(operation["requestBody"]))
@@ -231,7 +233,10 @@ def check_switchctl(binary):
         "patchInterfacePoE": {"enabled": False},
         "patchSystem": {"contact": "", "name": "rack"},
         "patchFirmwareBoot": {"next_boot": "image2"},
-        "patchConfigurationBoot": {"next_boot": "slot2"},
+        "patchConfigurationBoot": {"next_boot": "config2"},
+        "prepareFirmware": {"directory": "prepared", "latest": True},
+        "deployFirmware": {"directory": "prepared"},
+        "upgradeFirmware": {"directory": "prepared"},
         "patchLAGConfig": {"mode": "static", "members": ["1/0/1", "1/0/2"]},
         "patchLACP": {"system_priority": 1},
         "patchLACPPort": {"timeout": "short"},
@@ -239,6 +244,7 @@ def check_switchctl(binary):
         "patchTelnetCLI": {"enabled": False},
         "patchSSHCLI": {"enabled": False},
         "createSyslogDestination": {"host": "collector.example"},
+        "patchNTP": {"add": {"host": "time.example", "port": 123}},
         "patchLLDPConfig": {"enabled": False},
         "patchRSTPConfig": {"priority": 32768},
         "patchRSTPPort": {"edge": True},
@@ -284,6 +290,22 @@ def check_switchctl(binary):
             invoke(method, path, resource=resource, body=bodies.get(operation_id),
                    error=None if supported else "unsupported")
     assert needed_bodies == set(bodies)
+    ntp_patch = document["paths"]["/ntp"]["patch"]
+    servers = [{"host": "192.0.2.10", "role": "primary", "port": 123},
+               {"host": "time.example", "role": "secondary", "port": 123}]
+    schema_validator(document, json_schema(ntp_patch["requestBody"])).validate(
+        {"mode": "unicast", "servers": servers})
+    response_schema = schema_validator(document, json_schema(ntp_patch["responses"]["200"]))
+    for dry_run in (True, False):
+        data = {"changed": not dry_run, "dry_run": dry_run,
+                "before": {"mode": "local", "servers": []},
+                "after": {"mode": "unicast", "servers": servers}}
+        if dry_run:
+            data["would_change"] = True
+        response_schema.validate({"api_version": 1, "data": data})
+    invoke("patch", "/ntp", body={"remove": "time.example"}, error="unsupported")
+    for body in ({"add": {"host": "time.example"}, "remove": ""}, {"add": {"host": "time.example", "port": 0}}):
+        invoke("patch", "/ntp", body=body, error="invalid_request", validate_body=False)
 
     for mode in ("preview", "apply"):
         response = invoke("post", "/vlans", mode=mode, body={
@@ -304,6 +326,9 @@ def check_switchctl(binary):
         ("/qos", None, {"wrr_weights": [None]}),
     ):
         invoke("patch", path, resource=resource, body=body, error="invalid_request", validate_body=False)
+    invoke("post", "/firmware/prepare", body={
+        "directory": "prepared", "latest": True, "image": "sysupgrade.bin",
+    }, error="invalid_request", validate_body=False)
 
     check_mirror_session(invoke)
 

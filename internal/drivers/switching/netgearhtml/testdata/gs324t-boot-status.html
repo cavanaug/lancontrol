@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!--
+GS324T 1.0.0.43 /dualImageStatus.html: reduced read-only XUI fixture.
+Source: https://kb.netgear.com/000065117/GS324T-GS324TP-Firmware-Version-1-0-0-43
+Stock ZIP SHA-256: 7d6e02773967c6ea7bbd9d62719c9fc953335f062245b9574abd713b7d318764
+The embedded template establishes the field names and row layout. Values
+are synthetic; the distinct Current-active and Next-active fields are
+documented in the NETGEAR user manual, Table 72.
+-->
+<html lang="en">
+<head><meta charset="utf-8"><title>Dual Image Status</title></head>
+<body>
+<table id="tbl1" class="xuiTableStyle" aid="4_2" xhdr="1">
+  <tbody>
+    <tr id="4_2">
+      <td class="def_TH alt firstCol" id="4_2_2">Image1 Ver</td>
+      <td class="def_TH alt" id="4_2_3">Image2 Ver</td>
+      <td class="def_TH alt" id="4_2_4">Current-active</td>
+      <td class="def_TH alt" id="4_2_5">Next-active</td>
+    </tr>
+    <tr p="" id="4_2">
+      <td style="display:none" class="def alt" p="" id="4_2_1"><input xid="4_2_1" type="hidden" name="v_4_2_1" value=""></td>
+      <td class="def alt firstCol" p="" id="4_2_2"><input xid="4_2_2" type="hidden" name="v_4_2_2" value="1.0.0.43"></td>
+      <td class="def alt" p="" id="4_2_3"><input xid="4_2_3" type="hidden" name="v_4_2_3" value="1.0.0.44"></td>
+      <td class="def alt" p="" id="4_2_4"><input xid="4_2_4" type="hidden" name="v_4_2_4" value="image1"></td>
+      <td class="def alt" p="" id="4_2_5"><input xid="4_2_5" type="hidden" name="v_4_2_5" value="image2"></td>
+    </tr>
+  </tbody>
+</table>
+<table class="xuiTableStyle" id="3" aid="3" xhdr="0">
+  <tbody>
+    <tr id="3_3" class="deftestme" aid="">
+      <td class="defleft" id="3_3_1" aid="3_3_1_left">Image1 Description</td>
+      <td class="defright" id="3_3_1" aid="3_3_1_right"><input xid="3_3_1" type="hidden" name="v_3_3_1" value=""></td>
+    </tr>
+    <tr id="3_4" class="deftestme" aid="">
+      <td class="defright" id="3_4_1" aid="3_4_1_right"><input xid="3_4_1" type="hidden" name="v_3_4_1" value="Example image 1"></td>
+    </tr>
+    <tr id="3_5" class="deftestme" aid="">
+      <td class="defleft" id="3_5_1" aid="3_5_1_left">Image2 Description</td>
+      <td class="defright" id="3_5_1" aid="3_5_1_right"><input xid="3_5_1" type="hidden" name="v_3_5_1" value=""></td>
+    </tr>
+    <tr id="3_6" class="deftestme" aid="">
+      <td class="defright" id="3_6_1" aid="3_6_1_right"><input xid="3_6_1" type="hidden" name="v_3_6_1" value="Example image 2"></td>
+    </tr>
+  </tbody>
+</table>
+</body>
+</html>

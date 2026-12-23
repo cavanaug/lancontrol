@@ -59,7 +59,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	client, err := webmgmt.Client(true)
+	client, err := webmgmt.Client(ctx, true)
 	if err != nil {
 		return nil, err
 	}

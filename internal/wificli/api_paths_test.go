@@ -25,8 +25,8 @@ type routedAP struct {
 func (*routedAP) Capabilities(context.Context) (wireless.Capabilities, error) {
 	return wireless.Capabilities{
 		WLANWrite: true, RadioWrite: true, Scan: true, Neighbors: true, Rotate: true,
-		RegulatoryWrite: true,
-		Bands:           []wireless.Band{wireless.Band5GHz},
+		RegulatoryWrite: true, ClientDisconnect: true,
+		Bands: []wireless.Band{wireless.Band5GHz},
 	}, nil
 }
 
@@ -161,6 +161,46 @@ func TestRegulatoryPreviewIsOneShot(t *testing.T) {
 	}
 	if _, err := parseSessionMutation("PATCH", "/regulatory", []byte(`{"country":"US"}`), false); err == nil {
 		t.Fatal("country changes must be applied separately from JSON Lines changesets")
+	}
+}
+
+func TestClientDisconnectIsExplicitAndStandalone(t *testing.T) {
+	ap := &routedAP{change: wireless.Change{Resource: "client_disconnect", Changed: true}}
+	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
+	const path = "/clients/02:00:5e:00:53:01/disconnect"
+	const body = `{"interface":"phy0-ap0"}`
+	for _, mode := range []string{"--dry-run", "--apply"} {
+		var out bytes.Buffer
+		args := []string{"api", "POST", path, "--host", "ap", mode, "-d", body}
+		if exit := cli.Run(t.Context(), args, nil, &out, io.Discard); exit != 0 ||
+			!strings.Contains(out.String(), `"resource":"client_disconnect"`) {
+			t.Fatalf("%s: exit %d: %s", mode, exit, &out)
+		}
+	}
+	if ap.writes != 1 || ap.mutation.Operation != "client.disconnect" {
+		t.Fatalf("unexpected dispatch: %s, %d applies", ap.mutation.Operation, ap.writes)
+	}
+	if _, err := parseSessionMutation("POST", path, json.RawMessage(body), false); err == nil {
+		t.Fatal("a client disconnect cannot be staged")
+	}
+	for _, args := range [][]string{
+		{"api", "POST", path, "--host", "ap", "-d", body},
+		{"api", "POST", path, "--host", "ap", "--apply", "-d", `{"interface":"phy0-ap0","mac":"02:00:5e:00:53:02"}`},
+		{"api", "POST", "/clients/ff:ff:ff:ff:ff:ff/disconnect", "--host", "ap", "--apply", "-d", body},
+	} {
+		var out bytes.Buffer
+		if exit := cli.Run(t.Context(), args, nil, &out, io.Discard); exit != 1 ||
+			!strings.Contains(out.String(), `"code":"invalid_request"`) || ap.writes != 1 {
+			t.Fatalf("%v: exit %d, applies %d: %s", args, exit, ap.writes, &out)
+		}
+	}
+	ap.change.ClientDisconnect = &wireless.ClientDisconnect{MAC: "02:00:5e:00:53:01", Interface: "phy0-ap0"}
+	ap.change.ReconnectBlockSeconds = 60
+	var out bytes.Buffer
+	args := []string{"command", "--host", "ap", "disconnect", "client", "02:00:5e:00:53:01", "interface", "phy0-ap0", "--dry-run"}
+	if exit := cli.Run(t.Context(), args, nil, &out, io.Discard); exit != 0 || ap.writes != 1 ||
+		!strings.Contains(out.String(), "Would disconnect 02:00:5e:00:53:01 on phy0-ap0; reconnect block: 60 seconds.") {
+		t.Fatalf("console preview: exit %d, writes %d: %s", exit, ap.writes, &out)
 	}
 }
 

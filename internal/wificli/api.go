@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cavanaug/switchctl/internal/apisession"
+	"github.com/cavanaug/switchctl/internal/debuglog"
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
@@ -35,11 +36,14 @@ const usage = `Usage:
   wifictl api openapi
   wifictl api session --host HOST [--username USER]
 
+Put --debug LEVEL (1–3) before the command to enable network logging.
+Add --debug-output stderr|DIRECTORY to override the default log directory.
 Shell tables default to pretty on a terminal; use --output simple for classic tables.
 One-shot command tables default to simple.
 
 Writes: POST /wlans; PATCH or DELETE /wlans/{ssid};
-        PATCH /wlans/{ssid}/credentials; PATCH /radios/{id}; PATCH /regulatory.
+        PATCH /wlans/{ssid}/credentials; PATCH /radios/{id}; PATCH /regulatory;
+        POST /clients/{mac}/disconnect.
 Percent-encode the exact identifier as one path segment. Supply a JSON body
 with --data-file FILE, --data-file - (stdin), or -d/--data JSON. DELETE takes
 no body. Use stdin or a protected file for WLAN passphrases.
@@ -90,7 +94,15 @@ type apiFailure struct {
 	SuggestedReadback []string `json:"suggested_readback,omitempty"`
 }
 
-func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
+func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) (status int) {
+	ctx, args, finish, err := debuglog.Start(ctx, args, "wifictl", stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, "wifictl:", err)
+		return 1
+	}
+	if finish != nil {
+		defer func() { finish(status == 0) }()
+	}
 	ctx = firmware.WithWarningOutput(ctx, stderr)
 	if len(args) == 0 && shellio.IsTerminal(in) && shellio.IsTerminal(out) {
 		args = []string{"shell"}
@@ -325,6 +337,8 @@ func mutationReadback(mutation wireless.Mutation) ([]string, []string) {
 		collection, id = "/radios", mutation.Radio.ID
 	case wireless.UpdateRegulatory:
 		return []string{"/regulatory"}, []string{"/regulatory", "/radios"}
+	case wireless.DisconnectClient:
+		return []string{"/clients"}, []string{"/clients"}
 	}
 	resource := wirelessResourcePath(collection, id)
 	if mutation.Operation == wireless.RotateWLAN {
@@ -375,7 +389,8 @@ func readRoutedMutation(ctx context.Context, method, path string, in io.Reader, 
 }
 
 func validLegacyWriteResource(resource string) bool {
-	return resource == "wlans" || resource == "radios" || resource == "wlans/credentials" || resource == "regulatory"
+	return resource == "wlans" || resource == "radios" || resource == "wlans/credentials" || resource == "regulatory" ||
+		resource == "clients/disconnect"
 }
 
 func matchesLegacyMutationRoute(resource, method string, mutation wireless.Mutation) bool {
@@ -392,6 +407,8 @@ func matchesLegacyMutationRoute(resource, method string, mutation wireless.Mutat
 		return resource == "radios" && method == "PATCH"
 	case wireless.UpdateRegulatory:
 		return resource == "regulatory" && method == "PATCH"
+	case wireless.DisconnectClient:
+		return resource == "clients/disconnect" && method == "POST"
 	}
 	return false
 }

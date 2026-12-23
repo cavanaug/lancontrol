@@ -12,10 +12,14 @@ import (
 const encryptedFixture = `devices:
   core:
     host: https://core.example.test
+    vendor: NETGEAR
+    model: GS324T
+    type: switch
     username: operator
     password: ENC[fixture]
   office:
     host: ssh://office.example.test
+    types: [switch, wifi]
     username: root
 sops:
   mac: ENC[fixture-mac]
@@ -24,10 +28,14 @@ sops:
 const decryptedFixture = `devices:
   core:
     host: https://core.example.test
+    vendor: NETGEAR
+    model: GS324T
+    type: switch
     username: operator
     password: fixture-secret
   office:
     host: ssh://office.example.test
+    types: [switch, wifi]
     username: root
 `
 
@@ -87,8 +95,11 @@ func TestResolveAndListAliasesWithoutDecrypting(t *testing.T) {
 	writeConfig(t, encryptedFixture)
 	t.Setenv("PATH", t.TempDir())
 	target, err := Resolve("office")
-	if err != nil || target.Host != "ssh://office.example.test" || target.Username != "root" {
+	if err != nil || target.Host != "ssh://office.example.test" || target.Username != "root" || target.Vendor != "" || target.Model != "" {
 		t.Fatalf("SSH alias did not resolve without SOPS: %s, %s, %v", target.Host, target.Username, err)
+	}
+	if !slices.Equal(target.Types, []string{"switch", "wifi"}) {
+		t.Fatalf("SSH alias types = %v, want switch and wifi", target.Types)
 	}
 	aliases, err := Aliases()
 	if err != nil || !slices.Equal(aliases, []string{"core", "office"}) {
@@ -100,7 +111,7 @@ func TestResolveAndListAliasesWithoutDecrypting(t *testing.T) {
 	}
 	for _, direct := range []string{"unlisted", "other.example.test", "192.0.2.3", "ssh://admin@elsewhere.example.test:2222"} {
 		target, err := Resolve(direct)
-		if err != nil || target.Host != direct || target.Username != "" {
+		if err != nil || target.Host != direct || target.Username != "" || len(target.Types) != 0 || target.Vendor != "" || target.Model != "" {
 			t.Errorf("direct target changed: %s, %s, %v", target.Host, target.Username, err)
 		}
 	}
@@ -112,6 +123,12 @@ func TestSavedPasswordUsesTheSameVerifiedInventory(t *testing.T) {
 	target, err := Resolve("core")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(target.Types, []string{"switch"}) {
+		t.Fatalf("single type shorthand decoded as %v", target.Types)
+	}
+	if target.Vendor != "NETGEAR" || target.Model != "GS324T" {
+		t.Fatalf("resolved hints = %q / %q", target.Vendor, target.Model)
 	}
 	if err := os.WriteFile(path, []byte("devices: {}"), 0600); err != nil {
 		t.Fatal(err)
@@ -134,6 +151,10 @@ func TestSavedPasswordsFailClosed(t *testing.T) {
 		{"SOPS error", encryptedFixture, decryptedFixture, false},
 		{"changed host", encryptedFixture, strings.Replace(decryptedFixture, "core.example.test", "different.example.test", 1), true},
 		{"changed username", encryptedFixture, strings.Replace(decryptedFixture, "operator", "another-user", 1), true},
+		{"changed vendor", encryptedFixture, strings.Replace(decryptedFixture, "vendor: NETGEAR", "vendor: TRENDnet", 1), true},
+		{"changed model", encryptedFixture, strings.Replace(decryptedFixture, "model: GS324T", "model: GS308T", 1), true},
+		{"removed model", encryptedFixture, strings.Replace(decryptedFixture, "    model: GS324T\n", "", 1), true},
+		{"changed type", encryptedFixture, strings.Replace(decryptedFixture, "type: switch", "type: wifi", 1), true},
 		{"tampered record without password", strings.Replace(encryptedFixture, "    password: ENC[fixture]\n", "", 1), decryptedFixture, false},
 		{"incomplete authentication", encryptedFixture + "  mac_only_encrypted: true\n", decryptedFixture, true},
 		{"plaintext password", strings.Replace(encryptedFixture, "ENC[fixture]", "fixture-secret", 1), decryptedFixture, true},
@@ -151,6 +172,34 @@ func TestSavedPasswordsFailClosed(t *testing.T) {
 			}
 			if err == nil || strings.Contains(err.Error(), "fixture-secret") {
 				t.Fatal("unverified inventory was accepted or exposed a password")
+			}
+		})
+	}
+}
+
+func TestResolveDiscoveryHintValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, vendor, model string
+		invalid                     bool
+	}{
+		{name: "vendor only", fields: "    vendor: NETGEAR\n", vendor: "NETGEAR"},
+		{name: "model only", fields: "    model: GS324T\n", model: "GS324T"},
+		{name: "ordinary spaces in names", fields: "    vendor: Hewlett Packard\n    model: Instant On\n", vendor: "Hewlett Packard", model: "Instant On"},
+		{name: "embedded newline", fields: "    vendor: \"NET\\nGEAR\"\n", invalid: true},
+		{name: "embedded tab", fields: "    model: \"GS\\t324T\"\n", invalid: true},
+		{name: "format control", fields: "    model: \"GS\\u202e324T\"\n", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfig(t, "devices:\n  core:\n    host: switch.example.test\n"+tc.fields)
+			target, err := Resolve("core")
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("accepted an unsafe discovery hint")
+				}
+				return
+			}
+			if err != nil || target.Vendor != tc.vendor || target.Model != tc.model {
+				t.Fatalf("resolved hints = %q / %q, error = %v", target.Vendor, target.Model, err)
 			}
 		})
 	}

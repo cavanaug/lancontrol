@@ -7,8 +7,11 @@ import (
 
 // This stock build uses Linux 6.12.112 and the MT7531 for lan1–lan5.
 func matchesGLMT6000Stock(id switches.Identity) bool {
-	return id.Brand == "OpenWrt" && id.Model == firmware.GLMT6000Model &&
-		id.Hardware == firmware.GLMT6000Board && id.Firmware == firmware.GLMT6000Firmware
+	return matchesGLMT6000(id) && id.Firmware == firmware.GLMT6000Firmware
+}
+
+func matchesGLMT6000(id switches.Identity) bool {
+	return id.Brand == "OpenWrt" && id.Model == firmware.GLMT6000Model && id.Hardware == firmware.GLMT6000Board
 }
 
 // The isolation attribute and IFF_UP come from the Linux bridge and netdevice,

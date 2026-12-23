@@ -140,12 +140,31 @@ UTF-8 segment (`Guest/Lab` is `Guest%2FLab`) and omit its field from the body.
 | `PATCH /wlans/{ssid}/credentials` | Desired WLAN without `ssid`, including `security`, `bands`, and replacement `credentials` |
 | `PATCH /radios/{id}` | One or more radio settings without `id` |
 | `PATCH /regulatory` | `{"country":"US"}` for APs installed in the United States; the country is applied to both radios |
+| `POST /clients/{mac}/disconnect` | `{"interface":"phy0-ap0"}` using the exact running AP interface from `GET /clients` |
 
 ```sh
 wifictl api PATCH /radios/radio1 --host ssh://root@ap.example --dry-run --data-file - <<'JSON'
 {"channel":36,"width_mhz":80}
 JSON
 ```
+
+#### Disconnect an associated station
+
+On profiles advertising `client_disconnect`, this standalone action matches
+LuCI's Disconnect button. It disconnects one MAC and blocks it from rejoining
+the selected AP interface for 60 seconds. It does not modify saved settings
+or stop the station from joining another interface or AP.
+
+```sh
+wifictl api POST /clients/02:00:5e:00:53:01/disconnect --host ap.example \
+  --dry-run -d '{"interface":"phy0-ap0"}'
+```
+
+Use `--apply` instead of `--dry-run` to act. Apply rechecks the live
+association and confirms the station is no longer associated and is listed
+in the temporary block list. If either check after the attempt fails, the
+result is `apply_uncertain`. The block list confirms presence, not the
+remaining time. Client disconnects cannot be staged in a configuration session.
 
 #### Legacy one-shot forms
 
@@ -164,6 +183,7 @@ profile checks as the canonical form.
 | `wlan.delete` | `wlans` | `DELETE` |
 | `wlan.rotate-credentials` | `wlans/credentials` | `PATCH` |
 | `radio.update` | `radios` | `PATCH` |
+| `client.disconnect` | `clients/disconnect` | `POST` |
 
 The schema describes shape; the CLI also validates effective VLANs, byte
 length of SSIDs, credential uniqueness, and profile capabilities.
@@ -196,6 +216,24 @@ require WPA2-Personal and a qualified PPSK capability. Each credential
 needs an effective VLAN, inherited from the WLAN or explicitly overridden.
 Six GHz requests require WPA3-Personal. Ordinary responses never carry
 credential material.
+
+On the qualified GL-MT6000 build, `PATCH /wlans/{ssid}` and
+`DELETE /wlans/{ssid}` can also edit named, active AP WLANs created in
+LuCI or UCI. This covers single-credential WPA2-Personal, WPA3-Personal,
+and WPA2/WPA3 transition on either band. Updates keep the existing
+section names and bands. Change `security` to switch modes and omit
+`credentials` to preserve the passphrase. A changed VLAN must refer to
+an existing qualified attachment. A security change with an explicit
+management frame protection override or enabled OCV is outside the
+qualified scope. An ambiguous target or a dependent `wifi-station` or
+`wifi-vlan` section is rejected.
+
+These edits use the same guarded wireless transaction as managed WLANs.
+A one-step configuration session can bind the change to a `preview_id`
+and reject later UCI changes. If an in-place credential replacement
+saves successfully but the AP cannot confirm hostapd loaded it, the
+result is `apply_uncertain`. WLAN creation and the special default-BSS
+PPSK update retain their separate write scopes.
 
 On the OpenWrt profile that advertises `ppsk` and `credential_vlan`, use
 multiple entries in `credentials` to assign clients to different VLANs

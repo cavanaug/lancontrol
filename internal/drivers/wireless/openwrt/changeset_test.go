@@ -347,6 +347,36 @@ func TestWLANChangeSetRejectsGroupedPPSKButPreservesSingleStep(t *testing.T) {
 	})
 }
 
+func TestWLANChangeSetRejectsMixedRadioUpdateBeforeWrite(t *testing.T) {
+	device, f := newMutationFixture(t)
+	device.radioWriteRadios = map[string]bool{"radio1": true}
+	caps, err := device.Capabilities(t.Context())
+	if err != nil || !caps.ChangeSetWrite || !caps.RadioWrite {
+		t.Fatalf("fixture must advertise WLAN change sets and one-shot radio writes: %v", err)
+	}
+	ops := []changeset.Operation[wireless.Mutation]{
+		{Step: 2, Mutation: fixtureCreate()},
+		{Step: 5, Mutation: fixtureUpdateRadio(nil, nil, new(18))},
+	}
+	service := wlanChangeSetService(t, device)
+
+	preview, err := service.PreviewChangeSet(t.Context(), ops)
+	assertMutationCode(t, err, "unsupported")
+	if len(preview.Steps) != 0 || preview.Baseline != nil || f.writeCommand != "" {
+		t.Fatal("an unsupported mixed draft produced a preview or reached the write path")
+	}
+
+	result, err := service.CommitChangeSet(t.Context(), ops, nil)
+	assertMutationCode(t, err, "unsupported")
+	if result.Attempted || f.writeCommand != "" || len(result.Steps) != 2 {
+		t.Fatal("an unsupported mixed draft attempted a write or lost its step results")
+	}
+	if wlan, radio := result.Steps[0], result.Steps[1]; wlan.Step != 2 || wlan.Status != "not_attempted" ||
+		radio.Step != 5 || radio.Status != "failed_before_write" || wlan.Persistence != nil || radio.Persistence != nil {
+		t.Fatal("the WLAN step should be left untouched and the radio step rejected before writing")
+	}
+}
+
 func TestWLANChangeSetRejectsUnverifiableInPlaceSinglePSKReplacement(t *testing.T) {
 	device, f := newMutationFixture(t)
 	f.config[0] = fixtureManagedConfig(mutationFixtureKey, "guest")

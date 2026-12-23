@@ -10,10 +10,13 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"golang.org/x/term"
 
+	"github.com/cavanaug/switchctl/internal/debuglog"
 	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/inventory"
@@ -33,7 +36,14 @@ func Main(version string) {
 	}
 }
 
-func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut io.Writer, version string) error {
+func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut io.Writer, version string) (err error) {
+	ctx, args, finish, err := debuglog.Start(ctx, args, "switchctl", errOut)
+	if err != nil {
+		return err
+	}
+	if finish != nil {
+		defer func() { finish(err == nil) }()
+	}
 	ctx = firmware.WithWarningOutput(ctx, errOut)
 	if len(args) > 0 {
 		switch args[0] {
@@ -62,6 +72,8 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 		fmt.Fprintln(errOut, `Program:
   switchctl --version
   switchctl devices
+  Put --debug LEVEL (1–3) before the command to enable network logging.
+  Add --debug-output stderr|DIRECTORY to override the default log directory.
 
 Interactive shell:
   switchctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE]
@@ -132,6 +144,9 @@ JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 		return err
 	}
 	if c.editor != nil {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		defer c.editor.Close()
 	}
 	if len(args) > 0 {
@@ -160,6 +175,7 @@ type console struct {
 	configMode    string
 	configSession string
 	stagedTarget  string
+	releaseNotice shellio.OpenWrtReleaseNotice
 }
 
 func (c *console) loop(ctx context.Context) error {
@@ -168,6 +184,7 @@ func (c *console) loop(ctx context.Context) error {
 		prompt := ""
 		if interactive {
 			prompt = c.prompt()
+			c.releaseNotice.PrintReady(c.out)
 		}
 		line, err := c.readLine(ctx, prompt)
 		if errors.Is(err, shellio.ErrInterrupt) {
@@ -188,6 +205,16 @@ func (c *console) loop(ctx context.Context) error {
 		words := strings.Fields(line)
 		if len(words) == 0 {
 			continue
+		}
+		if strings.EqualFold(words[0], "install") {
+			words, err = shellio.SplitQuotedLine(line)
+			if err != nil {
+				if !interactive {
+					return err
+				}
+				fmt.Fprintln(c.out, "%", err)
+				continue
+			}
 		}
 		exit := len(words) == 1 && (strings.EqualFold(words[0], "exit") || strings.EqualFold(words[0], "quit"))
 		if exit {
@@ -222,11 +249,19 @@ func (c *console) connect(ctx context.Context, args []string) error {
 	if err := c.openDevice(ctx, args); err != nil {
 		return err
 	}
+	if c.editor != nil {
+		c.releaseNotice.Start(ctx, c.device.Session)
+	}
 	panel := c.frontPanelCommand()
 	if panel.run == nil {
 		fmt.Fprintf(c.out, "Connected to %s.\n", c.device.Identity().Model)
 	} else if err := panel.run(ctx); err != nil {
 		fmt.Fprintf(c.out, "Connected to %s. Front panel unavailable: %v\n", c.device.Identity().Model, err)
+	}
+	if c.editor == nil {
+		shellio.ShowOpenWrtReleaseNotice(ctx, c.out, c.device.Session)
+	} else {
+		c.releaseNotice.PrintOnConnect(c.out)
 	}
 	if c.canWrite() {
 		fmt.Fprintln(c.out, "Use configure terminal for immediate changes or configure session to stage changes. Enter ? for commands.")
@@ -266,7 +301,10 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 	if configuredUsername == "" && len(args) == 1 {
 		configuredUsername = usernameFromEnvironment(host)
 	}
-	options := switching.Options{AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true}
+	options := switching.Options{
+		AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true,
+		Vendor: target.Vendor, Model: target.Model,
+	}
 	options.OpenWrtSSH = func(bool) (string, string, error) {
 		return sshUsername, "", nil
 	}
@@ -356,6 +394,7 @@ func (c *console) password(ctx context.Context) (string, error) {
 }
 
 func (c *console) disconnect() {
+	c.releaseNotice.Cancel()
 	if c.device != nil {
 		c.device.Close()
 		c.device = nil
@@ -389,8 +428,20 @@ func (c *console) execute(ctx context.Context, words []string) error {
 	if c.device == nil {
 		return errors.New("no switch connected; enter connect HOST [USERNAME]")
 	}
+	switch command {
+	case "write memory", "reload":
+		if command == "write memory" && c.device.StartupSave == nil || command == "reload" && c.device.Reboot == nil {
+			return c.unsupported(command)
+		}
+		return fmt.Errorf("%s requires --apply", command)
+	case "write memory --apply", "reload --apply":
+		return c.executeLifecycle(ctx, strings.TrimSuffix(command, " --apply"))
+	}
 	if strings.EqualFold(words[0], "boot") {
 		return c.configureBoot(ctx, words)
+	}
+	if strings.EqualFold(words[0], "install") {
+		return c.installFirmware(ctx, words[1:])
 	}
 	if handled, err := c.configure(ctx, command, words); handled {
 		return err

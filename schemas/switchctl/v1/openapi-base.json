@@ -37,7 +37,7 @@
       "apply": ["--apply"],
       "preview": ["--dry-run"],
       "force": ["--force"],
-      "description": "Append exactly one of --apply or --dry-run for a write. Operations marked x-switchctl-preview-only accept only --dry-run. VLAN and interface mutations may additionally use --force when the target advertises port_protection_force. PATCH changes only supplied fields; a supplied membership list replaces that list, including clearing it with an empty list where supported."
+      "description": "Use x-switchctl-required-arguments when present. Otherwise append exactly one of --apply or --dry-run for a write. Operations marked x-switchctl-preview-only accept only --dry-run. VLAN and interface mutations may additionally use --force when the target advertises port_protection_force. PATCH changes only supplied fields; a supplied membership list replaces that list, including clearing it with an empty list where supported."
     },
     "status": {
       "stdout": "One JSON envelope per completed API invocation.",
@@ -76,7 +76,7 @@
           "code": {"type": "string", "enum": ["invalid_request", "not_found", "method_not_allowed", "unsupported", "unavailable", "conflict", "apply_uncertain"]},
           "message": {"type": "string"},
           "outcome": {"const": "unknown"},
-          "reason": {"type": "string", "description": "Machine-readable conflict reason. state_conflict means no more specific reason is available."},
+          "reason": {"type": "string", "description": "Machine-readable reason when available. state_conflict means no more specific conflict reason is available."},
           "affected_resources": {"type": "array", "items": {"type": "string"}, "description": "Resource paths involved in the conflict."},
           "suggested_readback": {"type": "array", "items": {"type": "string"}, "description": "Resource paths to GET on the same target."}
         },

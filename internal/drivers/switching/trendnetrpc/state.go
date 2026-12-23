@@ -64,8 +64,11 @@ type Info struct {
 	Diagnostics, Backup                         bool
 	TrafficCounters                             bool
 	ManagementIPv4                              bool
+	ManagementIPv4Plan, ManagementIPv4Write     bool
+	NTPRead, NTPWrite                           bool
 	SystemInfo, SystemSettingsWrite             bool
 	LLDPConfig, LoopPorts, LoopWrite, MLDConfig bool
+	LLDPWrite                                   bool
 	IGMPGroups, DHCPBindings, MSTP              bool
 	RSTPConfig, RSTPConfigWrite                 bool
 	BPDUPassthroughRead, BPDUPassthroughWrite   bool
@@ -74,9 +77,12 @@ type Info struct {
 	MemberLAGDescriptionWrite                   bool
 	VLANChangeSet                               bool // Fixture-qualified, not enabled by --verified-only.
 	DualBoot                                    bool
+	Reboot                                      bool
 	// WriteUIError is nil for the qualified web UI, wraps ErrUnsupportedProfile
 	// for an unrecognized revision, or holds the error that prevented the probe.
 	WriteUIError error
+	// NTPWriteProbeError holds a failure to read the System Time UI.
+	NTPWriteProbeError error
 }
 
 var ErrUnsupportedProfile = errors.New("unsupported TRENDnet device profile")
@@ -137,11 +143,20 @@ type nativeIdentity struct {
 }
 
 func (s *session) identify(ctx context.Context) (Info, error) {
-	var info nativeIdentity
-	if err := s.get(ctx, "sysSystemInfo", &info); err != nil {
-		return Info{}, err
+	info, _, err := s.identifyWithUptime(ctx)
+	return info, err
+}
+
+func (s *session) identifyWithUptime(ctx context.Context) (Info, json.RawMessage, error) {
+	var native struct {
+		nativeIdentity
+		Uptime json.RawMessage `json:"sysInfoUpTime"`
 	}
-	return s.qualifyIdentity(ctx, info)
+	if err := s.get(ctx, "sysSystemInfo", &native); err != nil {
+		return Info{}, nil, err
+	}
+	info, err := s.qualifyIdentity(ctx, native.nativeIdentity)
+	return info, native.Uptime, err
 }
 
 func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Info, error) {
@@ -161,6 +176,7 @@ func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Inf
 		Model: p.model, Firmware: p.firmware, Hardware: p.hardware, Boot: info.Boot,
 		PortCount: p.ports, Draft: p.draft, Diagnostics: p.diagnostics, Backup: p.backup,
 		TrafficCounters: s.hasMultiGigLayer2(),
+		NTPRead:         s.dualBoot,
 		RSTPConfig:      s.stock3284, SystemInfo: s.hasMultiGigLayer2(),
 		MemberLAGDescriptions: s.stock3284,
 	}, nil

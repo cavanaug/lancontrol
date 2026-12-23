@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/PuerkitoBio/goquery"
 
@@ -64,7 +67,7 @@ func open(ctx context.Context, target string, allowHTTP bool, credentials switch
 		return nil, err
 	}
 	// These switches use an embedded web server that expects short connections.
-	client, err := webmgmt.Client(true)
+	client, err := webmgmt.Client(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +101,15 @@ func (d *Device) RenewSession(ctx context.Context, credentials switches.Credenti
 }
 
 func (d *Device) login(ctx context.Context, credentials switches.Credentials) error {
-	page, err := d.request(ctx, loginPath, "")
+	var peer atomic.Pointer[net.TCPAddr]
+	probe := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if addr, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+				peer.Store(addr)
+			}
+		},
+	})
+	page, err := d.request(probe, loginPath, "")
 	if err != nil {
 		var status requestStatus
 		if errors.As(err, &status) && (status.code == http.StatusBadRequest || status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed ||
@@ -120,6 +131,14 @@ func (d *Device) login(ctx context.Context, credentials switches.Credentials) er
 	if verifiedOnly && !recognizedTitle(title, true) {
 		return fmt.Errorf("%w: --verified-only excludes draft profiles", switches.ErrUnsupported)
 	}
+
+	endpoint := peer.Load()
+	if endpoint == nil {
+		return errors.New("could not identify the HRUI web endpoint")
+	}
+	// The switch needs short connections. Dial the fingerprinted peer for
+	// login and subsequent requests without resolving the alias on each dial.
+	webmgmt.PinPeer(d.client, endpoint.String())
 
 	username, password, err := credentials(true)
 	if err != nil {

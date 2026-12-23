@@ -56,6 +56,9 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	if info.LLDPConfig {
 		services.LLDPRead, services.LLDPLocal = client, client
 	}
+	if info.LLDPWrite {
+		services.LLDPWrite = device
+	}
 	if info.LoopPorts {
 		services.LoopPortsRead = client
 	}
@@ -93,11 +96,29 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		services.ConfigBootRead, services.ConfigBootWrite = device, device
 		services.FirmwareBootRead, services.FirmwareBootWrite = device, device
 	}
+	if client.StartupSaveAvailable() {
+		services.StartupSave = device
+	}
+	if info.Reboot {
+		services.Reboot = device
+	}
 	if info.ManagementIPv4 {
 		services.ManagementIPv4Read = device
 	}
+	if info.ManagementIPv4Plan {
+		services.ManagementIPv4Plan = device
+	}
+	if info.ManagementIPv4Write {
+		services.ManagementIPv4Write = device
+	}
 	if info.SystemInfo {
 		services.SystemInfoRead = device
+	}
+	if info.NTPRead {
+		services.NTPRead = device
+	}
+	if info.NTPWrite {
+		services.NTPWrite = device
 	}
 	if info.SystemSettingsWrite {
 		services.SystemSettingsWrite = device
@@ -119,7 +140,20 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	}
 	conn := &switches.Connection{
 		Session: device, Family: "TRENDnet web RPC", Services: services, Draft: info.Draft,
-		WriteCapabilityError: capabilityErr,
+		WriteCapabilityError: capabilityErr, NTPWriteProbeError: info.NTPWriteProbeError,
+	}
+	hasStockWriter := info.Model == trendnet.Model && info.RSTPConfig
+	if !info.LLDPWrite {
+		conn.LLDPWriteError = switches.MissingWriter("LLDP")
+		if hasStockWriter {
+			conn.LLDPWriteError = switches.UnqualifiedWriter("LLDP")
+		}
+	}
+	if !info.RSTPConfigWrite {
+		conn.RSTPWriteError = switches.MissingWriter("RSTP")
+		if hasStockWriter {
+			conn.RSTPWriteError = switches.UnqualifiedWriter("RSTP")
+		}
 	}
 	conn.BindStagedEdits()
 	return conn, nil
@@ -165,14 +199,39 @@ func (d *trendnetDevice) MutateBPDUPassthrough(ctx context.Context, intent switc
 	return result, trendnetError(err)
 }
 
+func (d *trendnetDevice) Reboot(ctx context.Context) (switches.RebootResult, error) {
+	result, err := d.client.Reboot(ctx)
+	return result, trendnetError(err)
+}
+
 func (d *trendnetDevice) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
 	info, err := d.client.ManagementIPv4(ctx)
 	return info, trendnetError(err)
 }
 
+func (d *trendnetDevice) PlanManagementIPv4(ctx context.Context, intent switches.ManagementIPv4Intent) (switches.Result, error) {
+	result, err := d.client.PlanManagementIPv4(ctx, intent)
+	return result, trendnetError(err)
+}
+
+func (d *trendnetDevice) ApplyManagementIPv4(ctx context.Context, intent switches.ManagementIPv4Intent) (switches.Result, error) {
+	result, err := d.client.ApplyManagementIPv4(ctx, intent)
+	return result, trendnetError(err)
+}
+
 func (d *trendnetDevice) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 	info, err := d.client.SystemInfo(ctx)
 	return info, trendnetError(err)
+}
+
+func (d *trendnetDevice) NTP(ctx context.Context) (switches.NTPConfig, error) {
+	state, err := d.client.NTP(ctx)
+	return state, trendnetError(err)
+}
+
+func (d *trendnetDevice) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply bool) (switches.Result, error) {
+	result, err := d.client.MutateNTP(ctx, intent, apply)
+	return result, trendnetError(err)
 }
 
 func (d *trendnetDevice) WritableSystemSettings() switches.SystemSetting {
@@ -219,6 +278,12 @@ func (d *trendnetDevice) PortStatus(ctx context.Context) ([]switches.PortStatus,
 		return nil, trendnetError(err)
 	}
 	return trendnetPortStatus(interfaces), nil
+}
+
+func (d *trendnetDevice) WithPortTopology(ctx context.Context, use func([]switches.PortStatus, switches.STPReader, switches.LLDPReader)) error {
+	return trendnetError(d.client.WithPortTopology(ctx, func(ports map[int]trendnet.Interface, stp switches.STPReader, lldp switches.LLDPReader) {
+		use(trendnetPortStatus(ports), stp, lldp)
+	}))
 }
 
 func trendnetPortStatus(interfaces map[int]trendnet.Interface) []switches.PortStatus {
@@ -310,6 +375,12 @@ func (d *trendnetDevice) Inventory(ctx context.Context) (switches.Inventory, err
 
 func (d *trendnetDevice) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
 	switch request.Resource {
+	case "lldp":
+		if request.Action != "update" || request.LLDP == nil {
+			return switches.Result{}, switches.ErrInvalidRequest
+		}
+		result, err := d.client.MutateLLDP(ctx, *request.LLDP, apply)
+		return result, trendnetError(err)
 	case "boot_configuration":
 		result, err := d.client.SelectConfigurationBoot(ctx, request.BootConfig, request.Action, apply)
 		return result, trendnetError(err)
@@ -494,6 +565,11 @@ func portIDs(ports []int) []string {
 		ids[i] = strconv.Itoa(port)
 	}
 	return ids
+}
+
+func (d *trendnetDevice) SaveStartup(ctx context.Context) (switches.StartupSaveResult, error) {
+	result, err := d.client.SaveStartup(ctx)
+	return result, trendnetError(err)
 }
 
 func (d *trendnetDevice) physicalPort(id string) (int, error) {

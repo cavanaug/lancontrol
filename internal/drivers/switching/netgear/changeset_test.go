@@ -55,7 +55,9 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 		case r.Method == http.MethodPost && cmd == "home_loginStatus":
 			fmt.Fprintf(w, `{"data":{"status":"ok","firstLogin":false,"sess":%q}}`, session)
 		case r.Method == http.MethodPost:
-			f.posts = append(f.posts, cmd)
+			if cmd != "home_logout" {
+				f.posts = append(f.posts, cmd)
+			}
 			var payload map[string]json.RawMessage
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload) != 1 {
 				t.Error("invalid native configuration form")
@@ -70,6 +72,10 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 					return
 				}
 				switch cmd {
+				case "home_logout":
+					if form.Get("empty") != "1" {
+						t.Error("logout did not use the stock empty form")
+					}
 				case "vlan_confAdd":
 					if form.Get("vlan") != "120" || form.Get("name") != "Lab" || f.name != "" {
 						t.Errorf("unexpected VLAN create: %v", form)

@@ -63,13 +63,15 @@ leaves priority, timers, protocol selection and individual ports unchanged.
 
 ## Apply boundary
 
-These writes are draft and excluded by `--verified-only`. Preview sends no
-native write. The driver revalidates the authenticated identity, baseline,
+Global RSTP is admitted by `--verified-only` on the matched TEG-3284WS
+`1.00.003` / boot `2.00.001`. The separate BPDU passthrough writer and the
+TEG-3102WS protocol writer remain draft. Preview sends no native write.
+The driver revalidates the authenticated identity, baseline,
 link and aggregation state, and protected configuration before Apply, then
 verifies native readback. The default requires a quiescent topology with
 no active physical links or configured LAG members. During a maintenance
 window with local recovery access, the typed API accepts
-`expected_live_ports` for these draft operations. It must match every live
+`expected_live_ports` for these operations. It must match every live
 physical port at preflight, again before changing configuration, and at
 verification. The shell takes the same explicit list with `expected-live-ports`
 when staging a passthrough or spanning-tree change. The stock UI can lose
@@ -80,8 +82,10 @@ outcome; a later retry requires a fresh baseline.
 ## Hardware result
 
 On TEG-3284WS, the bulk BPDU passthrough change was read back as disabled
-on all 28 ports before the global RSTP write. All four active ports were
-subsequently reported forwarding with RSTP enabled. On the TEG-3102WS,
+on all 28 ports before the global RSTP write. A later qualification used
+`--verified-only` for the RSTP write, confirmed all five expected active
+ports forwarding, and found port 24 was the root port. Native readback
+preserved the bridge and port settings; repeat apply was a no-op. On the TEG-3102WS,
 fresh reads confirmed enabled RSTP and all seven active ports forwarding
 after the single protocol change. The initial Apply on the latter returned
 uncertain because the stock RSTP table omitted the admin field; confirmation
@@ -90,3 +94,14 @@ startup configuration was saved.
 
 The reverse MSTP transition, BPDU passthrough enablement, and single-port
 passthrough changes are covered by stock-UI evidence and local fixtures.
+
+## TEG-3284WS global LLDP
+
+On the same exact profile, the stock Global Settings page's
+`chunk-6870a5fc.b22c0576.js` uses `CommonSet` with template `lldpSystem`
+and only `lldpSysStatus`. The driver requires the matched page, sends
+only that field, and verifies the full global configuration and the
+administrative mode, subtype, and TLV mask on all 28 physical ports.
+The global enable was applied and freshly read back on hardware;
+timers and port settings were unchanged and reapplying was a no-op.
+The exact profile admits this writer under `--verified-only`.

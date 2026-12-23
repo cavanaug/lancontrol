@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/cavanaug/switchctl/internal/display"
+	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/inventory"
 	"github.com/cavanaug/switchctl/internal/shellio"
 	"github.com/cavanaug/switchctl/internal/wireless"
@@ -22,17 +22,19 @@ import (
 const connectHelp = "connect HOST [USERNAME] | connect --replay DIRECTORY"
 
 type console struct {
-	cli         CLI
-	out         io.Writer
-	backend     wireless.Backend
-	device      wireless.Device
-	host        string
-	caps        wireless.Capabilities
-	configuring bool
-	interactive bool
-	draft       *wireless.Mutation
-	readKey     func() (string, error)
-	passphrases wireless.WLANPassphraseReader
+	cli           CLI
+	out           io.Writer
+	backend       wireless.Backend
+	device        wireless.Device
+	host          string
+	caps          wireless.Capabilities
+	configuring   bool
+	interactive   bool
+	draft         *wireless.Mutation
+	readKey       func() (string, error)
+	passphrases   wireless.WLANPassphraseReader
+	releases      firmware.OpenWrtReleaseReader
+	releaseNotice shellio.OpenWrtReleaseNotice
 }
 
 func humanStatus(stderr io.Writer, err error) int {
@@ -88,7 +90,12 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 	if editor != nil {
 		s.interactive = true
 		defer editor.Close()
-		next = func() (string, error) { return editor.ReadLine(ctx, s.prompt()) }
+		next = func() (string, error) {
+			if s.releaseNotice.PrintReady(s.out) {
+				fmt.Fprintln(s.out, firmwareUpgradeHint)
+			}
+			return editor.ReadLine(ctx, s.prompt())
+		}
 		s.readKey = func() (string, error) {
 			return shellio.ReadPrompt(ctx, in.(*os.File), s.out, "WLAN passphrase: ", true)
 		}
@@ -162,26 +169,9 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 }
 
 func splitLine(line string) ([]string, error) {
-	var words []string
-	for line = strings.TrimLeftFunc(line, unicode.IsSpace); line != ""; line = strings.TrimLeftFunc(line, unicode.IsSpace) {
-		if line[0] == '"' {
-			quoted, err := strconv.QuotedPrefix(line)
-			if err != nil {
-				return nil, invalid("unterminated or invalid quoted argument")
-			}
-			value, err := strconv.Unquote(quoted)
-			line = line[len(quoted):]
-			if err != nil || line != "" && strings.TrimLeftFunc(line, unicode.IsSpace) == line {
-				return nil, invalid("quoted arguments must be separated by spaces")
-			}
-			words = append(words, value)
-			continue
-		}
-		end := strings.IndexFunc(line, unicode.IsSpace)
-		if end < 0 {
-			end = len(line)
-		}
-		words, line = append(words, line[:end]), line[end:]
+	words, err := shellio.SplitQuotedLine(line)
+	if err != nil {
+		return nil, invalid(err.Error())
 	}
 	return words, nil
 }
@@ -232,9 +222,12 @@ func (s *console) connect(ctx context.Context, target Target) error {
 	}
 	if target.Replay != "" {
 		caps.WLANWrite, caps.RadioWrite, caps.Scan = false, false, false
-	} else if s.interactive {
-		if reader, ok := backend.(wireless.WLANPassphraseReader); ok && reader.SupportsWLANPassphrase() {
-			s.passphrases = reader
+	} else {
+		s.releases, _ = backend.(firmware.OpenWrtReleaseReader)
+		if s.interactive {
+			if reader, ok := backend.(wireless.WLANPassphraseReader); ok && reader.SupportsWLANPassphrase() {
+				s.passphrases = reader
+			}
 		}
 	}
 	s.backend, s.device, s.caps = backend, device, caps
@@ -243,6 +236,7 @@ func (s *console) connect(ctx context.Context, target Target) error {
 }
 
 func (s *console) disconnect() {
+	s.releaseNotice.Cancel()
 	if s.backend != nil {
 		s.backend.Close()
 		s.backend = nil
@@ -251,9 +245,11 @@ func (s *console) disconnect() {
 	s.host = ""
 	s.draft, s.configuring = nil, false
 	s.passphrases = nil
+	s.releases = nil
 }
 
 func (s *console) execute(ctx context.Context, words []string) error {
+	shellCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	switch {
@@ -272,10 +268,20 @@ func (s *console) execute(ctx context.Context, words []string) error {
 		if err := s.connect(ctx, target); err != nil {
 			return err
 		}
+		if s.interactive {
+			s.releaseNotice.Start(shellCtx, s.releases)
+		}
 		if s.hasVisual() {
 			if err := s.showVisual(ctx); err != nil {
 				fmt.Fprintln(s.out, "Visual unavailable:", humanError(err))
 			}
+		}
+		if s.interactive {
+			if s.releaseNotice.PrintOnConnect(s.out) {
+				fmt.Fprintln(s.out, firmwareUpgradeHint)
+			}
+		} else if shellio.ShowOpenWrtReleaseNotice(ctx, s.out, s.releases) {
+			fmt.Fprintln(s.out, firmwareUpgradeHint)
 		}
 		fmt.Fprintf(s.out, "Connected to %s. Enter ? for commands.\n", display.Value(s.device.Model))
 		return nil
@@ -289,6 +295,8 @@ func (s *console) execute(ctx context.Context, words []string) error {
 		return nil
 	case len(words) >= 2 && words[0] == "show" && words[1] == "wlan":
 		return s.showPassphrase(ctx, words[2:])
+	case len(words) >= 2 && words[0] == "disconnect" && words[1] == "client":
+		return s.read(ctx, words)
 	case words[0] == "show" || words[0] == "scan":
 		return s.read(ctx, words)
 	default:
@@ -317,6 +325,9 @@ func (s *console) commands() []string {
 		return commands
 	}
 	commands = append(commands, "disconnect", "show version", "show device", "show capabilities")
+	if s.releases != nil {
+		commands = append(commands, "show images available")
+	}
 	if s.hasVisual() {
 		commands = append(commands, "show visual")
 	}
@@ -325,6 +336,9 @@ func (s *console) commands() []string {
 	}
 	if s.caps.Clients {
 		commands = append(commands, "show clients [detail]")
+	}
+	if s.caps.ClientDisconnect {
+		commands = append(commands, "disconnect client MAC interface IFACE {--dry-run|--apply}")
 	}
 	if s.passphrases != nil {
 		commands = append(commands, "show wlan SSID passphrase")

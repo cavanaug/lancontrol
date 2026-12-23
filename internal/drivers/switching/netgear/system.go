@@ -63,6 +63,21 @@ func (n nativeSystemInfo) settings() switches.SystemSettings {
 	return switches.SystemSettings{Name: n.Name, Location: n.Location, Contact: n.Contact}
 }
 
+func (n nativeSystemInfo) baseMAC() string {
+	if mac, err := net.ParseMAC(n.MAC); err == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00" {
+		return mac.String()
+	}
+	return ""
+}
+
+func (n nativeSystemInfo) uptimeSeconds() *uint64 {
+	if n.Days == nil || n.Hours == nil || n.Minutes == nil || n.Seconds == nil ||
+		*n.Hours >= 24 || *n.Minutes >= 60 || *n.Seconds >= 60 {
+		return nil
+	}
+	return new(uint64(*n.Days)*86400 + uint64(*n.Hours)*3600 + uint64(*n.Minutes)*60 + uint64(*n.Seconds))
+}
+
 func (d *device) matchesSystemIdentity(info nativeSystemInfo) bool {
 	return d.profile.matches(info.identity()) &&
 		(d.serial == "" || info.Serial == "" || info.Serial == d.serial)
@@ -83,16 +98,11 @@ func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 	if !strings.HasPrefix(strings.TrimSpace(native.Product), "lang(") {
 		info.ProductName = native.Product
 	}
-	if mac, err := net.ParseMAC(native.MAC); err == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00" {
-		info.BaseMAC = mac.String()
-	}
+	info.BaseMAC = native.baseMAC()
 	if settings := native.settings(); settings.Fields() != 0 {
 		info.Settings = &settings
 	}
-	if native.Days != nil && native.Hours != nil && native.Minutes != nil && native.Seconds != nil &&
-		*native.Hours < 24 && *native.Minutes < 60 && *native.Seconds < 60 {
-		info.UptimeSeconds = new(uint64(*native.Days)*86400 + uint64(*native.Hours)*3600 + uint64(*native.Minutes)*60 + uint64(*native.Seconds))
-	}
+	info.UptimeSeconds = native.uptimeSeconds()
 	var memory struct {
 		Total     *uint64 `json:"totalSysMem"`
 		Available *uint64 `json:"availMem"`
