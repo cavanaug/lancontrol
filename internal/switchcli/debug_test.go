@@ -14,6 +14,7 @@ import (
 func TestDebugLogsDeviceHTTPRequestsWithoutChangingAPIOutput(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	var out, stderr bytes.Buffer
