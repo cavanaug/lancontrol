@@ -65,7 +65,8 @@ func TestBridgeReadUsesExactStockIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := switches.Identity{Brand: "OpenWrt", Model: tc.model, Hardware: tc.board, Firmware: tc.firmware}
-			if got := matchesGLMT6000Stock(id); got != tc.qualified {
+			d := device{identity: id, verifiedOnly: true}
+			if got := d.supportsGLMT6000(); got != tc.qualified {
 				t.Fatalf("bridge read qualification = %t, want %t", got, tc.qualified)
 			}
 		})

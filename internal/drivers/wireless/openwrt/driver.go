@@ -24,21 +24,19 @@ type runner interface {
 
 const (
 	qualifiedBoard     = firmware.GLMT6000Board
-	qualifiedFirmware  = firmware.GLMT6000Firmware
 	qualified2GHzRadio = "radio0"
 	qualified5GHzRadio = "radio1"
 )
 
 type Device struct {
 	firmware.OpenWrtReleaseSource
-	session               runner
-	identity              wireless.Device
-	bands                 []wireless.Band
-	radioIDs              []string
-	scanRadios            map[string]string // profile radio ID to observed PHY; PHY can be unknown
-	radioWriteRadios      map[string]bool
-	ppskCapable           bool
-	credentialVLANCapable bool
+	session          runner
+	identity         wireless.Device
+	verifiedOnly     bool
+	bands            []wireless.Band
+	radioIDs         []string
+	scanRadios       map[string]string // profile radio ID to observed PHY; PHY can be unknown
+	radioWriteRadios map[string]bool
 }
 
 var sshNamePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
@@ -90,7 +88,7 @@ func parseTarget(target, username string) (host, user string, port uint16, err e
 }
 
 // Open qualifies an authenticated OpenWrt wireless endpoint over SSH.
-func Open(ctx context.Context, target, username string) (*Device, error) {
+func Open(ctx context.Context, target, username string, verifiedOnly bool) (*Device, error) {
 	host, user, port, err := parseTarget(target, username)
 	if err != nil {
 		return nil, err
@@ -99,11 +97,11 @@ func Open(ctx context.Context, target, username string) (*Device, error) {
 	if err != nil {
 		return nil, wireless.Unavailable("OpenWrt SSH connection failed; check the host key and SSH public-key credentials")
 	}
-	return qualify(ctx, session)
+	return qualify(ctx, session, verifiedOnly)
 }
 
-func qualify(ctx context.Context, session runner) (_ *Device, err error) {
-	d := &Device{session: session}
+func qualify(ctx context.Context, session runner, verifiedOnly bool) (_ *Device, err error) {
+	d := &Device{session: session, verifiedOnly: verifiedOnly}
 	defer func() {
 		if err != nil {
 			d.Close()
@@ -128,7 +126,14 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 		strings.ContainsFunc(board.Model+board.Board+board.Release.Version+board.Release.Revision, unicode.IsControl) {
 		return nil, wireless.Unsupported("SSH endpoint did not report complete OpenWrt board identity")
 	}
-	firmware.WarnOpenWrt(ctx, board.Release.Version)
+	d.identity = wireless.Device{
+		Vendor: "OpenWrt", Model: board.Model, Board: board.Board,
+		Firmware: board.Release.Version + " " + board.Release.Revision,
+	}
+	supported := d.supportsGLMT6000()
+	if !supported {
+		firmware.WarnOpenWrt(ctx, board.Release.Version)
+	}
 	d.OpenWrtReleaseSource = firmware.DecodeOpenWrtReleaseSource(text)
 	snapshot, err := d.readSnapshot(ctx)
 	if err != nil {
@@ -141,11 +146,7 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 	if err != nil {
 		return nil, err
 	}
-	d.identity = wireless.Device{
-		Vendor: "OpenWrt", Model: board.Model, Board: board.Board,
-		Firmware: board.Release.Version + " " + board.Release.Revision,
-		Country:  snapshot.country(),
-	}
+	d.identity.Country = snapshot.country()
 	if !strings.ContainsFunc(board.Hostname, unicode.IsControl) {
 		d.identity.Hostname = board.Hostname
 	}
@@ -153,7 +154,7 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 	d.radioIDs = slices.Sorted(maps.Keys(snapshot.radios))
 	d.scanRadios = make(map[string]string)
 	d.radioWriteRadios = make(map[string]bool)
-	if d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware {
+	if supported {
 		for id, config := range snapshot.radios {
 			if config.Band == radioMutationBand(id) && config.Band != "" {
 				d.radioWriteRadios[id] = true
@@ -168,16 +169,18 @@ func qualify(ctx context.Context, session runner) (_ *Device, err error) {
 			}
 		}
 	}
-	d.ppskCapable = d.probePPSK(ctx)
-	d.credentialVLANCapable = d.probeCredentialVLAN(ctx)
 	return d, nil
 }
 
 func (d *Device) Device(context.Context) (wireless.Device, error) { return d.identity, nil }
 
+func (d *Device) supportsGLMT6000() bool {
+	return d.identity.Board == qualifiedBoard &&
+		firmware.SupportsGLMT6000Build(d.identity.Firmware, d.verifiedOnly)
+}
+
 func (d *Device) Capabilities(ctx context.Context) (wireless.Capabilities, error) {
-	// These RF sources were verified on this board and exact firmware build.
-	rf := d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware
+	rf := d.supportsGLMT6000()
 	caps := wireless.Capabilities{
 		Bands: append([]wireless.Band{}, d.bands...),
 		WLANs: true, Radios: true, Clients: rf, Survey: rf, Neighbors: rf, Scan: len(d.scanRadios) != 0, Regulatory: rf,

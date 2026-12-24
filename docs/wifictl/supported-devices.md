@@ -9,14 +9,17 @@ for the current vendor and upstream releases.
 | --- | --- | --- |
 | GL.iNet GL-MT6000 | `25.12.6 r33311-981c978eff` | Host-key-verified SSH; WLAN, radio, client, cached neighbor and survey reads; scoped current-channel scan; managed 5 GHz single-credential WPA2 WLAN create/update/delete on an existing tagged VLAN; idle 5 GHz channel, width and transmit-power updates |
 
-The fleet operator has accepted `25.12.7 r33553-be3d18fc70` as verified
-for the Office, Family, and Master GL-MT6000s. This is operator attestation.
-The driver still advertises only WLAN and radio inventory on that build;
-the table above records the separate capability-level hardware tests.
+The fleet operator accepted `25.12.7 r33553-be3d18fc70` as verified
+for all `wifictl` features on the Office, Family, and Master GL-MT6000s.
+The driver uses the same feature checks on both builds, including with
+`--verified-only`. The table above records the independent hardware tests.
+By default, stable OpenWrt `25.12.x` builds on this board can use the same
+operations subject to their native checks. `--verified-only` limits
+profile-specific operations to the two verified builds.
 
-`wifictl` warns on stderr when any OpenWrt device reports a release other than
-the latest stable version tracked by this build. The advisory does not block
-access. See the [firmware policy](../supported-devices.md#firmware-policy).
+Supported OpenWrt builds do not produce a firmware compatibility warning.
+For other builds, `wifictl` can print a non-blocking advisory on stderr.
+See the [firmware policy](../supported-devices.md#firmware-policy).
 
 Associated-station details were read on the qualified GL-MT6000 build:
 SSID, signal and noise, RX/TX link rates, and AP-local IP hints when
@@ -41,11 +44,11 @@ its current key on Primary VLAN 1, plus restoration to that single key.
 The in-place conversion, mixed tagged/access validation, and restoration
 are fixture-tested. A read-only hardware preview matched the Primary,
 Guest, and IoT paths; client DHCP after conversion remains untested.
-With `wpad-basic-mbedtls` `2025.08.26~ca266cc2-r7`, this profile supports
-managed WPA2 PPSK with either a shared existing tagged VLAN or different
-tagged VLANs assigned by passphrase. A lab client joined one temporary SSID
-with two credentials and the bridge learned it on VLAN 70 and VLAN 1005,
-respectively. The wrong credential was rejected. `wifictl` create, read,
+Managed WPA2 PPSK follows the GL-MT6000 firmware policy above. Credentials
+can share an existing tagged VLAN or use different tagged VLANs. A lab
+client joined one temporary SSID with two credentials and the bridge
+learned it on VLAN 70 and VLAN 1005, respectively. The wrong credential
+was rejected. `wifictl` create, read,
 no-op update, and delete were checked separately. Association after an
 in-place credential rotation and persistence across reboot are unverified.
 The interactive `show wlan SSID passphrase` uses the same saved-key

@@ -65,7 +65,7 @@ func writeOpenAPI(out io.Writer) error {
 		}
 	}
 	document.Transport["session"] = apisession.OpenAPI(schemas, []string{"api", "session", "--host", "{host}"},
-		[][]string{{"--username", "{username}"}}, routes)
+		[][]string{{"--username", "{username}"}, {"--verified-only"}}, routes)
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(document)

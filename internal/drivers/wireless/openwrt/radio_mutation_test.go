@@ -298,7 +298,10 @@ func TestRadioMutationRejectsUnqualifiedStateAndRequests(t *testing.T) {
 		name, code string
 		modify     func(*Device, *radioFixture, *wireless.RadioUpdate)
 	}{
-		{"firmware", "unsupported", func(d *Device, _ *radioFixture, _ *wireless.RadioUpdate) { d.identity.Firmware += " modified" }},
+		{"unlisted firmware with verified-only", "unsupported", func(d *Device, _ *radioFixture, _ *wireless.RadioUpdate) {
+			d.identity.Firmware += " modified"
+			d.verifiedOnly = true
+		}},
 		{"unqualified radio", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.ID = "radio2" }},
 		{"auto target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.Channel = new(0) }},
 		{"DFS target", "unsupported", func(_ *Device, _ *radioFixture, req *wireless.RadioUpdate) { req.Channel = new(52) }},

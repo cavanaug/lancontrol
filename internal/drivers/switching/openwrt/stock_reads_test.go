@@ -1,6 +1,7 @@
 package openwrt
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/changeset"
+	"github.com/cavanaug/switchctl/internal/firmware"
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
@@ -257,14 +259,42 @@ done`
 			t.Fatal("firmware maintenance advertised on a non-root connection")
 		}
 	})
-	t.Run("newer release exposes image reads without enabling deployment", func(t *testing.T) {
-		t.Setenv("FIXTURE_VERSION", "25.12.7")
-		t.Setenv("FIXTURE_REVISION", "r33553-be3d18fc70")
-		conn := connect(t)
-		if conn.FirmwareImagesRead == nil || conn.FirmwareUpgrade != nil {
-			t.Fatal("expected read-only image checks on the newer release")
-		}
-	})
+	for _, tc := range []struct {
+		name, version, revision string
+		strict, wantStock       bool
+	}{
+		{"attested build", "25.12.7", "r33553-be3d18fc70", false, true},
+		{"attested build with verified-only", "25.12.7", "r33553-be3d18fc70", true, true},
+		{"series baseline", "25.12.0", "r32713-f919e7899d", false, true},
+		{"later micro release", "25.12.11", "r33553-0000000000", false, true},
+		{"later micro release with verified-only", "25.12.11", "r33553-0000000000", true, false},
+		{"different release series", "26.06.0", "r33553-0000000000", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIXTURE_VERSION", tc.version)
+			t.Setenv("FIXTURE_REVISION", tc.revision)
+			var warnings bytes.Buffer
+			ctx := firmware.WithWarningOutput(t.Context(), &warnings)
+			if tc.strict {
+				ctx = webmgmt.WithVerifiedOnly(ctx)
+			}
+			conn, err := Connect(ctx, "ssh://192.0.2.2/br-lan", func(bool) (string, string, error) {
+				return "", "", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if (warnings.Len() == 0) != tc.wantStock {
+				t.Errorf("supported = %t, firmware warnings = %q", tc.wantStock, warnings.String())
+			}
+			wantWrite := tc.wantStock && !tc.strict
+			if (conn.IGMP != nil) != tc.wantStock || (conn.SystemInfoRead != nil) != tc.wantStock ||
+				(conn.SyslogWrite != nil) != wantWrite || (conn.FirmwareUpgrade != nil) != wantWrite {
+				t.Fatal("GL-MT6000 services do not match the selected firmware policy")
+			}
+		})
+	}
 	t.Run("remote syslog apply checks persisted and running state", func(t *testing.T) {
 		t.Setenv("FIXTURE_SYSLOG_STATE", filepath.Join(t.TempDir(), "destination"))
 		conn := connect(t)
@@ -622,9 +652,15 @@ done`
 			t.Fatalf("unmatched management address returned %v", err)
 		}
 	})
-	t.Run("unqualified release retains existing reads only", func(t *testing.T) {
+	t.Run("verified-only retains generic reads on unlisted firmware", func(t *testing.T) {
 		t.Setenv("FIXTURE_REVISION", "r33311-unqualified")
-		conn := connect(t)
+		conn, err := Connect(webmgmt.WithVerifiedOnly(t.Context()), "ssh://192.0.2.2/br-lan", func(bool) (string, string, error) {
+			return "", "", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
 		inventory, err := conn.Inventory.Inventory(t.Context())
 		if err != nil {
 			t.Fatal(err)

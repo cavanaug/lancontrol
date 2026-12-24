@@ -82,6 +82,9 @@ wifictl api wlans --host ssh://root@ap.example
 
 Use `command` for a human-readable observation or explicit scan. Use the
 JSON API for automation and noninteractive writes.
+On the GL-MT6000, stable OpenWrt `25.12.x` builds can use the same operations
+whenever the native checks pass. Use `--verified-only` on shell, command,
+or API invocations to require an exact verified build for those operations.
 
 The shell displays the visual automatically after connecting to an AP
 that reports radio or WLAN inventory. Run `show visual` to refresh it.

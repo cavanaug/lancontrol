@@ -25,7 +25,7 @@ func TestScanSelectedFrequenciesOnRadio0(t *testing.T) {
 	* 2437.0 MHz [6] (20.0 dBm)
 	* 2462.0 MHz [11] (20.0 dBm)
 	* 2472.0 MHz [13] (disabled)`
-	device, err := qualify(t.Context(), f)
+	device, err := qualify(t.Context(), f, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func (f *scanFixtureRunner) Read(ctx context.Context, label, command string) (st
 func TestExplicitScanUsesLiveCurrentChannel(t *testing.T) {
 	f := &scanFixtureRunner{wirelessFixtureRunner: newReadFixture(t), want: "iw dev ap-b scan freq 5220 passive"}
 	f.outputs[snapshotCommand] = strings.ReplaceAll(snapshotFixture, "radio_b", "radio1")
-	device, err := qualify(t.Context(), f)
+	device, err := qualify(t.Context(), f, false)
 	if err != nil {
 		t.Fatal(err)
 	}

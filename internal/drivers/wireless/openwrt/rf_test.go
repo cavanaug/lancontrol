@@ -128,6 +128,8 @@ func TestClientsExposeLuCIStationDetails(t *testing.T) {
 
 func TestClientsReadAPVLANStationsUnderTheirParentBSS(t *testing.T) {
 	f := newReadFixture(t)
+	f.outputs["ubus call system board"] = strings.NewReplacer("25.12.6", "25.12.7",
+		"r33311-981c978eff", "r33553-be3d18fc70").Replace(boardFixture)
 	f.outputs[snapshotCommand] = strings.Replace(snapshotFixture, `"ifname":"ap-b","ssid":"Synthetic Shared"`,
 		`"ifname":"ap-b","ssid":"Synthetic Shared","vlans":[
 			{"ifname":"ap-b-first","vid":1},{"ifname":"ap-b-second","vid":40},{"ifname":"ap-b-empty","vid":50}
@@ -147,7 +149,15 @@ Station 02:00:5e:00:53:03 (on ap-b-second)`
 		`{"results":[{"mac":"02:00:5e:00:53:01","signal":-60,"connected_time":12}]}`
 	f.outputs[`ubus call iwinfo assoclist '{"device":"ap-b-second"}'`] = `{"results":[]}`
 	f.outputs["ubus call luci-rpc getHostHints"] = `{}`
-	device := Device{session: f}
+	device, err := qualify(t.Context(), f, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	caps, err := device.Capabilities(t.Context())
+	if err != nil || !caps.Clients {
+		t.Fatalf("attested firmware did not offer station reads: %+v, %v", caps, err)
+	}
 	rows, err := device.Clients(t.Context())
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("expected four unique stations, got %+v, %v", rows, err)

@@ -78,3 +78,35 @@ func TestAPISessionWirelessUsesTypedPathAndRedacts(t *testing.T) {
 		t.Fatalf("unexpected responses: %s %s", &out, &stderr)
 	}
 }
+
+func TestVerifiedOnlyReachesWirelessConnector(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		in   string
+		want bool
+	}{
+		{"default", []string{"command", "--host", "ap.example", "show", "device"}, "", false},
+		{"command", []string{"command", "--verified-only", "--host", "ap.example", "show", "device"}, "", true},
+		{"shell", []string{"--verified-only", "connect", "ap.example"}, "exit\n", true},
+		{"API request", []string{"api", "get", "/device", "--host", "ap.example", "--verified-only"}, "", true},
+		{"API session", []string{"api", "session", "--host", "ap.example", "--verified-only"},
+			"{\"op\":\"stage\",\"method\":\"delete\",\"path\":\"/wlans/guest\"}\n{\"op\":\"preview\"}\n{\"op\":\"exit\"}\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cli := CLI{Connect: func(_ context.Context, target Target) (wireless.Backend, error) {
+				calls++
+				if target.VerifiedOnly != tc.want {
+					t.Errorf("VerifiedOnly = %t, want %t", target.VerifiedOnly, tc.want)
+				}
+				return &sessionAP{}, nil
+			}}
+			var out, stderr bytes.Buffer
+			exit := cli.Run(t.Context(), tc.args, strings.NewReader(tc.in), &out, &stderr)
+			if exit != 0 || calls != 1 {
+				t.Fatalf("exit %d, connections %d: %s %s", exit, calls, &out, &stderr)
+			}
+		})
+	}
+}

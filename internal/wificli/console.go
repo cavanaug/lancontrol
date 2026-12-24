@@ -30,6 +30,7 @@ type console struct {
 	caps          wireless.Capabilities
 	configuring   bool
 	interactive   bool
+	verifiedOnly  bool
 	draft         *wireless.Mutation
 	readKey       func() (string, error)
 	passphrases   wireless.WLANPassphraseReader
@@ -58,12 +59,13 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 	flags.SetOutput(io.Discard)
 	mode := flags.String("editing-mode", "auto", "")
 	output := flags.String("output", string(shellio.Pretty), "")
+	verifiedOnly := flags.Bool("verified-only", false, "")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, err := fmt.Fprint(out, usage)
 			return err
 		}
-		return invalid("usage: wifictl shell [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]")
+		return invalid("usage: wifictl shell [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]")
 	}
 	outputMode, err := shellio.ParseOutputMode(*output)
 	if err != nil {
@@ -77,7 +79,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 	if err != nil {
 		return invalid("editing mode must be auto, emacs, or vi")
 	}
-	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode)}
+	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode), verifiedOnly: *verifiedOnly}
 	defer s.disconnect()
 	// The editor needs the original terminal file for line editing.
 	editor, err := shellio.Open(in, out, stderr, "wifictl", vi, func(line []rune, cursor int) ([][]rune, int) {
@@ -265,6 +267,7 @@ func (s *console) execute(ctx context.Context, words []string) error {
 		if err != nil {
 			return err
 		}
+		target.VerifiedOnly = s.verifiedOnly
 		if err := s.connect(ctx, target); err != nil {
 			return err
 		}

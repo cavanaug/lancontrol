@@ -27,7 +27,7 @@ for f in priority bridge_id root_id root_port root_path_cost; do
   printf ' %s' "$v"
 done
 `
-	if matchesGLMT6000Stock(d.identity) {
+	if d.supportsGLMT6000() {
 		command += `if [ "$stp" = 1 ]; then
   for f in hello_time max_age forward_delay; do
     v=$(cat "$br/$f") || exit 1

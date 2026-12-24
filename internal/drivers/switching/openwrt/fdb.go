@@ -30,7 +30,7 @@ func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 	}
 	// DSA on the stock MT7531 also dumps learned address-table rows as
 	// NTF_SELF + NUD_REACHABLE with NDA_VLAN and no NDA_MASTER.
-	stock := matchesGLMT6000Stock(d.identity)
+	stock := d.supportsGLMT6000()
 	filter := `x.master == "` + bridge + `"`
 	if stock {
 		filter += ` || (x.master == null && x.flags == r.const.NTF_SELF)`

@@ -386,19 +386,6 @@ guard() {
 		script.WriteString("  h=$(sha256sum " + path + ") || return 1\n" +
 			"  [ \"${h%% *}\" = \"" + c.stationFiles[path] + "\" ] || return 1\n")
 	}
-	var ppsk, dynamicVLAN bool
-	for _, instances := range []map[string]wlanInstance{c.current, c.desired} {
-		for _, wlan := range instances {
-			ppsk = ppsk || len(wlan.keys) != 0
-			dynamicVLAN = dynamicVLAN || len(wlan.vlans) != 0
-		}
-	}
-	if ppsk {
-		script.WriteString("  (\n" + qualifiedPPSKCheck + "\n  ) || return 1\n")
-	}
-	if dynamicVLAN {
-		script.WriteString("  (\n" + qualifiedCredentialVLANCheck + "\n  ) || return 1\n")
-	}
 	for _, name := range slices.Sorted(maps.Keys(c.attachments)) {
 		c.attachments[name].writeGuard(&script)
 	}

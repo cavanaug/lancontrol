@@ -150,10 +150,6 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## Wireless qualification
 
-- [ ] Add exact-build fixtures for the GL-MT6000 on OpenWrt
-  `25.12.7 r33553-be3d18fc70`. Keep the operator version attestation separate
-  from RF reads, scans, and writes; only WLAN and radio inventory are
-  advertised on that build today.
 - [ ] On the qualified `25.12.6` WLAN profile, verify native WLAN security
   edits and deletion, client disconnect and block expiry, and the stock BSS
   PPSK conversion/restoration with on-air association and DHCP. Verify
@@ -169,10 +165,9 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## Firmware deployment
 
-- [ ] Hardware-qualify OpenWrt image installation from the `25.12.6` source
-  profile: local image, Attended Sysupgrade, backups, keep/reset settings,
-  and fresh-boot build and configuration readback after handoff. Qualify the
-  `25.12.7` source profile separately before binding a deployment writer.
+- [ ] Hardware-qualify OpenWrt image installation: local image, Attended
+  Sysupgrade, backups, keep/reset settings, and fresh-boot build and
+  configuration readback after handoff.
 - [ ] Verify the documented AP firmware workflow on a device without DSA.
   The standalone firmware API can connect without DSA; the connected switch
   shell requires DSA inventory. Align shell support and documentation.

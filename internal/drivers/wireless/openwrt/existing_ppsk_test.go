@@ -158,7 +158,6 @@ func TestExistingWLANRejectsUnsafePPSKUpdates(t *testing.T) {
 func existingPPSKFixture(t *testing.T) (*Device, *mutationFixture, wireless.Mutation) {
 	t.Helper()
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable, device.credentialVLANCapable = true, true
 	fixture.config = []string{existingPPSKConfig(false)}
 	fixture.runtime = []string{existingPPSKRuntime(false)}
 	fixture.kernel = `[["br-lan",[[1,0,null],[40,0,null],[50,0,null]]],

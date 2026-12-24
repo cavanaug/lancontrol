@@ -187,7 +187,7 @@ func TestOpenWrtTargetValidation(t *testing.T) {
 
 func TestQualifiesWirelessWithoutWiredInventory(t *testing.T) {
 	f := newReadFixture(t)
-	d, err := qualify(context.Background(), f)
+	d, err := qualify(context.Background(), f, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +227,7 @@ func TestRadioWriteCapabilityIsPerRadio(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReadFixture(t)
 			f.outputs[snapshotCommand] = `{"config":{` + tc.config + `},"status":{}}`
-			f.outputs[qualifiedPPSKCheck+` && printf '%s' supported`] = ""
-			d, err := qualify(t.Context(), privateReadFixture{f})
+			d, err := qualify(t.Context(), privateReadFixture{f}, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +248,7 @@ func TestPerRadioCapabilitiesPreserveExactFirmwareGate(t *testing.T) {
 	f := newReadFixture(t)
 	f.outputs["ubus call system board"] = strings.Replace(boardFixture, "r33311-981c978eff", "r33311-0000000000", 1)
 	f.outputs[snapshotCommand] = `{"config":{"radio1":{"type":"wifi-device","band":"5g"}},"status":{}}`
-	d, err := qualify(t.Context(), privateReadFixture{f})
+	d, err := qualify(t.Context(), privateReadFixture{f}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,11 +263,60 @@ func TestPerRadioCapabilitiesPreserveExactFirmwareGate(t *testing.T) {
 	}
 }
 
+func TestGLMT6000WirelessFirmwarePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, board, version, revision string
+		strict, supported              bool
+	}{
+		{"series baseline", "glinet,gl-mt6000", "25.12.0", "r32713-f919e7899d", false, true},
+		{"later micro release", "glinet,gl-mt6000", "25.12.11", "r33553-0000000000", false, true},
+		{"later micro release with verified-only", "glinet,gl-mt6000", "25.12.11", "r33553-0000000000", true, false},
+		{"attested build", "glinet,gl-mt6000", "25.12.7", "r33553-be3d18fc70", false, true},
+		{"attested build with verified-only", "glinet,gl-mt6000", "25.12.7", "r33553-be3d18fc70", true, true},
+		{"different release series", "glinet,gl-mt6000", "26.06.0", "r33553-0000000000", false, false},
+		{"release candidate", "glinet,gl-mt6000", "25.12.0-rc1", "r33553-0000000000", false, false},
+		{"different board", "fixture,other-ap", "25.12.7", "r33553-be3d18fc70", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadFixture(t)
+			f.outputs["ubus call system board"] = strings.NewReplacer("25.12.6", tc.version,
+				"r33311-981c978eff", tc.revision, "glinet,gl-mt6000", tc.board).Replace(boardFixture)
+			f.outputs[snapshotCommand] = `{"config":{"radio0":{"type":"wifi-device","band":"2g"},
+				"radio1":{"type":"wifi-device","band":"5g"}},"status":{}}`
+			var warnings bytes.Buffer
+			ctx := firmware.WithWarningOutput(t.Context(), &warnings)
+			d, err := qualify(ctx, privateReadFixture{f}, tc.strict)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if (warnings.Len() == 0) != tc.supported {
+				t.Errorf("supported = %t, firmware warnings = %q", tc.supported, warnings.String())
+			}
+			caps, err := d.Capabilities(t.Context())
+			if err != nil || !caps.WLANs || !caps.Radios {
+				t.Fatalf("basic inventory unavailable: %+v, %v", caps, err)
+			}
+			for name, enabled := range map[string]bool{
+				"clients": caps.Clients, "survey": caps.Survey, "neighbors": caps.Neighbors,
+				"scan": caps.Scan, "regulatory": caps.Regulatory, "wlan_write": caps.WLANWrite,
+				"radio_write": caps.RadioWrite, "regulatory_write": caps.RegulatoryWrite,
+				"change_set_write": caps.ChangeSetWrite, "ppsk": caps.PPSK, "credential_vlan": caps.CredentialVLAN,
+				"client_disconnect": caps.ClientDisconnect, "saved key read": d.SupportsWLANPassphrase(),
+			} {
+				if enabled != tc.supported {
+					t.Errorf("%s = %t, want %t", name, enabled, tc.supported)
+				}
+			}
+		})
+	}
+}
+
 func TestQualificationStopsOnWrongBoard(t *testing.T) {
 	f := &wirelessFixtureRunner{t: t, outputs: map[string]string{
 		"ubus call system board": strings.Replace(boardFixture, `"OpenWrt"`, `"OtherOS"`, 1),
 	}}
-	if _, err := qualify(context.Background(), f); err == nil || !f.closed {
+	if _, err := qualify(context.Background(), f, false); err == nil || !f.closed {
 		t.Fatalf("wrong firmware: err %v, closed %t", err, f.closed)
 	}
 }
@@ -282,7 +330,7 @@ func TestQualificationWarnsOnOlderOpenWrtAcrossBoards(t *testing.T) {
 	).Replace(boardFixture)
 	var warnings bytes.Buffer
 	ctx := firmware.WithWarningOutput(t.Context(), &warnings)
-	device, err := qualify(ctx, f)
+	device, err := qualify(ctx, f, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +344,7 @@ func TestQualificationWarnsOnOlderOpenWrtAcrossBoards(t *testing.T) {
 func TestQualificationSanitizesWirelessReadErrors(t *testing.T) {
 	f := newReadFixture(t)
 	f.failures = map[string]error{snapshotCommand: errors.New("fixture-passphrase-secret")}
-	if _, err := qualify(context.Background(), f); err == nil || strings.Contains(err.Error(), "fixture-passphrase-secret") || !f.closed {
+	if _, err := qualify(context.Background(), f, false); err == nil || strings.Contains(err.Error(), "fixture-passphrase-secret") || !f.closed {
 		t.Fatalf("unfiltered read error or unclosed session: err %v, closed %t", err, f.closed)
 	}
 }

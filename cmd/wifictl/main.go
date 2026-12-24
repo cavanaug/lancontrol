@@ -32,7 +32,7 @@ func connectAP(ctx context.Context, target wificli.Target) (wireless.Backend, er
 		}
 		return backend, err
 	}
-	device, err := openwrt.Open(ctx, target.Host, target.Username)
+	device, err := openwrt.Open(ctx, target.Host, target.Username, target.VerifiedOnly)
 	if logger.Enabled(1) {
 		var id debuglog.DeviceIdentity
 		if err == nil {

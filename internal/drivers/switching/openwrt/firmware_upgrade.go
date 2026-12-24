@@ -87,7 +87,7 @@ func (d firmwareDevice) PrepareFirmware(ctx context.Context, source string, keep
 	if err != nil {
 		return nil, err
 	}
-	if !matchesGLMT6000Stock(state.identity) {
+	if !canDeployFrom(state.identity) {
 		return nil, switches.ErrUnsupported
 	}
 	stage, err := d.lock(ctx, state.boot)
@@ -146,7 +146,7 @@ func (d firmwareDevice) DeployFirmware(ctx context.Context, plan switches.Firmwa
 		state.identity.Firmware != plan.CurrentBuild || state.mac != plan.DeviceID {
 		return fmt.Errorf("%w: target or running firmware differs from the prepared upgrade", switches.ErrConflict)
 	}
-	if !matchesGLMT6000Stock(state.identity) {
+	if !canDeployFrom(state.identity) {
 		return switches.ErrUnsupported
 	}
 	stage, err := d.lock(ctx, state.boot)
@@ -178,6 +178,11 @@ gzip -t "$work/config.tar.gz" && cat "$work/config.tar.gz"`, nil, &boundedFirmwa
 		return err
 	}
 	return stage.install(ctx, plan)
+}
+
+func canDeployFrom(id switches.Identity) bool {
+	return matchesGLMT6000(id) && openWrtBuild.MatchString(id.Firmware) &&
+		firmware.SupportsGLMT6000Build(id.Firmware, false)
 }
 
 // The lock is on the appliance so separate controller processes cannot stage

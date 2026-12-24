@@ -63,7 +63,7 @@ func scanFrequencies(channels []wireless.Channel) []int {
 // Scan triggers passive discovery on the current channel unless the operator
 // supplies an explicit frequency list. It does not change radio configuration.
 func (d *Device) Scan(ctx context.Context, radioID string, frequencies ...int) (wireless.Scan, error) {
-	if d.identity.Board != qualifiedBoard || d.identity.Firmware != qualifiedFirmware {
+	if !d.supportsGLMT6000() {
 		return wireless.Scan{}, wireless.Unsupported("this OpenWrt board and firmware are not qualified for triggered scans")
 	}
 	snapshot, err := d.readSnapshot(ctx)

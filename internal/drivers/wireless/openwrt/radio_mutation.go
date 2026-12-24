@@ -29,8 +29,7 @@ func mutationChannelRows(band string) string {
 
 func (d *Device) addRadioWriteCapability(caps *wireless.Capabilities) {
 	_, private := d.session.(sensitiveMutationRunner)
-	caps.RadioWrite = private && d.identity.Board == qualifiedBoard &&
-		d.identity.Firmware == qualifiedFirmware && len(d.radioWriteRadios) > 0
+	caps.RadioWrite = private && d.supportsGLMT6000() && len(d.radioWriteRadios) > 0
 }
 
 // Read only radio options. The surrounding hashes cover the full saved

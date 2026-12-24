@@ -15,6 +15,8 @@ explicit `-X GET`. Both forms report profile readiness with
 invocation operates on one standalone management endpoint. For OpenWrt,
 use `ssh://[USER@]HOST[:PORT]` with a known SSH host key. Use stdin or a
 protected body file for WLAN passphrases.
+Append `--verified-only` to an API request or session to limit
+profile-specific OpenWrt operations to verified firmware builds.
 For EAP773 v2 offline replay, use `--replay DIRECTORY` instead of `--host`.
 The replay returns device, capabilities, WLAN, and optional radio observations
 from local emulator-shaped fixtures.

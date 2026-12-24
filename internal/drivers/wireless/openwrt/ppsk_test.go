@@ -25,7 +25,6 @@ func ppskRequest() wireless.Mutation {
 
 func TestOpenWrtCredentialVLANPlanKeepsEachPasswordOnItsNetwork(t *testing.T) {
 	device, _ := newMutationFixture(t)
-	device.ppskCapable = true
 	req := ppskRequest()
 	req.WLAN.Credentials[1].VLAN = new(40)
 	candidate, err := device.planWLAN(t.Context(), req, req.WLAN.SSID)
@@ -55,7 +54,6 @@ func TestOpenWrtCredentialVLANPlanKeepsEachPasswordOnItsNetwork(t *testing.T) {
 
 func TestOpenWrtCredentialVLANPlanRequiresEveryAttachment(t *testing.T) {
 	device, _ := newMutationFixture(t)
-	device.ppskCapable = true
 	req := ppskRequest()
 	req.WLAN.Credentials[1].VLAN = new(70)
 	_, err := device.planWLAN(t.Context(), req, req.WLAN.SSID)
@@ -64,7 +62,6 @@ func TestOpenWrtCredentialVLANPlanRequiresEveryAttachment(t *testing.T) {
 
 func TestOpenWrtCredentialVLANApplyAndPreserve(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable, device.credentialVLANCapable = true, true
 	req := ppskRequest()
 	req.WLAN.Credentials[1].VLAN = new(40)
 	saved := splitVLANConfig()
@@ -74,6 +71,11 @@ func TestOpenWrtCredentialVLANApplyAndPreserve(t *testing.T) {
 	change, err := device.Mutate(t.Context(), req, true)
 	if err != nil || !change.Applied || !change.SavedConfigurationVerified {
 		t.Fatalf("could not verify the request with two credential VLANs: %v", err)
+	}
+	for _, probe := range []string{"apk list", "/usr/sbin/hostapd", "/usr/share/ucode/wifi/ap.uc", "/lib/netifd/wireless-device.uc"} {
+		if strings.Contains(fixture.writeCommand, probe) {
+			t.Errorf("the PPSK write still checks installed software: %s", probe)
+		}
 	}
 	req.Operation, req.SSID = wireless.UpdateWLAN, req.WLAN.SSID
 	req.WLAN.Credentials, req.WLAN.VLAN = nil, nil
@@ -89,7 +91,6 @@ func TestOpenWrtCredentialVLANApplyAndPreserve(t *testing.T) {
 
 func TestOpenWrtCredentialVLANDeletionRemovesAllOwnedSections(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable, device.credentialVLANCapable = true, true
 	fixture.config = []string{splitVLANConfig()}
 	fixture.runtime = []string{splitVLANRuntime()}
 	fixture.runtimeKeys = []string{splitVLANStationFile}
@@ -139,7 +140,6 @@ func splitVLANRuntime() string {
 
 func TestOpenWrtPPSKCreateOnOneVLAN(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable = true
 	req := ppskRequest()
 	change, err := device.Mutate(t.Context(), req, false)
 	if err != nil || !change.Changed || fixture.writeCommand != "" {
@@ -187,9 +187,8 @@ func TestStationKeyFileRejectsUnexpectedKeysAndAssignments(t *testing.T) {
 	}
 }
 
-func TestOpenWrtPPSKPreservesAndRejectsUnqualifiedVLANs(t *testing.T) {
+func TestOpenWrtPPSKPreservesCredentialsAndRespectsFirmwarePolicy(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable = true
 	fixture.config = []string{ppskConfig(mutationFixtureKey, secondFixtureKey)}
 	fixture.runtime = []string{fixtureManagedRuntime("guest")}
 	fixture.runtimeKeys = []string{fixtureStationFile}
@@ -209,17 +208,18 @@ func TestOpenWrtPPSKPreservesAndRejectsUnqualifiedVLANs(t *testing.T) {
 	}
 	req.WLAN.Credentials = ppskRequest().WLAN.Credentials
 	req.WLAN.Credentials[1].VLAN = new(40)
+	device.identity.Firmware = "25.12.11 r33553-0000000000"
+	device.verifiedOnly = true
 	fixture.commands = nil
 	_, err = device.Mutate(t.Context(), req, true)
 	assertMutationCode(t, err, "unsupported")
 	if len(fixture.commands) != 0 {
-		t.Fatal("unqualified per-key VLAN request reached the mutation planner")
+		t.Fatal("verified-only allowed an unlisted build to reach the mutation planner")
 	}
 }
 
 func TestOpenWrtPPSKReplacementClearsOldSectionsButDoesNotAssumeHostapdAcceptedIt(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable = true
 	fixture.config = []string{ppskConfig(mutationFixtureKey, secondFixtureKey)}
 	fixture.runtime = []string{fixtureManagedRuntime("guest")}
 	fixture.runtimeKeys = []string{fixtureStationFile, fixtureStationFile, ""}
@@ -244,7 +244,6 @@ func TestOpenWrtPPSKReplacementClearsOldSectionsButDoesNotAssumeHostapdAcceptedI
 
 func TestOpenWrtPPSKReplacementGuardsGeneratedFileUnderLock(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable = true
 	fixture.config = []string{ppskConfig(mutationFixtureKey, secondFixtureKey)}
 	fixture.runtime = []string{fixtureManagedRuntime("guest")}
 	fixture.runtimeKeys = []string{fixtureStationFile}
@@ -264,7 +263,6 @@ func TestOpenWrtPPSKReplacementGuardsGeneratedFileUnderLock(t *testing.T) {
 
 func TestOpenWrtPPSKRejectsRunningCredentialDisagreement(t *testing.T) {
 	device, fixture := newMutationFixture(t)
-	device.ppskCapable = true
 	fixture.config = []string{ppskConfig(mutationFixtureKey, secondFixtureKey)}
 	fixture.runtime = []string{fixtureManagedRuntime("guest")}
 	fixture.runtimeKeys = []string{anyStationMAC + " " + mutationFixtureKey + "\n"}

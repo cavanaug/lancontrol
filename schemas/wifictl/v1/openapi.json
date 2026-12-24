@@ -12,7 +12,7 @@
     "argv": ["api", "{method-lowercase}", "{resource-path}"],
     "target": {
       "required": ["--host", "{host}"],
-      "optional": [["--username", "{username}"]],
+      "optional": [["--username", "{username}"], ["--verified-only"]],
       "description": "Append flags after the resource path. For GET /device, /capabilities, /wlans, /radios, or /rf, --replay DIRECTORY selects a local Omada fixture instead of a host."
     },
     "pathEncoding": {

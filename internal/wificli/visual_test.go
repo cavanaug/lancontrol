@@ -120,6 +120,28 @@ func TestShowVisualPPSKStationCountsRequireVLANAttribution(t *testing.T) {
 	}
 }
 
+func TestVisualAlignsPPSKVLANNameSeparators(t *testing.T) {
+	card := &visualCard{
+		wlan: wireless.WLANState{SSID: "Fixture PPSK"},
+		instances: []wireless.Instance{{
+			Security: wireless.WPA2, CredentialCount: new(3),
+			VLANDestinations: []wireless.VLANDestination{
+				{ID: 1, Name: "LAN"}, {ID: 40, Name: "IoT"}, {ID: 100, Name: "Guest"},
+			},
+		}},
+	}
+	var out bytes.Buffer
+	if err := renderVisual(&out, "Fixture", []*visualLane{{cards: []*visualCard{card}}}, true, nil, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	view := out.String()
+	for _, want := range []string{"├ VLAN 1   - LAN", "├ VLAN 40  - IoT", "└ VLAN 100 - Guest"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing aligned VLAN label %q in:\n%s", want, view)
+		}
+	}
+}
+
 type visualVLANAP struct {
 	visualAP
 	second     int

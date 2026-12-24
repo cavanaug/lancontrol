@@ -49,7 +49,7 @@ func TestClientDisconnectChecksAssociationAndBan(t *testing.T) {
 			f.outputs["ubus -v list hostapd.ap-a"] = `	"del_client":{"addr":"String","reason":"Integer","deauth":"Boolean","ban_time":"Integer"}`
 			normalized := wireless.ClientDisconnect{MAC: strings.ToLower(client.MAC), Interface: client.Interface}
 			f.outputs[clientAssociationCommand(normalized)] = tc.before
-			device := Device{session: f, identity: wireless.Device{Board: qualifiedBoard, Firmware: qualifiedFirmware}}
+			device := Device{session: f, identity: wireless.Device{Board: qualifiedBoard, Firmware: "25.12.6 r33311-981c978eff"}}
 			request := wireless.Mutation{Version: 1, Operation: wireless.DisconnectClient, Client: &client}
 			got, err := device.Mutate(t.Context(), request, tc.apply)
 			if tc.failure != "" {

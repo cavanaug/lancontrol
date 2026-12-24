@@ -11,39 +11,11 @@ import (
 	"strings"
 )
 
-const qualifiedPPSKCheck = `apk list --installed wpad-basic-mbedtls 2>/dev/null |
-  grep -Fq 'wpad-basic-mbedtls-2025.08.26~ca266cc2-r7 ' &&
-  grep -aq 'wpa_psk_file' /usr/sbin/hostapd &&
-  grep -Fq 'function iface_wpa_stations' /usr/share/ucode/wifi/ap.uc`
-
-const qualifiedCredentialVLANCheck = `grep -aq 'vlan_file' /usr/sbin/hostapd &&
-  grep -Fq 'function iface_vlan' /usr/share/ucode/wifi/ap.uc &&
-  grep -Fq 'function get_status_vlans' /lib/netifd/wireless-device.uc`
-
 const anyStationMAC = "00:00:00:00:00:00"
 
 type stationCredential struct {
 	key string
 	vid int // Zero uses the BSS network; otherwise the VLAN is enforced per station.
-}
-
-func (d *Device) probePPSK(ctx context.Context) bool {
-	if !d.SupportsWLANPassphrase() {
-		return false
-	}
-	if _, ok := d.session.(sensitiveMutationRunner); !ok {
-		return false
-	}
-	out, err := d.session.Read(ctx, "WLAN multiple credentials support", qualifiedPPSKCheck+` && printf '%s' supported`)
-	return err == nil && strings.TrimSpace(out) == "supported"
-}
-
-func (d *Device) probeCredentialVLAN(ctx context.Context) bool {
-	if !d.ppskCapable {
-		return false
-	}
-	out, err := d.session.Read(ctx, "per-credential WLAN VLAN support", qualifiedCredentialVLANCheck+` && printf '%s' supported`)
-	return err == nil && strings.TrimSpace(out) == "supported"
 }
 
 func stationSection(bss string, index int) string {

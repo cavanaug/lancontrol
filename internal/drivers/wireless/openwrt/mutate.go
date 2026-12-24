@@ -30,11 +30,11 @@ const wlanMutationVerification = "saved_configuration_and_runtime_wlan_metadata"
 
 func (d *Device) addWriteCapabilities(caps *wireless.Capabilities) {
 	_, private := d.session.(sensitiveMutationRunner)
-	if private && d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware {
+	if private && d.supportsGLMT6000() {
 		caps.WLANWrite = true
 		caps.ChangeSetWrite = true
-		caps.PPSK = d.ppskCapable
-		caps.CredentialVLAN = d.credentialVLANCapable
+		caps.PPSK = true
+		caps.CredentialVLAN = true
 		caps.RegulatoryWrite = len(d.radioWriteRadios) == 2
 		caps.ClientDisconnect = true
 	}
@@ -253,9 +253,6 @@ func (d *Device) planWLANWithCurrent(ctx context.Context, req wireless.Mutation,
 	}
 	if prior.section != "" {
 		existing := prior.section == existing5GHzBSS
-		if len(prior.vlans) != 0 && !d.credentialVLANCapable {
-			return wlanCandidate{}, wireless.Unsupported("per-credential VLANs are not qualified for this profile")
-		}
 		if len(prior.vlans) == 0 {
 			attachment, err := d.resolveExistingWLANAttachment(ctx, config.Network, prior.network, 0, existing)
 			if err != nil {
@@ -393,9 +390,6 @@ func (d *Device) planDesiredWLAN(ctx context.Context, candidate *wlanCandidate, 
 		}
 	} else if len(vlans) != 0 && vlan != nil {
 		return wireless.Unsupported("changing the VLAN default on a per-credential WLAN requires the replacement credential array")
-	}
-	if len(keys) > 0 && !d.ppskCapable {
-		return wireless.Unsupported("OpenWrt multiple credentials are not qualified for this profile")
 	}
 	if len(vlans) != 0 {
 		network = ""

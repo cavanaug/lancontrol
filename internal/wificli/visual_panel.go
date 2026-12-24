@@ -311,6 +311,12 @@ func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations
 	destinations, unknown := card.destinations(ppsk)
 	showSingleVLANCount := len(destinations) == 1 && !unknown && total != "?"
 	showVLANCounts := ppsk && len(destinations) > 1 && vlanCounts != nil
+	vlanLabelWidth := 0
+	if ppsk && len(destinations) > 1 {
+		// Destinations are sorted by VLAN ID.
+		largestID := destinations[len(destinations)-1].ID
+		vlanLabelWidth = len("VLAN ") + len(strconv.Itoa(largestID))
+	}
 	if unknown {
 		destinations = append(destinations, wireless.VLANDestination{})
 	}
@@ -328,7 +334,7 @@ func (p visualPalette) ssidCard(card *visualCard, radio wireless.Radio, stations
 				vlanCount = strconv.Itoa(vlanCounts[dest.ID])
 			}
 			label = "VLAN " + strconv.Itoa(dest.ID)
-			if named := label + " - " + display.Value(dest.Name); dest.Name != "" && lipgloss.Width(named) <= inside-4-len(vlanCount) {
+			if named := visualPad(label, vlanLabelWidth) + " - " + display.Value(dest.Name); dest.Name != "" && lipgloss.Width(named) <= inside-4-len(vlanCount) {
 				label = named
 			}
 		}

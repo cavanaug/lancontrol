@@ -27,7 +27,7 @@ const maxRequest = 1 << 20
 const usage = `Usage:
   wifictl --version
   wifictl devices
-  wifictl [shell] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
+  wifictl [shell] [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
   wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
   wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey|rf|regulatory} --host HOST
   wifictl api POST /scan --host HOST --radio RADIO [--frequency MHZ ...]
@@ -38,6 +38,8 @@ const usage = `Usage:
 
 Put --debug LEVEL (1–3) before the command to enable network logging.
 Add --debug-output stderr|DIRECTORY to override the default log directory.
+Use --verified-only on shell, command, API requests, or API sessions to
+require a verified OpenWrt build for firmware-dependent features.
 Shell tables default to pretty on a terminal; use --output simple for classic tables.
 One-shot command tables default to simple.
 
@@ -62,6 +64,7 @@ Use wifictl api openapi to export the complete contract offline.
 
 type Target struct {
 	Host, Username, Replay string
+	VerifiedOnly           bool
 }
 
 func (t Target) resolve() (Target, error) {
@@ -128,7 +131,7 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 			return humanStatus(stderr, invalid(err.Error()))
 		}
 		return 0
-	case "shell", "connect", "--editing-mode", "--output":
+	case "shell", "connect", "--editing-mode", "--output", "--verified-only":
 		if args[0] == "shell" {
 			args = args[1:]
 		}
@@ -187,6 +190,7 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	flags.Func("host", "one management endpoint", singleValue(&target.Host))
 	flags.Func("username", "management username", singleValue(&target.Username))
 	flags.Func("replay", "one local Omada fixture directory", singleValue(&target.Replay))
+	flags.BoolVar(&target.VerifiedOnly, "verified-only", false, "require verified firmware for profile-specific operations")
 	flags.Func("radio", "radio to scan", singleValue(&radio))
 	flags.Func("frequency", "scan frequency in MHz (repeatable)", func(value string) error {
 		return addScanFrequency(&frequencies, value)

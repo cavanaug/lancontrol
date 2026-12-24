@@ -31,12 +31,8 @@ type openWrtNTPState struct {
 	clean          bool
 }
 
-func matchesNTPProfile(id switches.Identity) bool {
-	return matchesGLMT6000Stock(id) || matchesGLMT6000(id) && id.Firmware == "25.12.7 r33553-be3d18fc70"
-}
-
 func (d *device) supportsNTP(ctx context.Context) bool {
-	if !matchesNTPProfile(d.identity) {
+	if !d.supportsGLMT6000() {
 		return false
 	}
 	_, err := d.readNTP(ctx)
@@ -134,7 +130,7 @@ func ntpUCIBool(value string) (bool, bool) {
 }
 
 func (d *device) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply bool) (switches.Result, error) {
-	if !matchesNTPProfile(d.identity) || webmgmt.VerifiedOnly(ctx) {
+	if !d.supportsGLMT6000() || d.verifiedOnly || webmgmt.VerifiedOnly(ctx) {
 		return switches.Result{}, switches.NTPUnqualified()
 	}
 	if err := intent.Validate(); err != nil {

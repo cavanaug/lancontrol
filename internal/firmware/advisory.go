@@ -18,7 +18,7 @@ func WithWarningOutput(ctx context.Context, out io.Writer) context.Context {
 	return context.WithValue(ctx, warningOutputKey{}, out)
 }
 
-// WarnOpenWrt compares the reported release, regardless of model or build hash.
+// WarnOpenWrt compares the reported release when no compatible profile matches.
 func WarnOpenWrt(ctx context.Context, running string) {
 	out, _ := ctx.Value(warningOutputKey{}).(io.Writer)
 	latestOpenWrtRelease := deviceCatalog.openWrtRelease

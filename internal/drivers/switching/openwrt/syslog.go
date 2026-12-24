@@ -145,7 +145,7 @@ func (s syslogState) plan(action string, intent switches.SyslogIntent) (switches
 }
 
 func (d *device) supportsSyslog(ctx context.Context) bool {
-	return matchesGLMT6000Stock(d.identity) && !webmgmt.VerifiedOnly(ctx)
+	return d.supportsGLMT6000() && !d.verifiedOnly && !webmgmt.VerifiedOnly(ctx)
 }
 
 func (d *device) readCleanSyslog(ctx context.Context) (syslogState, error) {

@@ -64,11 +64,15 @@ upgrade based on the model alone. Offline replays use their recorded firmware.
 See the [manufacturer firmware audit](firmware-audit.md) for newer vendor
 releases, hardware revisions, and regional differences.
 
-OpenWrt has a separate advisory: both commands compare the reported release to
-the latest stable version recorded in the catalog from the
+OpenWrt has a separate advisory: when the running build does not match a
+compatible profile, both commands compare the reported release to the latest
+stable version recorded in the catalog from the
 [OpenWrt release index](https://downloads.openwrt.org/releases/).
-The comparison applies to every board and warns without blocking the connection.
-Profile-specific capabilities still require their qualified board and build.
+The advisory does not block the connection.
+On the GL-MT6000, `switchctl` and `wifictl` allow profile-specific operations
+on stable OpenWrt `25.12.x` builds when native checks pass. `--verified-only`
+limits profile-specific operations to the exact lab-tested `25.12.6` and
+operator-attested `25.12.7` builds.
 
 ## GL.iNet
 
@@ -79,6 +83,7 @@ Profile-specific capabilities still require their qualified board and build.
 | GL-MT6000 | OpenWrt `25.12.6 r33311-981c978eff` | SSH public-key authentication with a known host key | Read VLANs, membership, effective PVIDs, administrative and link state, negotiated speed and duplex, packet counters, learned MACs, spanning tree, multicast snooping status, and management IPv4 |
 
 Tested on `glinet,gl-mt6000` (`mediatek/filogic`), bridge `br-lan`, ports `lan1`–`lan5`.
+The fleet operator attested `25.12.7 r33553-be3d18fc70` for the same profile.
 Select the bridge in `ssh://[USER@]HOST[:PORT][/BRIDGE]` if more than one qualifies.
 The bridge must use DSA VLAN filtering with matching UCI and kernel membership
 and the `ucode` `rtnl` module. Shell and `command` can detect LuCI and switch
@@ -420,14 +425,15 @@ persistence were not established.
 
 | Driver and profiles | Firmware deployment |
 | --- | --- |
-| OpenWrt — GL-MT6000 `25.12.6 r33311-981c978eff` | **Fixture-tested deployment.** The connected shell uses `install source client:PATH destination image: reload` or `install source image-latest: destination image: reload`. Requires a trusted SSH host key and root key authentication. Excluded by `--verified-only`. No live flash testing. |
+| OpenWrt — GL-MT6000 | **Fixture-tested deployment.** The connected shell uses `install source client:PATH destination image: reload` or `install source image-latest: destination image: reload`. Requires a stable `25.12.x` running build, a trusted SSH host key, root key authentication, and native validation of the image. Excluded by `--verified-only`. |
 | NETGEAR GS308T and GS324T | **Open.** Both manuals document firmware upload to `image1` or `image2` separately from boot selection. Qualify uploads to an inactive bank that is not already selected for next boot. |
 | All other profiles | **Open.** Image deployment is not qualified. Existing boot selectors retain their separate coverage above. |
 
 On the GL-MT6000, `show images available` checks the stable release catalog
 from the client, and `show images available detail` checks packages with
 Attended Sysupgrade on the appliance. These read-only checks can run on
-later stable builds without enabling firmware deployment on those builds.
+later stable release series. Firmware deployment requires a running build
+in the `25.12.x` series.
 
 ## Management IPv4 write qualification
 

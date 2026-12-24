@@ -9,7 +9,7 @@ import (
 )
 
 func (d *Device) SupportsWLANPassphrase() bool {
-	return d.identity.Board == qualifiedBoard && d.identity.Firmware == qualifiedFirmware
+	return d.supportsGLMT6000()
 }
 
 // WLANPassphrase returns the saved key for a single managed WPA2 WLAN.

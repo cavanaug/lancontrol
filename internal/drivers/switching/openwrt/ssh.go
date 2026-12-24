@@ -24,11 +24,12 @@ var sshName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]*$`)
 
 type device struct {
 	firmware.OpenWrtReleaseSource
-	identity switches.Identity
-	localIP  netip.Addr
-	bridge   string
-	session  *openwrtssh.Session
-	mu       sync.Mutex
+	identity     switches.Identity
+	localIP      netip.Addr
+	bridge       string
+	session      *openwrtssh.Session
+	mu           sync.Mutex
+	verifiedOnly bool
 }
 
 func parseTarget(target, username string) (host, user, bridge string, port uint16, err error) {
@@ -102,7 +103,7 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	if err != nil {
 		return nil, err
 	}
-	d := &device{session: session, bridge: bridge}
+	d := &device{session: session, bridge: bridge, verifiedOnly: webmgmt.VerifiedOnly(ctx)}
 	board, err := d.readBoard(ctx)
 	if err != nil {
 		d.Close()
@@ -111,31 +112,35 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	d.localIP = board.localIP
 	d.identity = board.identity
 	d.OpenWrtReleaseSource = board.release
-	firmware.WarnOpenWrt(ctx, board.release.Running.Version)
+	supported := d.supportsGLMT6000()
+	if !supported {
+		firmware.WarnOpenWrt(ctx, board.release.Running.Version)
+	}
 	if _, err := d.Inventory(ctx); err != nil {
 		d.Close()
 		return nil, err
 	}
 	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d,
 		TrafficCounters: d, CounterDiscards: true, MAC: d, STP: d}
-	if matchesGLMT6000(d.identity) && openWrtBuild.MatchString(d.identity.Firmware) && user == "root" && !webmgmt.VerifiedOnly(ctx) {
-		services.FirmwareImagesRead = firmwareDevice{session: d.session}
+	if matchesGLMT6000(d.identity) && openWrtBuild.MatchString(d.identity.Firmware) && user == "root" && !d.verifiedOnly {
+		maintenance := firmwareDevice{session: d.session}
+		services.FirmwareImagesRead = maintenance
+		if supported {
+			services.FirmwareUpgrade = maintenance
+		}
 	}
 	if d.supportsNTP(ctx) {
 		services.NTPRead = d
-		if user == "root" && !webmgmt.VerifiedOnly(ctx) {
+		if user == "root" && !d.verifiedOnly {
 			services.NTPWrite = d
 		}
 	}
-	if matchesGLMT6000Stock(d.identity) {
+	if supported {
 		services.IGMP = d
 		services.SystemInfoRead = d
 		if d.supportsSyslog(ctx) {
 			services.SyslogRead, services.SyslogWrite = d, d
 			services.ChangeSet = d
-		}
-		if user == "root" && !webmgmt.VerifiedOnly(ctx) {
-			services.FirmwareUpgrade = firmwareDevice{session: d.session}
 		}
 		if d.localIP.IsValid() {
 			services.ManagementIPv6Read = d
@@ -215,7 +220,7 @@ func (d *device) readInventory(ctx context.Context) (switches.Inventory, map[str
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	command := topologyCommand
-	if matchesGLMT6000Stock(d.identity) {
+	if d.supportsGLMT6000() {
 		command = stockTopologyCommand
 	}
 	topology, err := d.session.Read(ctx, "DSA topology", command)

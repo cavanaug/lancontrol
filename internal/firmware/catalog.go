@@ -4,6 +4,8 @@ package firmware
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 )
 
 const (
@@ -11,6 +13,19 @@ const (
 	GLMT6000Board    = "glinet,gl-mt6000"
 	GLMT6000Firmware = "25.12.6 r33311-981c978eff"
 )
+
+var glmt6000ReleaseSeries = regexp.MustCompile(`^25\.12\.[0-9]+$`)
+
+// SupportsGLMT6000Build admits stable releases in the 25.12 series. In
+// verified-only mode it admits the lab-qualified and operator-attested builds.
+// Callers also check the board identity and native capabilities.
+func SupportsGLMT6000Build(build string, verifiedOnly bool) bool {
+	if verifiedOnly {
+		return build == GLMT6000Firmware || build == "25.12.7 r33553-be3d18fc70"
+	}
+	release, _, _ := strings.Cut(build, " ")
+	return glmt6000ReleaseSeries.MatchString(release)
+}
 
 type identity struct{ vendor, model, hardware string }
 

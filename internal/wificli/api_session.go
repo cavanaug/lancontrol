@@ -81,9 +81,10 @@ func (c CLI) runAPISession(ctx context.Context, args []string, in io.Reader, out
 	flags.SetOutput(io.Discard)
 	flags.Func("host", "one AP management target", singleValue(&target.target.Host))
 	flags.Func("username", "management username", singleValue(&target.target.Username))
+	flags.BoolVar(&target.target.VerifiedOnly, "verified-only", false, "require verified firmware for profile-specific operations")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || target.target.Host == "" {
 		_ = json.NewEncoder(out).Encode(envelope{
-			Version: 1, Error: oneShotFailure(invalid("api session requires --host and accepts --username")),
+			Version: 1, Error: oneShotFailure(invalid("api session requires --host and accepts --username and --verified-only")),
 		})
 		return 1
 	}

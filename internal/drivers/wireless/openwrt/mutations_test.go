@@ -242,6 +242,7 @@ func TestWLANMutationRejectsExternalSSIDAndUnknownFirmware(t *testing.T) {
 		t.Fatal("foreign SSID reached the write path")
 	}
 	device.identity.Firmware += "-modified"
+	device.verifiedOnly = true
 	f.commands = nil
 	_, err = device.Mutate(context.Background(), fixtureCreate(), false)
 	assertMutationCode(t, err, "unsupported")
@@ -315,9 +316,10 @@ func TestReadManagedWLANPassphrase(t *testing.T) {
 			t.Fatal("ambiguous SSID returned a passphrase")
 		}
 	})
-	t.Run("unqualified firmware", func(t *testing.T) {
+	t.Run("unqualified firmware with verified-only", func(t *testing.T) {
 		device, fixture := newMutationFixture(t)
 		device.identity.Firmware = "unqualified"
+		device.verifiedOnly = true
 		key, err := device.WLANPassphrase(t.Context(), ssid)
 		assertMutationCode(t, err, "unsupported")
 		if key != "" || len(fixture.commands) != 0 {
@@ -450,7 +452,7 @@ func TestWLANMutationReloadFailureReportsUncertainApply(t *testing.T) {
 func TestWLANMutationUnsupportedModesDoNotReachDevice(t *testing.T) {
 	device, f := newMutationFixture(t)
 	creation := fixtureCreate()
-	creation.WLAN.Credentials = append(creation.WLAN.Credentials, wireless.Credential{Passphrase: "another fixture passphrase"})
+	creation.WLAN.Security = wireless.WPA3
 	_, err := device.Mutate(context.Background(), creation, true)
 	assertMutationCode(t, err, "unsupported")
 	if len(f.commands) != 0 {

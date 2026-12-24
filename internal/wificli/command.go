@@ -29,6 +29,7 @@ const commandUsage = `Usage:
 
 Tables default to --output simple. Use --output pretty for styled tables on a terminal.
 Use show capabilities to see which commands the access point supports.
+Use --verified-only to require a verified OpenWrt build for firmware-dependent features.
 `
 
 const firmwareUpgradeHint = "Use switchctl to perform firmware upgrades."
@@ -40,6 +41,7 @@ func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error
 	flags.Func("host", "", singleValue(&target.Host))
 	flags.Func("username", "", singleValue(&target.Username))
 	flags.Func("replay", "", singleValue(&target.Replay))
+	flags.BoolVar(&target.VerifiedOnly, "verified-only", false, "")
 	output := flags.String("output", "simple", "")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

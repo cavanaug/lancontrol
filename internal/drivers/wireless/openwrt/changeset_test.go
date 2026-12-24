@@ -198,6 +198,7 @@ func TestWLANChangeSetCapabilityUsesExactWLANWriteGate(t *testing.T) {
 	}
 	device.session = f
 	device.identity.Firmware += "-unqualified"
+	device.verifiedOnly = true
 	caps, err = device.Capabilities(t.Context())
 	if err != nil || caps.ChangeSetWrite {
 		t.Fatal("unqualified firmware advertised change-set writes")
@@ -320,7 +321,6 @@ func TestWLANChangeSetDeletesAndUpdatesDistinctSSIDsInOneTransaction(t *testing.
 func TestWLANChangeSetRejectsGroupedPPSKButPreservesSingleStep(t *testing.T) {
 	t.Run("grouped", func(t *testing.T) {
 		device, f := newMutationFixture(t)
-		device.ppskCapable = true
 		ops := fixtureWLANTwoCreates()
 		ops[0].Mutation = ppskRequest()
 		result, err := wlanChangeSetService(t, device).CommitChangeSet(t.Context(), ops, nil)
@@ -331,7 +331,6 @@ func TestWLANChangeSetRejectsGroupedPPSKButPreservesSingleStep(t *testing.T) {
 	})
 	t.Run("one step", func(t *testing.T) {
 		device, f := newMutationFixture(t)
-		device.ppskCapable, device.credentialVLANCapable = true, true
 		req := ppskRequest()
 		req.WLAN.Credentials[1].VLAN = new(40)
 		f.config = append(f.config, splitVLANConfig())
