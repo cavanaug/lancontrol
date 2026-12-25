@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofrs/flock"
-
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
@@ -45,7 +43,6 @@ type device struct {
 	origin        *url.URL
 	client        *http.Client
 	mac           string
-	sessionLock   *flock.Flock
 	authenticated bool
 	closeOnce     sync.Once
 	credentials   switches.Credentials
@@ -98,10 +95,6 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		return nil, errors.New("could not identify the TP-Link web endpoint")
 	}
 	endpoint := addr.String()
-	d.sessionLock, err = lockDevice("session", endpoint)
-	if err != nil {
-		return nil, err
-	}
 	// The switch keys login and logout by source IP. Keep this session on
 	// the exact endpoint that provided the fingerprint, even for DNS aliases.
 	webmgmt.PinPeer(client, endpoint)
@@ -150,7 +143,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		FirmwareFeatures: switches.FirmwareMirroring | switches.FirmwareQoS | switches.FirmwarePortQoS |
 			switches.FirmwareStormControl | switches.FirmwareLAGConfig | switches.FirmwareIGMPConfig |
 			switches.FirmwareLoopConfig | switches.FirmwareCableTest | switches.FirmwareStartupSave | switches.FirmwareReboot,
-		FirmwareLimitations: switches.FirmwareNTP | switches.FirmwareSyslog,
+		FirmwareLimitations: switches.FirmwareNTP | switches.FirmwareSyslog | switches.FirmwareWebIdleTimeout,
 	}
 	conn.BindStagedEdits()
 	return conn, nil
@@ -226,9 +219,6 @@ func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 
 func (d *device) Close() {
 	d.closeOnce.Do(func() {
-		if d.sessionLock != nil {
-			defer d.sessionLock.Close()
-		}
 		defer d.client.CloseIdleConnections()
 		if d.authenticated {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

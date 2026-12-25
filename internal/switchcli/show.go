@@ -239,11 +239,13 @@ func (c *console) commandGroups() []commandGroup {
 				bindRead(c, "show configuration slots", s.ConfigBootRead, switches.ConfigurationBootReader.ConfigurationBoot, showConfigurationBoot),
 				bindRead(c, "show ip interface", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, showManagementIPv4),
 				bindRead(c, "show ipv6 interface", s.ManagementIPv6Read, switches.ManagementIPv6Reader.ManagementIPv6, showManagementIPv6),
+				bindRead(c, showManagementWebCommand, s.ManagementWebRead, switches.ManagementWebReader.ManagementWeb, showManagementWeb),
 			}, c.imageCommands()...),
 			features: []capabilityItem{
 				{"Configure system name", systemFields&switches.SystemName != 0},
 				{"Configure system location", systemFields&switches.SystemLocation != 0},
 				{"Configure system contact", systemFields&switches.SystemContact != 0},
+				{webIdleTimeoutCapability, s.ManagementWebWrite != nil},
 				{"Provision a read-only SNMPv3 account", s.SNMPWrite != nil},
 				{"[no] logging host HOST", s.SyslogWrite != nil},
 				{ntpSessionCapability, s.NTPWrite != nil},

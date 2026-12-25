@@ -765,6 +765,16 @@
         "dns_enabled": {"type": "boolean"}
       }
     },
+    "management_web": {
+      "type": "object",
+      "required": ["idle_timeout_minutes"],
+      "properties": {
+        "idle_timeout_minutes": {"type": "integer", "minimum": 0},
+        "min_idle_timeout_minutes": {"type": "integer", "minimum": 0},
+        "max_idle_timeout_minutes": {"type": "integer", "minimum": 0},
+        "disable_supported": {"type": "boolean"}
+      }
+    },
     "vlan_mode": {
       "type": "object",
       "required": ["mode", "vlan_1_members", "pvids"],
@@ -796,6 +806,7 @@
         {"$ref": "#/$defs/cli_access"},
         {"$ref": "#/$defs/loop_detection"},
         {"$ref": "#/$defs/management_ipv4"},
+        {"$ref": "#/$defs/management_web"},
         {"$ref": "#/$defs/system_settings"},
         {"$ref": "#/$defs/syslog"},
         {"$ref": "#/$defs/ntp"},

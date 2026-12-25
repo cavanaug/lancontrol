@@ -84,8 +84,12 @@ func (c *console) runningConfigReads() []runningConfigRead {
 	if s.ConfiguredLAG != nil {
 		lagMembership = runningConfigSource("link aggregation membership", s.ConfiguredLAG, switches.LAGMembershipReader.ConfiguredLAGs, (*configurationView).addLAGMembership)
 	}
+	webFixed := c.device.FirmwareLimitations&switches.FirmwareWebIdleTimeout != 0
 	reads := []runningConfigRead{
 		runningConfigSource("system settings", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo, (*configurationView).addSystem),
+		runningConfigSource("web management", s.ManagementWebRead, switches.ManagementWebReader.ManagementWeb, func(v *configurationView, cfg switches.ManagementWeb) {
+			v.addManagementWeb(cfg, webFixed)
+		}),
 		runningConfigSource("management IPv4", s.ManagementIPv4Read, switches.ManagementIPv4Reader.ManagementIPv4, (*configurationView).addManagementIPv4),
 		runningConfigSource("access VLANs", s.AccessVLANRead, switches.AccessVLANReader.AccessVLANs, (*configurationView).addAccessVLANs),
 		runningConfigSource("trunk VLANs", s.TrunkVLANRead, switches.TrunkVLANReader.TrunkVLANs, (*configurationView).addTrunkVLANs),
@@ -157,6 +161,18 @@ func (c *configurationView) addSystem(info switches.SystemInfo) {
 		}
 		c.globals = append(c.globals, systemSettingsLines(settings)...)
 	}
+}
+
+func (c *configurationView) addManagementWeb(cfg switches.ManagementWeb, fixed bool) {
+	if fixed {
+		unit := "minutes"
+		if cfg.IdleTimeoutMinutes == 1 {
+			unit = "minute"
+		}
+		c.globals = append(c.globals, fmt.Sprintf("! Web management idle timeout is fixed at %d %s on this firmware; see show management web.", cfg.IdleTimeoutMinutes, unit))
+		return
+	}
+	c.globals = append(c.globals, managementWebLines(cfg)...)
 }
 
 func eosNameToken(name string) bool {

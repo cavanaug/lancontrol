@@ -230,6 +230,7 @@ type Mutation struct {
 	TelnetCLI       *CLIAccessIntent          `json:"telnet_cli,omitempty"`
 	SSHCLI          *CLIAccessIntent          `json:"ssh_cli,omitempty"`
 	ManagementIPv4  *ManagementIPv4Intent     `json:"management_ipv4,omitempty"`
+	ManagementWeb   *ManagementWebIntent      `json:"management_web,omitempty"`
 	SystemSettings  *SystemSettingsIntent     `json:"system_settings,omitempty"`
 	Syslog          *SyslogIntent             `json:"syslog,omitempty"`
 	NTP             *NTPIntent                `json:"ntp,omitempty"`
@@ -317,6 +318,8 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		mutator = c.PortQoSWrite
 	case "system_settings":
 		return mutateResource(ctx, c.SystemSettingsWrite, request.SystemSettings, apply, SystemSettingsWriter.MutateSystemSettings)
+	case "management_web":
+		return mutateResource(ctx, c.ManagementWebWrite, request.ManagementWeb, apply, ManagementWebWriter.MutateManagementWeb)
 	case "syslog":
 		mutator = c.SyslogWrite
 	case "ntp":

@@ -7,6 +7,15 @@
   },
   "front_panels": [
     {
+      "vendor": "Grandstream",
+      "models": ["GWN7721P"],
+      "rates_mbps": [10, 100, 1000, 2500, 10000],
+      "banks": [
+        {"first": 1, "last": 8},
+        {"first": 9, "last": 10, "sfp": true}
+      ]
+    },
+    {
       "vendor": "NETGEAR",
       "models": ["GS308T"],
       "id_prefix": "g",
@@ -152,6 +161,17 @@
     }
   ],
   "switches": [
+    {
+      "vendor": "Grandstream",
+      "model": "GWN7721P",
+      "hardware": "V1.1A",
+      "qualified_firmware": "1.0.7.128",
+      "latest_vendor_release": {
+        "version": "1.0.7.129",
+        "source": "https://www.grandstream.com/support/firmware",
+        "checked_on": "2026-12-24"
+      }
+    },
     {
       "vendor": "NETGEAR",
       "model": "GS308T",

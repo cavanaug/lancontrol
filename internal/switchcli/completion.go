@@ -131,6 +131,9 @@ func (c *console) configurationCommands() []string {
 				commands = append(commands, "snmp-server location TEXT", "no snmp-server location")
 			}
 		}
+		if c.device.ManagementWebWrite != nil {
+			commands = append(commands, "management web idle-timeout MINUTES", "no management web idle-timeout")
+		}
 		if c.device.RSTPConfigWrite != nil {
 			commands = append(commands, "spanning-tree mode rstp", "spanning-tree mode none")
 		}

@@ -314,6 +314,7 @@ var apiMutationResultShapes = map[string][]string{
 	"lldp":             {"lldp"},
 	"loop_detection":   {"loop_detection"},
 	"management_ipv4":  {"management_ipv4"},
+	"management_web":   {"management_web"},
 	"mirror_sessions":  {"mirror_session"},
 	"mld_config":       {"multicast_global", "multicast_vlan"},
 	"mld_fast_leave":   {"fast_leave_port"},

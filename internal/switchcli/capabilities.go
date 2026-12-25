@@ -42,6 +42,8 @@ var nativeCapability = map[string]switches.FirmwareFeature{
 	rebootCapability:                       switches.FirmwareReboot,
 	cableTestCapability:                    switches.FirmwareCableTest,
 	cableTestCommand:                       switches.FirmwareCableTest,
+	showManagementWebCommand:               switches.FirmwareWebIdleTimeout,
+	webIdleTimeoutCapability:               switches.FirmwareWebIdleTimeout,
 }
 
 func (c *console) capabilityStatus(name string, available bool) string {

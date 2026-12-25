@@ -138,6 +138,10 @@ func (c *Client) ManagementIPv6(ctx context.Context) (model.ManagementIPv6, erro
 	return data, err
 }
 
+func (c *Client) ManagementWeb(ctx context.Context) (model.ManagementWeb, error) {
+	return readService(ctx, c.connection.ManagementWebRead, model.ManagementWebReader.ManagementWeb)
+}
+
 // Capabilities reports an error when discovery could not determine write support.
 func (c *Client) Capabilities() (map[string]bool, error) {
 	if err := c.connection.WriteCapabilityError; err != nil {
@@ -184,6 +188,8 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 		"system_location_write":     systemFields&model.SystemLocation != 0,
 		"system_contact_write":      systemFields&model.SystemContact != 0,
 		"management_ipv6":           s.ManagementIPv6Read != nil,
+		"management_web":            s.ManagementWebRead != nil,
+		"management_web_write":      s.ManagementWebWrite != nil,
 		"lldp_neighbors":            s.LLDP != nil,
 		"lldp_local":                s.LLDPLocal != nil,
 		"lldp":                      s.LLDPRead != nil,
@@ -412,6 +418,7 @@ func ValidateMutation(request Mutation) error {
 		"vlan": request.VLAN != nil, "vlan_mode": request.VLANMode != nil, "interface": request.Interface != nil,
 		"access_vlan": request.AccessVLAN != nil,
 		"telnet_cli":  request.TelnetCLI != nil, "ssh_cli": request.SSHCLI != nil, "management_ipv4": request.ManagementIPv4 != nil,
+		"management_web":  request.ManagementWeb != nil,
 		"system_settings": request.SystemSettings != nil,
 		"syslog":          request.Syslog != nil,
 		"ntp":             request.NTP != nil,
@@ -499,6 +506,8 @@ func ValidateMutation(request Mutation) error {
 		return request.ManagementIPv4.Validate()
 	case "system_settings":
 		return validateUpdate(request.Action, request.SystemSettings)
+	case "management_web":
+		return validateUpdate(request.Action, request.ManagementWeb)
 	case "syslog":
 		return request.Syslog.Validate(request.Action)
 	case "ntp":

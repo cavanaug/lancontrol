@@ -5,6 +5,7 @@
 | Brand | Model | Support |
 | --- | --- | --- |
 | [GL.iNet](#glinet) | GL-MT6000 | **Tested** |
+| [Grandstream](#grandstream) | GWN7721P | **Tested** |
 | [Horaco](#hrui-smart-web-drafts) | ZX-SWTG124AS | Draft |
 | [Horaco](#hrui-smart-web-drafts) | ZX-SWTGW218AS | Draft |
 | [NETGEAR](#netgear) | GS308T | **Tested** |
@@ -109,6 +110,39 @@ Writes require a single `system` section and no uncommitted `system` changes.
 This capability is excluded by `--verified-only`.
 VLAN names use the first nonempty `alias` from the selected bridge's UCI
 `bridge-vlan` section. Backups are unavailable.
+
+## Grandstream
+
+| Model | Hardware / Firmware | Connection | Features |
+| --- | --- | --- | --- |
+| GWN7721P | `V1.1A` / `1.0.7.128` (boot `1.0.23`) | Web, username and password (`--allow-http` over plain HTTP) | Read system info, inventory, VLANs/PVID, port status/counters/SFP presence, DHCP/static management IPv4, LAGs, PoE, LLDP config/neighbors, STP/RSTP/BPDU passthrough, loop detection, mirroring, IGMP/DHCP snooping, storm control, port QoS, jumbo frames, SNMP metadata, visual front panel, and native backup; live-verified system settings, port description/admin, PoE enable/priority, copper cable diagnostics, 802.1Q mode and VLAN writes, port mirroring, global loop detection, static LAG config, management IPv4 preview/apply, local firmware upgrade, and normal reboot |
+
+Hardware-tested on `GWN7721P` (`V1.1A`, qualified on `1.0.7.128`, boot
+`1.0.23`; upgraded live from `1.0.7.105` via `POST /firmware/prepare` and
+`POST /firmware/deploy --apply`), 8 × 2.5G PoE+ copper ports (`1`–`8`) and
+2 × 10G SFP+ ports (`9`–`10`). See [ADR 0020](adr/0020-grandstream-gwn772x-family.md)
+for the family boundary and safety evidence.
+
+Out of the box the switch runs in port-based VLAN mode (`VLANs()` returns an
+empty list while `PortVLANs()` reads `get_8021q_pvid`). Live hardware tests on
+`GWN7721P` verified 802.1Q mode toggles, 802.1Q VLAN create/update/delete and
+staged `configure session` diffs (with VLAN 1 and PVID dependency guards),
+system location edits, port description and admin enable/disable (with
+sole-active-link protection on the uplink port), PoE priority
+(`low`/`medium`/`high`) and enable/disable, open-cable diagnostics (with
+active-link and SFP+ rejections), port mirroring set/clear, global loop
+detection enable/disable, static LAG create/reset (static-only — LACP returns
+`unsupported`), management IPv4 preview and live static round-trip with
+verified reconnect, normal reboot with MAC/serial and fresh-uptime
+verification, and local firmware upgrade (`1.0.7.105` → `1.0.7.128` with
+off-device backup, `GWNX` CRC32 validation, native `fwupgrade_verify`, and
+post-boot verification). Native PoE `mode=3` (`FORCED_ON`) applies
+unnegotiated passive 52 V output, so `poe limit W watts` returns `unsupported`.
+Because `1.0.7.128` changed `get_cfgfile` to export running configuration
+rather than only saved flash configuration, `StartupConfigRead` and
+`StartupSave` are left unbound on `1.0.7.128`. Confirmed `FW_Unsupported` on
+`1.0.7.128`: NTP, remote syslog, Dynamic ARP Inspection, LACP, and dual-image
+boot selection.
 
 ## NETGEAR
 
@@ -598,6 +632,7 @@ Readback does not establish persistence after a reboot.
 | NETGEAR legacy HTML — GS324T `1.0.0.43` / `B1.0.0.5` | **Hardware-tested:** changed the static address within the existing subnet, reconnected by chassis serial, and restored the original address. Both directions preserved the VLAN, prefix, gateway, and DNS. DHCP, BOOTP, and other settings are outside this writer's scope. |
 | TRENDnet RPC — TEG-3284WS `1.00.003` / `2.00.001` | **Hardware-tested:** changed and restored the static address within the existing subnet using the stock interface edit form. Reconnected by base MAC and verified the original interface, VLAN binding, prefix, routes, and DNS. Use the current literal IPv4 address. DHCP and other fields remain open. |
 | Other TRENDnet RPC, TP-Link Easy Managed and Omada Agile, OpenWrt DSA | **Open.** Native writes are not yet qualified. |
+| Grandstream GWN772x — GWN7721P `V1.1A` / `1.0.7.105` | **Hardware-tested:** changed and restored static management IPv4 within the existing subnet via `PATCH /management/ipv4 --apply`, tearing down the prior single-session token on the new address and verifying same-device MAC, serial, prefix, gateway, and DNS readback (`verification: "verified"`). |
 | TP-Link JetStream | **Local replay only.** The captures do not qualify a native address change. |
 
 ## Save and reboot qualification
@@ -631,6 +666,7 @@ current and next configuration slots.
 | TP-Link Easy Smart — TL-SG108E `4.0` / `1.0.0 Build 20211021 Rel.58928` | **Open.** The v4 release history describes autosave on Apply. This build has a separate Save form, but the documented current-configuration backup is not established as an independent read of the next-boot image. | **Open.** The stock reboot form has a separate save option. The authenticated System Info page reports the base MAC and build; the browser's local countdown does not establish a new boot. |
 | TP-Link Easy Managed and Omada Agile drafts | **Open.** All eight stock builds have a separate Save action and check for startup configuration before export. Qualify export freshness and decode the settings. | **Open.** The stock normal reboot polls a readiness response with no per-attempt identifier. Match the authenticated unit and obtain independent fresh-boot evidence. |
 | TP-Link JetStream family replays | **Replay only.** Vendor evidence distinguishes current, next, and fallback configuration files. There is no network opener or startup image fixture. | **Replay only.** Existing captures provide static uptime and identity, with no reboot transition. This is a transport boundary, not a firmware limitation. |
+| Grandstream GWN772x — GWN7721P `V1.1A` / `1.0.7.128` | **Open on `1.0.7.128`** (previously verified on `1.0.7.105`). On `1.0.7.128`, Grandstream changed `get_cfgfile` to export running configuration rather than only saved flash configuration, so `StartupConfigRead`/`StartupSave` are left unbound until an independent startup read surface exists. | **Hardware-tested:** `POST /system/reboot --apply` verified same-device MAC/serial and fresh uptime reset (`6329 s` → `15 s`) with clean post-boot readback. |
 
 ## Terraform and Ansible
 

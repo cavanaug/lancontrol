@@ -74,6 +74,7 @@ const (
 	FirmwareStartupSave
 	FirmwareReboot
 	FirmwareCableTest
+	FirmwareWebIdleTimeout
 )
 
 type Connection struct {
@@ -188,6 +189,8 @@ type Services struct {
 	ManagementIPv4Plan     ManagementIPv4Planner
 	ManagementIPv4Write    ManagementIPv4Writer
 	ManagementIPv6Read     ManagementIPv6Reader
+	ManagementWebRead      ManagementWebReader
+	ManagementWebWrite     ManagementWebWriter
 	ManagementUplink       ManagementUplinkReader
 	SystemInfoRead         SystemInfoReader
 	SNMPRead               SNMPReader

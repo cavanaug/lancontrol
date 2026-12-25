@@ -164,6 +164,26 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 		{"v0.4.9", []string{showNTPCommand, showNTPStatusCommand, ntpSessionCapability, rebootCapability}},
 		{"", []string{cableTestCapability, "show logging", "[no] logging host HOST"}},
 	},
+	{Brand: "Grandstream", Model: "GWN7721P", Hardware: "V1.1A", Firmware: "1.0.7.128", Boot: "1.0.23"}: {
+		{"", []string{
+			"show version", "show running-config", "show system", "show inventory", "show snmp",
+			"show visual", "show visual vlan", "show visual vlan all", "show visual lagg",
+			"show vlan [brief]", "show interfaces status", "show interfaces description",
+			"show interfaces switchport", "show interfaces counters", "show interfaces counters errors",
+			"show jumbo-frames", "show ip interface", "show port-channel dense", "show port-channel configuration",
+			"show lldp neighbors", "show lldp neighbors detail", "show lldp configuration",
+			"show spanning-tree", "show spanning-tree configuration", "show spanning-tree ports configuration",
+			"show spanning-tree bpdu-passthrough", "show loop-protection", "show loop-protection configuration",
+			"show loop-protection interfaces", "show ip igmp snooping", "show ip igmp snooping configuration",
+			"show ip igmp snooping groups", "show ip dhcp snooping", "show monitor session",
+			"show storm-control", "show qos interfaces", "show poe", "export config PATH",
+			"Configure VLANs", "Enable/disable 802.1Q (one-shot command or API)",
+			"Configure port VLAN settings", "Configure system name", "Configure system location",
+			"Configure system contact", "Configure per-port PoE settings", "Configure mirror sessions",
+			"Enable/disable global loop detection", "Configure port channels",
+			"Preview management IPv4 changes", ipv4WriteCapability, rebootCapability, cableTestCapability, installCapability,
+		}},
+	},
 }
 
 func capabilityIntroduction(identity switches.Identity, name string) (version string, implemented bool) {

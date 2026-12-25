@@ -45,6 +45,7 @@ type Client struct {
 	profile           *profile // Pinned by Discover; direct callers qualify every session.
 	verifiedOnly      bool
 	managementIPv4MAC string
+	managementWebMAC  string
 	systemSettingsMAC string
 	vlanChangeSetMAC  string
 	startupSaveMAC    string
@@ -154,6 +155,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 		info.MemberLAGDescriptionWrite = s.stock3284 && memberDescriptionUI
 		startupSave := s.dualBoot && uiErr == nil
 		systemSettingsWrite := false
+		managementWebWrite := false
 		if uiErr == nil && s.hasMultiGigLayer2() {
 			info.RSTPConfig = info.RSTPConfig || hasRSTPProtocolUI(page)
 			info.MACTable = hasDynamicFDBUI(page)
@@ -171,8 +173,12 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 			info.CableTest = s.supportsStockMaintenance() && !c.verifiedOnly && bytes.Contains(page, []byte(s.cableTestUI()))
 			info.SyslogRead = s.dualBoot && bytes.Contains(page, []byte(syslogSettingsChunk))
 			systemSettingsWrite = !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil
+			if bytes.Contains(page, []byte(webTimeoutChunk)) {
+				info.ManagementWebRead = true
+				managementWebWrite = !c.verifiedOnly && s.checkManagementWebUI(ctx, page) == nil
+			}
 		}
-		if startupSave || managementIPv4Write || vlanChangeSet || systemSettingsWrite {
+		if startupSave || managementIPv4Write || vlanChangeSet || systemSettingsWrite || managementWebWrite {
 			mac, _ := s.systemBaseMAC(ctx)
 			if startupSave {
 				c.startupSaveMAC = mac
@@ -194,6 +200,10 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 			if systemSettingsWrite {
 				c.systemSettingsMAC = mac
 				info.SystemSettingsWrite = mac != ""
+			}
+			if managementWebWrite {
+				c.managementWebMAC = mac
+				info.ManagementWebWrite = mac != ""
 			}
 		}
 		if info.WriteUIError == nil {

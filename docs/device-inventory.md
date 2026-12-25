@@ -1,84 +1,122 @@
-# Shared device inventory
+# Shared configuration and device inventory
 
-`switchctl` and `wifictl` read device aliases from
-`${XDG_CONFIG_HOME:-$HOME/.config}/lancontrol/config.yaml`.
-Use lowercase letters, digits, hyphens, or underscores for aliases, starting
-with a letter or digit. `host` is required; `username` and `types` are
-optional, as are the `vendor` and `model` discovery hints. List every role
-the device has, for example `switch`, `wifi`, or
-`router`. Types follow the same naming rules as aliases and do not restrict
-which command can connect. For a single role, `type: switch` is shorthand for
-`types: [switch]`. Use either `type` or `types` for each device.
+`switchctl` and `wifictl` separate machine-local client settings (`config.yaml`)
+from the network device inventory (`inventory`). `switchctl-snmpd` keeps its own
+service configuration.
 
-```yaml
-devices:
-  core:
-    host: https://switch.example
-    types: [switch]
-    username: admin
-    vendor: NETGEAR
-    model: GS324T
-  office:
-    host: ssh://ap.example
-    types: [switch, wifi]
-    username: root
+Default locations under `${XDG_CONFIG_HOME:-$HOME/.config}/lancontrol/`:
+
+- `config.yaml` — client preferences, optional `inventory` path, and pluggable
+  `auth` providers (overridable via `LANCONTROL_CONFIG`).
+- `inventory` — SSH-config-style device list and wildcard defaults (overridable
+  via `inventory:` in `config.yaml` or `LANCONTROL_INVENTORY`).
+
+## Device inventory (`inventory`)
+
+`inventory` uses `ssh_config(5)`-style stanzas with `Host` and `Uri`, supporting
+multiple identifiers per entry, `*` / `?` wildcards, `!` negation, `Include`
+globs, and first-match-wins precedence:
+
+```text
+Host core core.example 192.0.2.2
+    Uri https://core.example
+    Vendor NETGEAR
+    Model GS324T
+
+Host bench 192.0.2.7
+    Uri http://192.0.2.7
+
+Host office ap-office.example 192.0.2.10
+    Uri ssh://root@ap-office.example
+    WiFi yes
+    Auth none
+
+# Wildcard defaults (first-match-wins)
+Host 192.0.2.* *.example
+    Scheme http
+    User admin
+    Auth switches
 ```
+
+Supported directives (case-insensitive, whitespace or `=` separated, `#` comments):
+
+- `Host PAT1 PAT2 ...` — concrete aliases, hostnames, IPs, wildcards (`*`, `?`),
+  and `!negation`. The first positive non-wildcard alias of each concrete stanza
+  appears in `switchctl devices` and `connect <TAB>` completion; wildcard-only
+  blocks stay out of device listings.
+- `Uri TARGET` — endpoint URL (`http://`, `https://`, or `ssh://`); supports
+  `%h` for the target passed on the command line (for example `http://%h:8080`).
+- `Scheme http|https|ssh` — default scheme when connecting to a bare host or IP
+  without an explicit `Uri`. Passing an explicit URL on the CLI preserves the
+  caller's scheme.
+- `User NAME` — default username. Explicit CLI `--username` / positional
+  username overrides it, including an embedded SSH user in `Uri`.
+- `Auth PROFILE` — logical name of an auth profile defined in local
+  `config.yaml`, or `Auth none` to opt a device out of a later wildcard `Auth`
+  rule. Inline `Password` directives are rejected in `inventory`.
+- `Vendor NAME` / `Model NAME` — optional discovery hints; a recognized vendor
+  and exact model pair tries that driver family first while still verifying the
+  device's public login fingerprint and post-login identity.
+- `WiFi yes|no` — marks switches that also expose Wi-Fi management.
+- `Include PATH` — includes another file or glob (relative to the current file
+  or absolute).
+
+When connecting by alias (`switchctl connect core`), `switchctl` dials `Uri`
+and also evaluates wildcard `Host` stanzas against the resolved hostname (while
+honoring `!negation` on the alias). When connecting by a bare IP listed on the
+`Host` line (`switchctl connect 192.0.2.2`), `switchctl` dials that IP directly
+with the entry's scheme, user, and auth profile so connections still work when
+DNS is unavailable.
 
 ```sh
 switchctl devices
 switchctl command --host core show version
-switchctl api get /device --host core
+switchctl api get /device --host 192.0.2.2
 wifictl connect office
 wifictl api get /wlans --host office
 ```
 
-Tab completes aliases after `connect` in both consoles. The positional
-username or `--username` overrides an alias username, including an SSH
-username embedded in the alias URL. Without an explicit override, an
-embedded SSH username takes precedence over the separate `username` field.
-Unlisted hosts still work as before. Use an explicit URL to bypass alias
-lookup. SSH continues to use public-key authentication and known host
-keys; SSH connections and alias listing do not decrypt the file.
-`switchctl-snmpd` has its own configuration.
+## Client configuration and pluggable auth (`config.yaml`)
 
-For `switchctl` web connections, a recognized `vendor` and exact `model`
-pair tries that driver family first. The driver still checks the device's
-public login fingerprint and verifies its identity after login. Missing or
-unknown hints use ordinary discovery. If the hinted family's public
-fingerprint does not match, ordinary discovery continues; authentication
-failure stops it. Use an explicit `https://`, `http://`, or `ssh://` scheme in
-`host` to select the connection method.
-
-## Firmware upgrade backups
-
-Set `firmware_backup_directory` alongside `devices` to override the
-[default backup location](cli.md#upgrading-firmware) for `switchctl install`,
-including when connecting directly to a host.
+`config.yaml` is plain YAML local to the client machine. Keep secret providers
+here rather than in `inventory` so shared or repository-tracked inventories
+never specify executable commands or credentials.
 
 ```yaml
-firmware_backup_directory: /home/operator/device-backups
+inventory: /path/to/inventory              # optional; defaults to sibling `inventory`
+firmware_backup_directory: /path/to/backups # optional; absolute path for `switchctl install`
+
+auth:
+  switches:
+    username: admin                        # optional default username
+    allowed_hosts:                         # optional CIDR, IP, exact host, or *.domain allowlist
+      - 192.0.2.0/24
+      - "*.example"
+    # Choose exactly one provider per profile:
+    command: [gopass, show, -o, network/switches]
+    # sops:
+    #   file: credentials.sops.yaml
+    #   key: switches.password
+    # env: SWITCHCTL_PASSWORD
 ```
 
-Use an absolute path on the machine running `switchctl`.
+Provider types:
 
-## Saved switch passwords
+- `command`: argv list executed directly without a shell (`gopass`, `pass`,
+  `op`, `bws`, `secret-tool`, etc.). One trailing newline is stripped.
+- `sops`: decrypts a whole-file MAC-authenticated SOPS YAML file (`file`
+  relative to `config.yaml` or absolute) and reads the dot-separated `key`.
+- `env`: reads the named environment variable.
 
-To save a web password, use SOPS — https://github.com/getsops/sops.
-Start with the inventory above, configure a SOPS recipient, and encrypt only
-fields named `password`. Make sure SOPS authenticates the whole file; do not
-enable `mac_only_encrypted`.
+`allowed_hosts` is checked against the actual target host or IP before any
+provider runs, preventing credentials from being sent to an unexpected endpoint
+if an inventory file is edited. When no `Auth` profile applies, `SWITCHCTL_PASSWORD`
+and interactive prompting work as before. SSH connections continue to use
+public-key authentication and known host keys.
 
-For example, with an age recipient and `config.yaml` as the inventory path:
+## Legacy single-file `config.yaml`
 
-```sh
-sops encrypt --in-place --age "$AGE_RECIPIENT" --encrypted-regex '^password$' config.yaml
-sops set --value-stdin config.yaml '["devices"]["core"]["password"]'
-```
-
-Supply the password as a JSON string on stdin to `sops set`. The resulting
-`password` field is an inline SOPS value. Keep `sops` on `PATH` and make its
-decryption key available for web login. A saved password takes precedence
-over `SWITCHCTL_PASSWORD`. If no password is saved, the existing environment
-and interactive prompt options still apply. The CLI verifies the snapshot
-used to resolve the alias, including its discovery hints, before sending web
-credentials.
+If no split `inventory` file exists and `config.yaml` contains a top-level
+`devices:` map (optionally with inline SOPS-encrypted `password` fields and
+whole-file SOPS MAC authentication without `mac_only_encrypted`), `switchctl`
+and `wifictl` continue to load it as before.

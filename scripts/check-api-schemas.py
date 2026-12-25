@@ -264,6 +264,7 @@ def check_switchctl(binary):
         "patchQoSPort": {"cos": 0},
         "patchARPInspection": {"vlan": {"id": 42, "enabled": True}},
         "patchStormControl": {"broadcast_kbps": 0},
+        "patchManagementWeb": {"idle_timeout_minutes": 15},
     }
     fixture_writes = {"createVLAN", "patchVLAN", "deleteVLAN", "patchInterface"}
     seen_ids = set()

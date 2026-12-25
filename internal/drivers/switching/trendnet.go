@@ -136,6 +136,12 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	if info.SystemSettingsWrite {
 		services.SystemSettingsWrite = device
 	}
+	if info.ManagementWebRead {
+		services.ManagementWebRead = device
+	}
+	if info.ManagementWebWrite {
+		services.ManagementWebWrite = device
+	}
 	var capabilityErr error
 	switch {
 	case info.WriteUIError == nil:
@@ -262,6 +268,16 @@ func (d *trendnetDevice) ApplyManagementIPv4(ctx context.Context, intent switche
 func (d *trendnetDevice) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 	info, err := d.client.SystemInfo(ctx)
 	return info, trendnetError(err)
+}
+
+func (d *trendnetDevice) ManagementWeb(ctx context.Context) (switches.ManagementWeb, error) {
+	cfg, err := d.client.ManagementWeb(ctx)
+	return cfg, trendnetError(err)
+}
+
+func (d *trendnetDevice) MutateManagementWeb(ctx context.Context, intent switches.ManagementWebIntent, apply bool) (switches.Result, error) {
+	res, err := d.client.MutateManagementWeb(ctx, intent, apply)
+	return res, trendnetError(err)
 }
 
 func (d *trendnetDevice) NTP(ctx context.Context) (switches.NTPConfig, error) {

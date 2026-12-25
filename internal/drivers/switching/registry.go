@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cavanaug/switchctl/internal/debuglog"
+	"github.com/cavanaug/switchctl/internal/drivers/switching/grandstream"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/hrui"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/netgear"
 	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
@@ -40,6 +41,7 @@ const (
 	netgearHTMLWeb
 	trendnetRESTWeb
 	trendnetEdgeWeb
+	grandstreamWeb
 	trendnetRPCWeb
 )
 
@@ -51,6 +53,7 @@ var families = familyRegistry{
 	netgearHTMLWeb:       netgearhtml.Connect,
 	trendnetRESTWeb:      trendnetrest.Connect,
 	trendnetEdgeWeb:      trendnetedge.Connect,
+	grandstreamWeb:       grandstream.Connect,
 	trendnetRPCWeb:       connectTRENDnet,
 }
 
@@ -58,6 +61,9 @@ var families = familyRegistry{
 // selects an opener; it does not admit an authenticated model or firmware.
 // Leave a model out if its vendor/model pair alone cannot identify a family.
 var modelFamilies = map[string]map[string]webFamily{
+	"GRANDSTREAM": {
+		"GWN7721P": grandstreamWeb,
+	},
 	"HORACO": {
 		"ZX-SWTGW218AS": hruiWeb,
 		"ZX-SWTG124AS":  hruiWeb,

@@ -67,6 +67,7 @@ type Info struct {
 	TrafficCounters                             bool
 	ManagementIPv4                              bool
 	ManagementIPv4Plan, ManagementIPv4Write     bool
+	ManagementWebRead, ManagementWebWrite       bool
 	NTPRead, NTPWrite                           bool
 	SystemInfo, SystemSettingsWrite             bool
 	LLDPConfig, LoopPorts, LoopWrite, MLDConfig bool

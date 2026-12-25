@@ -1,4 +1,4 @@
-// Package inventory resolves shared CLI aliases and reads SOPS-protected credentials.
+// Package inventory resolves shared CLI aliases, device inventory, and credentials.
 package inventory
 
 import (
@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -31,43 +33,57 @@ type device struct {
 	Host     string   `yaml:"host"`
 	Vendor   string   `yaml:"vendor"`
 	Model    string   `yaml:"model"`
-	Type     string   `yaml:"type"` // Shorthand for a single type.
+	Type     string   `yaml:"type"` // Legacy shorthand for a single type.
 	Types    []string `yaml:"types"`
 	Username string   `yaml:"username"`
 	Password string   `yaml:"password"`
 }
 
+// document models both the split client config.yaml (with Inventory + Auth +
+// preferences) and the legacy single-file config.yaml (with Devices + SOPS).
 type document struct {
-	Devices                 map[string]device    `yaml:"devices"`
-	FirmwareBackupDirectory string               `yaml:"firmware_backup_directory"`
-	SOPS                    map[string]yaml.Node `yaml:"sops"`
+	Inventory               string                 `yaml:"inventory"`
+	Devices                 map[string]device      `yaml:"devices"`
+	Auth                    map[string]authProfile `yaml:"auth"`
+	FirmwareBackupDirectory string                 `yaml:"firmware_backup_directory"`
+	SOPS                    map[string]yaml.Node   `yaml:"sops"`
 }
 
 type source struct {
 	document
-	path string
-	data []byte
+	path      string
+	configDir string
+	data      []byte
+	sshInv    *sshInventory
 }
 
 // Target is an endpoint resolved from one inventory snapshot, or a direct
-// target if the input did not name a configured alias.
+// target if the input did not name a configured alias or host.
 type Target struct {
 	Host, Username string
 	Vendor, Model  string
 	Types          []string
+	WiFi           bool
 	alias          string
+	authName       string
 	config         *source
 }
 
 func Resolve(name string) (Target, error) {
 	direct := Target{Host: name}
-	alias := strings.ToLower(name)
-	if !aliasName.MatchString(alias) {
-		return direct, nil
-	}
 	config, err := load()
 	if err != nil {
 		return Target{}, err
+	}
+	if config.sshInv != nil {
+		if target, ok := config.sshInv.resolve(config, name); ok {
+			return target, nil
+		}
+		return direct, nil
+	}
+	alias := strings.ToLower(name)
+	if !aliasName.MatchString(alias) {
+		return direct, nil
 	}
 	row, found := config.Devices[alias]
 	if !found {
@@ -75,8 +91,35 @@ func Resolve(name string) (Target, error) {
 	}
 	return Target{
 		Host: row.Host, Username: row.Username, Vendor: row.Vendor, Model: row.Model,
-		Types: slices.Clone(row.Types), alias: alias, config: config,
+		Types: slices.Clone(row.Types), WiFi: slices.Contains(row.Types, "wifi"),
+		alias: alias, config: config,
 	}, nil
+}
+
+func isDialableAddressOrFQDN(token string) bool {
+	if _, err := netip.ParseAddr(strings.Trim(token, "[]")); err == nil {
+		return true
+	}
+	return strings.Contains(token, ".")
+}
+
+func rewriteHost(baseHost, newHostname string) string {
+	if !strings.Contains(baseHost, "://") {
+		return newHostname
+	}
+	u, err := url.Parse(baseHost)
+	if err != nil {
+		return baseHost
+	}
+	port := u.Port()
+	if port != "" {
+		u.Host = net.JoinHostPort(newHostname, port)
+	} else if strings.Contains(newHostname, ":") {
+		u.Host = "[" + newHostname + "]"
+	} else {
+		u.Host = newHostname
+	}
+	return u.String()
 }
 
 // Endpoint applies an explicit username override to an alias, including one
@@ -98,12 +141,20 @@ func (t Target) Endpoint(username string) (string, string) {
 	return t.Host, username
 }
 
-// Password verifies the encrypted document from which the alias was resolved.
-// It returns an empty password if the alias has no saved password. For a
-// SOPS-managed inventory, verify that omission before falling back to another
-// source of web credentials.
+// Password resolves credentials via either a configured pluggable auth profile
+// (command, sops, or env) or a legacy inline SOPS password.
 func (t Target) Password(ctx context.Context) (string, error) {
-	if t.config == nil || t.config.SOPS == nil {
+	if t.config == nil {
+		return "", nil
+	}
+	if t.authName != "" {
+		prof, ok := t.config.Auth[t.authName]
+		if !ok {
+			return "", fmt.Errorf("unknown lancontrol auth profile %q for device %q", t.authName, t.alias)
+		}
+		return resolveAuthPassword(ctx, t.config.configDir, t.authName, prof, t.Host)
+	}
+	if t.config.SOPS == nil {
 		return "", nil
 	}
 	if err := t.config.checkAuthentication(); err != nil {
@@ -121,7 +172,7 @@ func (t Target) Password(ctx context.Context) (string, error) {
 		return "", errors.New("could not verify and decrypt the saved switch password with sops")
 	}
 	defer clear(data)
-	decrypted, err := decode(data)
+	decrypted, err := decodeLegacyDocument(data)
 	if err != nil || decrypted.SOPS != nil {
 		return "", errors.New("sops did not return a verified device inventory")
 	}
@@ -140,6 +191,9 @@ func Aliases() ([]string, error) {
 	config, err := load()
 	if err != nil {
 		return nil, err
+	}
+	if config.sshInv != nil {
+		return slices.Clone(config.sshInv.aliases), nil
 	}
 	return slices.Sorted(maps.Keys(config.Devices)), nil
 }
@@ -185,45 +239,106 @@ func CompleteConnect(commands []string, line []rune, cursor int) []string {
 	return commands
 }
 
-func load() (*source, error) {
+func defaultConfigDir() (string, error) {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(dir) {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return &source{}, nil
+			return "", err
 		}
 		dir = filepath.Join(home, ".config")
 	}
-	path := filepath.Join(dir, "lancontrol", "config.yaml")
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return &source{}, nil
+	return filepath.Join(dir, "lancontrol"), nil
+}
+
+func resolveConfigPath() (string, string, error) {
+	if envPath := strings.TrimSpace(os.Getenv("LANCONTROL_CONFIG")); envPath != "" {
+		expanded := expandPath(envPath, "")
+		if !filepath.IsAbs(expanded) {
+			return "", "", errors.New("LANCONTROL_CONFIG must be an absolute path")
+		}
+		return expanded, filepath.Dir(expanded), nil
 	}
+	dir, err := defaultConfigDir()
 	if err != nil {
-		return nil, errors.New("could not open lancontrol config.yaml")
+		return "", "", nil
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
-	if err != nil || len(data) > maxConfigBytes {
-		return nil, errors.New("could not read lancontrol config.yaml or it exceeds 1 MiB")
-	}
-	doc, err := decode(data)
+	return filepath.Join(dir, "config.yaml"), dir, nil
+}
+
+func load() (*source, error) {
+	cfgPath, cfgDir, err := resolveConfigPath()
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range doc.Devices {
-		if row.Password != "" && (!encrypted(row.Password) || doc.SOPS == nil) {
-			return nil, errors.New("password fields in lancontrol config.yaml must be encrypted with sops")
+	src := &source{path: cfgPath, configDir: cfgDir}
+
+	if cfgPath != "" {
+		file, err := os.Open(cfgPath)
+		if err == nil {
+			rawCfg, readErr := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+			file.Close()
+			if readErr != nil || len(rawCfg) > maxConfigBytes {
+				return nil, errors.New("could not read lancontrol config.yaml or it exceeds 1 MiB")
+			}
+			doc, decErr := decodeConfigDocument(rawCfg)
+			if decErr != nil {
+				return nil, decErr
+			}
+			src.document = doc
+			src.data = rawCfg
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("could not open lancontrol config.yaml")
 		}
 	}
-	return &source{document: doc, path: path, data: data}, nil
+
+	// Determine inventory path: LANCONTROL_INVENTORY > config.yaml inventory > sibling `inventory`.
+	invPath := ""
+	explicitInv := false
+	if envInv := strings.TrimSpace(os.Getenv("LANCONTROL_INVENTORY")); envInv != "" {
+		invPath = expandPath(envInv, "")
+		if !filepath.IsAbs(invPath) {
+			return nil, errors.New("LANCONTROL_INVENTORY must be an absolute path")
+		}
+		explicitInv = true
+	} else if src.Inventory != "" {
+		invPath = expandPath(src.Inventory, cfgDir)
+		explicitInv = true
+	} else if cfgDir != "" {
+		invPath = filepath.Join(cfgDir, "inventory")
+	}
+
+	if invPath != "" {
+		sshInv, invErr := loadSSHInventory(invPath, src.Auth)
+		if invErr == nil {
+			src.sshInv = sshInv
+			return src, nil
+		}
+		if explicitInv || !errors.Is(invErr, os.ErrNotExist) {
+			return nil, invErr
+		}
+	}
+
+	// Legacy single-file fallback: devices: embedded inside config.yaml.
+	if src.Devices != nil {
+		for _, row := range src.Devices {
+			if row.Password != "" && (!encrypted(row.Password) || src.SOPS == nil) {
+				return nil, errors.New("password fields in lancontrol config.yaml must be encrypted with sops")
+			}
+		}
+	}
+
+	return src, nil
 }
 
-func decode(data []byte) (document, error) {
+func decodeConfigDocument(data []byte) (document, error) {
 	var doc document
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&doc); err != nil || doc.Devices == nil {
+	if err := decoder.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return document{}, nil
+		}
 		return document{}, errConfig
 	}
 	var extra yaml.Node
@@ -231,25 +346,43 @@ func decode(data []byte) (document, error) {
 		return document{}, errConfig
 	}
 	if path := doc.FirmwareBackupDirectory; path != "" &&
-		(!filepath.IsAbs(path) || strings.ContainsFunc(path, unicode.IsControl)) {
+		(!filepath.IsAbs(expandPath(path, "")) || strings.ContainsFunc(path, unicode.IsControl)) {
 		return document{}, errors.New("firmware_backup_directory in lancontrol config.yaml must be an absolute path without control characters")
 	}
-	for name, row := range doc.Devices {
-		if !aliasName.MatchString(name) || !validHost(row.Host) || strings.ContainsFunc(row.Username, unsafeCharacter) ||
-			strings.ContainsFunc(row.Vendor, unsafeHintCharacter) || strings.ContainsFunc(row.Model, unsafeHintCharacter) ||
-			(row.Type != "" && row.Types != nil) {
-			return document{}, errConfig
+	if doc.Inventory != "" && strings.ContainsFunc(doc.Inventory, unicode.IsControl) {
+		return document{}, errors.New("inventory path in lancontrol config.yaml must not contain control characters")
+	}
+	for name, prof := range doc.Auth {
+		if err := validateAuthProfile(name, prof); err != nil {
+			return document{}, err
 		}
-		if row.Type != "" {
-			row.Types = []string{row.Type}
-		}
-		slices.Sort(row.Types)
-		for i, kind := range row.Types {
-			if !aliasName.MatchString(kind) || (i > 0 && row.Types[i-1] == kind) {
+	}
+	if doc.Devices != nil {
+		for name, row := range doc.Devices {
+			if !aliasName.MatchString(name) || !validHost(row.Host) || strings.ContainsFunc(row.Username, unsafeCharacter) ||
+				strings.ContainsFunc(row.Vendor, unsafeHintCharacter) || strings.ContainsFunc(row.Model, unsafeHintCharacter) ||
+				(row.Type != "" && row.Types != nil) {
 				return document{}, errConfig
 			}
+			if row.Type != "" {
+				row.Types = []string{row.Type}
+			}
+			slices.Sort(row.Types)
+			for i, kind := range row.Types {
+				if !aliasName.MatchString(kind) || (i > 0 && row.Types[i-1] == kind) {
+					return document{}, errConfig
+				}
+			}
+			doc.Devices[name] = row
 		}
-		doc.Devices[name] = row
+	}
+	return doc, nil
+}
+
+func decodeLegacyDocument(data []byte) (document, error) {
+	doc, err := decodeConfigDocument(data)
+	if err != nil || doc.Devices == nil {
+		return document{}, errConfig
 	}
 	return doc, nil
 }

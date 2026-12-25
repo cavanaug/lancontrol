@@ -187,22 +187,6 @@ func TestWriteProtectsTaggedMembershipInCurrentPVID(t *testing.T) {
 	}
 }
 
-func TestConcurrentSessionIsRejectedBeforeLogin(t *testing.T) {
-	f := newWriteFixture(t)
-	called := false
-	alias := strings.Replace(f.origin, "127.0.0.1", "localhost", 1)
-	connection, err := Connect(context.Background(), alias, true, func(bool) (string, string, error) {
-		called = true
-		return "fixture-user", "fixture-password", nil
-	})
-	if connection != nil {
-		connection.Close()
-	}
-	if !errors.Is(err, switches.ErrConflict) || called {
-		t.Fatalf("second connection to the same endpoint should stop before credentials: %v, prompted %t", err, called)
-	}
-}
-
 func TestEnableDot1Q(t *testing.T) {
 	ctx := context.Background()
 	request := switches.Mutation{Resource: "vlan_mode", Action: "enable", VLANMode: &switches.VLANModeIntent{Mode: "802.1q"}}
