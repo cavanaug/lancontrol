@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/changeset"
@@ -157,16 +158,29 @@ func (d *device) planVLANChangeSetStep(ctx context.Context, before vlanWriteStat
 	if intent == nil || intent.ID < 1 || intent.ID > 4093 {
 		return vlanChangeSetStep{}, switches.ErrInvalidRequest
 	}
-	if err := intent.CheckBaseline(before.vlans[intent.ID].value); err != nil {
+	row := before.vlans[intent.ID]
+	if err := intent.CheckBaseline(row.value); err != nil {
 		return vlanChangeSetStep{}, err
+	}
+	change := vlanChangeSetStep{vid: intent.ID, preview: changeset.Step{
+		Step: op.Step, Status: "unchanged", Before: before.result(intent.ID), After: before.result(intent.ID),
+	}}
+	// Copy resolves the exported default VLAN stanza as an update. Only the
+	// observed VLAN 1/default-type row can be compared here; all other cases
+	// still go through the normal writer's protection checks.
+	const defaultVLANKind = 1
+	if op.Mutation.Action == "update" && intent.ID == 1 && row.kind == defaultVLANKind &&
+		(intent.Name != nil || intent.Tagged != nil || intent.Untagged != nil) &&
+		(intent.Name == nil || (*intent.Name != "" && *intent.Name == row.value.Name)) &&
+		matchesSpecifiedMembership(intent.Tagged, row.value.Tagged) &&
+		matchesSpecifiedMembership(intent.Untagged, row.value.Untagged) {
+		return change, nil
 	}
 	native, affected, err := d.planVLANWrite(before, op.Mutation.Action, *intent)
 	if err != nil {
 		return vlanChangeSetStep{}, err
 	}
-
-	change := vlanChangeSetStep{vid: intent.ID, native: native, affected: affected}
-	change.preview = changeset.Step{Step: op.Step, Status: "unchanged", Before: before.result(intent.ID), After: before.result(intent.ID)}
+	change.native, change.affected = native, affected
 	if len(native) == 0 {
 		return change, nil
 	}
@@ -182,6 +196,10 @@ func (d *device) planVLANChangeSetStep(ctx context.Context, before vlanWriteStat
 	// responses through the same save routine used by the explicit save handler.
 	change.preview.Warnings = []string{vlanAutosaveWarning}
 	return change, nil
+}
+
+func matchesSpecifiedMembership(want *[]string, current []string) bool {
+	return want == nil || slices.Equal(slices.Sorted(slices.Values(*want)), slices.Sorted(slices.Values(current)))
 }
 
 func (d *device) applyVLANChangeSetStep(ctx context.Context, current vlanWriteState, token string,

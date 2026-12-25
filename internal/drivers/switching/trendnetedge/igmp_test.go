@@ -59,6 +59,13 @@ func TestStockLogicalPorts(t *testing.T) {
 			if lagErr != nil || !slices.Equal(lagIDs, test.wantLAG) {
 				t.Errorf("LAG IDs = %v, %v; want %v", lagIDs, lagErr, test.wantLAG)
 			}
+			if test.enabled == 0 {
+				configured, err := c.ConfiguredLAG.ConfiguredLAGs(t.Context())
+				if err != nil || len(configured) != 1 || configured[0].ID != "po1" ||
+					configured[0].Mode != "disabled" || !slices.Equal(configured[0].Members, []string{"4", "5"}) {
+					t.Errorf("disabled trunk configuration lost its member ports: %+v, %v", configured, err)
+				}
+			}
 			if igmpErr != nil || !slices.Equal(igmpPorts, test.wantIGMP) {
 				t.Errorf("IGMP ports = %v, %v; want %v", igmpPorts, igmpErr, test.wantIGMP)
 			}

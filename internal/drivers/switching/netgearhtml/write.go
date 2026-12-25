@@ -13,6 +13,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 type writeState struct {
@@ -23,6 +24,10 @@ type writeState struct {
 }
 
 func (d *device) readWriteState(ctx context.Context) (writeState, error) {
+	return d.readWriteStateWithMirror(ctx, nil)
+}
+
+func (d *device) readWriteStateWithMirror(ctx context.Context, mirror *switches.MirrorSession) (writeState, error) {
 	page, err := d.page(ctx, "/ipConfiguration.html", loginPath, nil)
 	if err != nil {
 		return writeState{}, err
@@ -44,7 +49,7 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 	if err != nil {
 		return writeState{}, err
 	}
-	vlans, err := d.vlans(ctx, ports, status)
+	vlans, err := d.vlans(ctx, ports, status, mirror)
 	if err != nil {
 		return writeState{}, err
 	}
@@ -119,8 +124,41 @@ func lockWrite(serial string) (*flock.Flock, error) {
 	return lock, nil
 }
 
+func (d *device) beginQualifiedConfiguration(ctx context.Context, apply bool) (func(), error) {
+	if d.verifiedOnly || webmgmt.VerifiedOnly(ctx) || d.identity.Boot != rebootBootloader || d.serial == "" {
+		return nil, switches.ErrUnsupported
+	}
+	unlock := func() {}
+	if apply {
+		lock, err := lockWrite(d.serial)
+		if err != nil {
+			return nil, err
+		}
+		unlock = func() { lock.Close() }
+	}
+	if err := d.checkQualifiedConfigurationIdentity(ctx); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+func (d *device) checkQualifiedConfigurationIdentity(ctx context.Context) error {
+	page, err := d.page(ctx, identityPath, loginPath, nil)
+	if err != nil {
+		return err
+	}
+	id, ok := qualifiedIdentity(page)
+	if !ok || id != d.identity || systemSerial(page) != d.serial {
+		return fmt.Errorf("%w: NETGEAR authenticated chassis or firmware changed", switches.ErrConflict)
+	}
+	return nil
+}
+
 func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
 	switch request.Resource {
+	case "syslog":
+		return d.mutateSyslog(ctx, request, apply)
 	case "vlan":
 		if request.VLAN == nil || request.VLAN.ID < 1 || request.VLAN.ID > 4093 {
 			return switches.Result{}, switches.ErrInvalidRequest

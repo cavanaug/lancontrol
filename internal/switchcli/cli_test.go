@@ -346,6 +346,35 @@ func TestEOSSessionStagesAndCommitsFromConfigurationMode(t *testing.T) {
 	}
 }
 
+func TestShellRejectsUntaggedPortsCommand(t *testing.T) {
+	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
+	for _, mode := range []string{"configure session", "configure terminal"} {
+		t.Run(mode, func(t *testing.T) {
+			var out bytes.Buffer
+			c := console{out: &out}
+			defer c.disconnect()
+			for _, command := range []string{"connect " + target, mode, "vlan 30"} {
+				if err := c.execute(t.Context(), strings.Fields(command)); err != nil {
+					t.Fatalf("%s: %v", command, err)
+				}
+			}
+			err := c.execute(t.Context(), strings.Fields("untagged ports 1/0/7,1/0/8"))
+			if err == nil || !strings.HasPrefix(err.Error(), "unknown command") || c.pending() {
+				t.Errorf("expected an unknown command with no pending edit; got %v", err)
+			}
+			for _, command := range c.completionCommands() {
+				if strings.HasPrefix(command, "untagged ports") {
+					t.Errorf("completion still offers %q", command)
+				}
+			}
+		})
+	}
+}
+
 func TestConfigureTerminalAppliesEachCommandToRunningState(t *testing.T) {
 	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
 	if err != nil {
@@ -462,9 +491,9 @@ func TestConsoleUsesOnlyDriverCapabilities(t *testing.T) {
 		{"?", []string{"Ports & VLANs", "show vlan", "show capabilities all"}, []string{"show interfaces counters", "Topology", "Availability"}},
 		{"show capabilities", []string{"Ports & VLANs", "show vlan", "show capabilities all", "READ-ONLY"}, []string{"show interfaces counters", "Topology", "Availability"}},
 		{"show capabilities all", []string{
-			"Ports & VLANs", "Topology", "show vlan", "show interfaces counters", "Availability", "Unavailable", "READ-ONLY",
+			"Ports & VLANs", "Topology", "show vlan", "show interfaces counters", "Availability", "Unknown", "READ-ONLY",
 			"Configure VLANs", "Enable/disable RSTP", "Enable/disable BPDU passthrough", "Preview management IPv4 changes",
-		}, []string{"configuration edits", "disablement"}},
+		}, []string{"Unavailable", "Not-Implemented", "configuration edits", "disablement"}},
 		{"show vlan brief", []string{"Fixture"}, nil},
 	} {
 		t.Run(tc.command, func(t *testing.T) {

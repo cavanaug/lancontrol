@@ -42,6 +42,7 @@ type device struct {
 	rebootStatus  nativeRebootStatus
 	rebootEnabled bool
 	authenticated bool
+	verifiedOnly  bool
 	lagDraft      bool
 	closeOnce     sync.Once
 }
@@ -60,13 +61,34 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		d.Close()
 		return nil, err
 	}
-	d.lagDraft = !webmgmt.VerifiedOnly(ctx)
+	d.verifiedOnly = webmgmt.VerifiedOnly(ctx)
+	d.lagDraft = !d.verifiedOnly
 	conn := &switches.Connection{
 		Session: d, Family: family, Services: switches.Services{
 			VLAN: d, PortVLAN: d, Status: d, Inventory: d, VLANWrite: d, InterfaceWrite: d,
 			LLDP: d, Counters: d, TrafficCounters: d, STP: d, IGMP: d, IGMPConfigRead: d, IGMPGroupsRead: d,
 			MAC: d, ManagementIPv4Read: d, SystemInfoRead: d, NTPRead: d,
 		},
+	}
+	if d.identity.Boot == rebootBootloader {
+		conn.MirroringRead = d
+		conn.SyslogRead = d
+		conn.FirmwareFeatures = switches.FirmwareMirroring | switches.FirmwareQoS |
+			switches.FirmwarePortQoS | switches.FirmwareDHCPSnooping | switches.FirmwareLLDPLocal |
+			switches.FirmwareLLDPConfig | switches.FirmwareStormControl | switches.FirmwareSyslog |
+			switches.FirmwareLAGConfig | switches.FirmwareIGMPConfig | switches.FirmwareImageBoot | switches.FirmwareLoopConfig |
+			switches.FirmwareCableTest
+		if !d.verifiedOnly && d.serial != "" {
+			conn.CableTest = d
+			conn.MirroringWrite = d
+		}
+	}
+	if d.identity.Boot == keepAliveBoot {
+		conn.Loop, conn.LoopConfigRead = d, d
+		conn.LoopPortsRead = d
+		if !d.verifiedOnly && d.serial != "" {
+			conn.LoopConfigWrite = d
+		}
 	}
 	if d.lagDraft {
 		conn.Services.LAG = d
@@ -76,6 +98,10 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if !webmgmt.VerifiedOnly(ctx) {
 		// This exact profile's multi-resource write path is fixture-qualified.
 		conn.ChangeSet = d
+		conn.ConfigCopyWrites = switches.CopyVLANMembership | switches.CopyPortPVID | switches.CopyPortDescription | switches.CopyPortAdmin
+		if conn.SyslogRead != nil && d.serial != "" {
+			conn.SyslogWrite = d
+		}
 		if d.identity.Boot == ntpWriteBootloader {
 			conn.NTPWrite = d
 		}

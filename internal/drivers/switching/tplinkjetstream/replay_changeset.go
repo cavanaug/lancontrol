@@ -80,6 +80,10 @@ func detachReplayValue(value any) any {
 		vlan.Untagged = slices.Clone(vlan.Untagged)
 		return vlan
 	}
+	if trunk, ok := value.(switches.TrunkVLAN); ok {
+		trunk.Allowed = slices.Clone(trunk.Allowed)
+		return trunk
+	}
 	return value
 }
 
@@ -158,6 +162,12 @@ func (s snapshotState) replayValue(mutation switches.Mutation) any {
 	if mutation.Resource == "interface" {
 		port := mutation.Interface.Port
 		return s.ports[port].iface(port)
+	}
+	if mutation.Resource == "trunk_vlan" {
+		if trunk, ok := s.eosTrunk(mutation.TrunkVLAN.Port); ok {
+			return trunk
+		}
+		return nil
 	}
 	if vlan, ok := s.vlans[mutation.VLAN.ID]; ok {
 		return vlan

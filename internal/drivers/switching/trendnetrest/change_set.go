@@ -21,33 +21,74 @@ func (d *device) supportsChangeSet() bool {
 	return d.writeUI && d.layer2DraftWrites && d.mac != ""
 }
 
-func (d *device) changeSet() changeset.Projected[switches.Mutation, writeState, writeStep] {
+func (d *device) changeSet(ops []changeset.Operation[switches.Mutation]) changeset.Projected[switches.Mutation, writeState, writeStep] {
+	validate := func(state writeState) error {
+		for _, op := range ops {
+			if access := op.Mutation.AccessVLAN; access != nil {
+				if err := state.checkMembershipViews(access.Port); err != nil {
+					return err
+				}
+				if !state.isAccessPort(access.Port) || state.ports[access.Port].PVID != access.VLAN {
+					return fmt.Errorf("%w: final configuration would invalidate the access VLAN on port %s", switches.ErrConflict, access.Port)
+				}
+			}
+		}
+		return nil
+	}
 	return changeset.Projected[switches.Mutation, writeState, writeStep]{
 		Plan: func(before writeState, op changeset.Operation[switches.Mutation]) ([]writeStep, func(writeState) any, error) {
-			intent := op.Mutation.Interface
-			if op.Force || intent != nil && (intent.Force ||
-				d.profile.portNumber(intent.Port) > d.profile.physicalPorts) {
+			req := op.Mutation
+			if op.Force || req.Interface != nil && req.Interface.Force {
 				return nil, nil, switches.ErrUnsupported
 			}
-			steps, value, _, err := d.planConfigWrite(before, op.Mutation)
+			if intent := req.Interface; intent != nil && d.profile.portNumber(intent.Port) > d.profile.physicalPorts {
+				if req.Resource != "interface" || req.Action != "update" {
+					return nil, nil, switches.ErrUnsupported
+				}
+				value, err := before.planLogicalPortNoop(*intent)
+				return nil, value, err
+			}
+			if req.Resource == "vlan" && req.Action == "update" && req.VLAN != nil && before.unchangedProtectedVLAN(*req.VLAN) {
+				id := req.VLAN.ID
+				if err := req.VLAN.CheckBaseline(before.vlans[id].VLAN); err != nil {
+					return nil, nil, err
+				}
+				return nil, func(state writeState) any { return state.vlans[id].VLAN }, nil
+			}
+			if req.Resource == "access_vlan" {
+				if !d.supportsAccessVLAN() {
+					return nil, nil, switches.ErrUnsupported
+				}
+				return before.planAccessVLAN(req)
+			}
+			if req.Resource == "lldp" {
+				return before.planLLDP(req)
+			}
+			steps, value, _, err := d.planConfigWrite(before, req)
 			return steps, value, err
 		},
-		Run:       d.runChangeSetSteps,
-		Verify:    d.verifyChangeSet,
+		Run:           d.runChangeSetSteps,
+		ValidateFinal: validate,
+		Verify: func(ctx context.Context, wanted writeState, steps []writeStep) error {
+			return d.verifyChangeSet(ctx, wanted, steps, validate)
+		},
 		Uncertain: switches.ErrApplyUncertain,
 	}
 }
 
-func (d *device) verifyChangeSet(ctx context.Context, wanted writeState, steps []writeStep) error {
+func (d *device) verifyChangeSet(ctx context.Context, wanted writeState, steps []writeStep, validate func(writeState) error) error {
 	if err := d.checkWriteIdentity(ctx); err != nil {
 		return err
 	}
-	actual, err := d.readWriteState(ctx)
+	actual, err := d.readChangeSetState(ctx, wanted.lldp != nil)
 	if err != nil {
 		return err
 	}
 	if !wanted.equalConfig(actual) {
 		return fmt.Errorf("TRENDnet running configuration differs from the final draft")
+	}
+	if err := validate(actual); err != nil {
+		return err
 	}
 	affected := make(map[string]bool)
 	for _, step := range steps {
@@ -102,20 +143,32 @@ func (d *device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation
 	if !d.supportsChangeSet() {
 		return changeset.Preview{}, switches.ErrUnsupported
 	}
+	return d.previewChangeSet(ctx, ops)
+}
+
+func (d *device) previewChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeset.Preview, error) {
 	if err := d.checkWriteIdentity(ctx); err != nil {
 		return changeset.Preview{}, err
 	}
-	before, err := d.readWriteState(ctx)
+	before, err := d.readChangeSetState(ctx, changeSetIncludesLLDP(ops))
 	if err != nil {
 		return changeset.Preview{}, err
 	}
-	return d.changeSet().Preview(ctx, before, ops, changeSetBaseline{d, before})
+	return d.changeSet(ops).Preview(ctx, before, ops, changeSetBaseline{d, before})
 }
 
 func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview) (changeset.Result, error) {
+	return d.CommitGuardedChangeSet(ctx, ops, preview, nil)
+}
+
+func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview, guard func(context.Context) error) (changeset.Result, error) {
 	if !d.supportsChangeSet() {
 		return changeset.Result{}, switches.ErrUnsupported
 	}
+	return d.commitChangeSet(ctx, ops, preview, guard)
+}
+
+func (d *device) commitChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview, guard func(context.Context) error) (changeset.Result, error) {
 	lock, err := lockApply(d.mac)
 	if err != nil {
 		return changeset.Result{}, err
@@ -124,7 +177,7 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 	if err := d.checkWriteIdentity(ctx); err != nil {
 		return changeset.Result{}, err
 	}
-	before, err := d.readWriteState(ctx)
+	before, err := d.readChangeSetState(ctx, changeSetIncludesLLDP(ops))
 	if err != nil {
 		return changeset.Result{}, err
 	}
@@ -134,5 +187,16 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 			return changeset.Result{}, fmt.Errorf("%w: TRENDnet REST change-set preview is stale", switches.ErrConflict)
 		}
 	}
-	return d.changeSet().Commit(ctx, before, ops)
+	if guard != nil {
+		if err := guard(ctx); err != nil {
+			return changeset.Result{}, err
+		}
+	}
+	return d.changeSet(ops).Commit(ctx, before, ops)
+}
+
+func changeSetIncludesLLDP(ops []changeset.Operation[switches.Mutation]) bool {
+	return slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		return op.Mutation.Resource == "lldp"
+	})
 }

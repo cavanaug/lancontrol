@@ -3,12 +3,19 @@ package switchcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/drivers/switching"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
@@ -147,6 +154,152 @@ func TestPhysicalMirrorDraftDoesNotMoveOtherDirections(t *testing.T) {
 	}
 }
 
+func TestPhysicalMirrorEditPreservesClearSemantics(t *testing.T) {
+	var out bytes.Buffer
+	device := &physicalConsoleFixture{mirroring: switches.MirrorSession{
+		ID: 1, Enabled: true, DestinationPort: "7", RXSourcePorts: []string{"2"},
+	}}
+	c := physicalConsole(device)
+	c.out = &out
+	c.device.Session = device
+	c.device.MirroringRetainsConfig = true
+	if handled, err := c.configurePhysical(t.Context(), strings.Fields("no monitor session 1")); !handled ||
+		!errors.Is(err, switches.ErrUnsupported) || !strings.Contains(err.Error(), "PATCH /mirror-sessions/{id}") {
+		t.Fatalf("clear: handled=%t, err=%v", handled, err)
+	}
+	if c.pending() || len(device.mirrorWrites) != 0 {
+		t.Fatal("rejected clear created a draft or dispatched a write")
+	}
+	for _, command := range c.configurationCommands() {
+		if strings.HasPrefix(command, "no monitor session") {
+			t.Fatalf("unsupported clear appeared in EOS completion: %q", command)
+		}
+	}
+	configurePhysicalForTest(t, c, "monitor session 1 destination 8")
+	if !c.pending() {
+		t.Fatal("destination edit did not create a mirror draft")
+	}
+	if err := c.showCapabilities(false, false); err != nil {
+		t.Fatal(err)
+	}
+	if text := out.String(); !strings.Contains(text, "Configure mirror sessions") || !strings.Contains(text, "show monitor session") {
+		t.Fatalf("unexpected mirror capabilities: %q", text)
+	}
+}
+
+func TestPhysicalMirrorRestagesIdenticalRetainedSession(t *testing.T) {
+	base := newAPITRENDnet(t)
+	base.lagDescriptions = map[int]string{}
+	var writes, readbacks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := func(data any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]int{"code": 0}, "result": data})
+		}
+		switch r.URL.Path {
+		case "/main.html":
+			_, _ = io.WriteString(w, `<script src="/static/js/app.d38fe595.gzip.js"></script><script>var chunks={"chunk-1d46bba2":"15b084f4"}</script>`)
+			return
+		case "/iss/specific/phyInfEntry.js":
+			ports := make([]map[string]any, 0, 28)
+			for port := 1; port <= 28; port++ {
+				media := "1"
+				if port > 24 {
+					media = "2"
+				}
+				ports = append(ports, map[string]any{
+					"phyInfIndex": port, "phyInfMediaType": media, "phyInfAdminStatus": "1",
+					"phyInfLinkStatus": "2", "phyInfportDescription": "",
+				})
+			}
+			reply(ports)
+			return
+		case "/iss/specific/rpc.js":
+			raw, err := io.ReadAll(r.Body)
+			form, formErr := url.ParseQuery(string(raw))
+			var rpc struct {
+				Method string
+				Params map[string]string
+			}
+			if err == nil && formErr == nil && form.Get("Gambit") == "fixture-session-token" && json.Unmarshal([]byte(form.Get("RPC")), &rpc) == nil {
+				switch rpc.Method + " " + rpc.Params["Template"] {
+				case "CommonGet sysMirror":
+					status := "2"
+					if writes.Load() != 0 {
+						status = "1"
+						readbacks.Add(1)
+					}
+					reply(map[string]string{
+						"mirrorStatus": status, "mirrorToPort": "7",
+						"mirrorIngressPortList": "08:00:00:00:00:00:00:00",
+						"mirrorEgressPortList":  "00:00:00:00:00:00:00:00",
+					})
+					return
+				case "CommonGet multiIfMainEntry":
+					reply([]map[string]string{{
+						"multiIfMainIndex": "1", "multiIfIpBindVlanId": "1", "multiL3VlanIfName": "System",
+						"multiIfMainRowStatus": "1", "multiIfMainAdminStatus": "1", "multiIfMainOperStatus": "1",
+					}})
+					return
+				case "CommonGet multiIfIpEntry":
+					reply([]map[string]string{{
+						"multiIfIpIndex": "1", "multiIfIpAddrAllocMethod": "1",
+						"multiIfIpAddr": "192.0.2.2", "multiIfIpSubnetMask": "255.255.255.0",
+					}})
+					return
+				case "CommonSet sysMirror":
+					if len(rpc.Params) != 2 || rpc.Params["mirrorStatus"] != "1" {
+						t.Errorf("unexpected mirror write: %v", rpc.Params)
+						http.Error(w, "invalid mirror update", http.StatusBadRequest)
+						return
+					}
+					writes.Add(1)
+					reply(nil)
+					return
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		base.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	conn, err := switching.Open(t.Context(), server.URL, switching.Options{AllowHTTP: true},
+		func(bool) (string, string, error) { return "fixture-user", "fixture-password", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var out bytes.Buffer
+	c := console{out: &out, device: conn}
+	execute := func(command string) {
+		t.Helper()
+		if err := c.execute(t.Context(), strings.Fields(command)); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	execute("configure session retained")
+	if err := c.execute(t.Context(), strings.Fields("no monitor session 1")); !errors.Is(err, switches.ErrUnsupported) {
+		t.Fatalf("retained session clear: %v", err)
+	}
+	execute("monitor session 1 source 5 rx")
+	execute("monitor session 1 destination 7")
+	execute("show session-config diffs")
+	if got := out.String(); !strings.Contains(got, "disabled; settings retained") ||
+		!strings.Contains(got, "+monitor session 1 source 5 rx\n") ||
+		!strings.Contains(got, "+monitor session 1 destination 7\n") {
+		t.Fatalf("reenabling the retained session did not produce a usable diff:\n%s", got)
+	}
+	execute("commit check")
+	if writes.Load() != 0 || base.writeCount() != 0 || !strings.Contains(out.String(), "Commit check passed.") {
+		t.Fatalf("native commit check: writes=%d, output=%s", writes.Load()+int32(base.writeCount()), &out)
+	}
+	execute("commit")
+	if writes.Load() != 1 || base.writeCount() != 0 || readbacks.Load() == 0 {
+		t.Fatalf("expected only a native enable and verified readback: writes=%d, readbacks=%d",
+			writes.Load()+int32(base.writeCount()), readbacks.Load())
+	}
+}
+
 func TestPhysicalPoEDraftRetainsProtectedConfiguration(t *testing.T) {
 	before := switches.PoEConfig{Port: "4", Enabled: true, PowerLimitMode: "manual", PowerLimitWatts: 17, Priority: 2, ScheduleProfile: "night"}
 	device := &physicalConsoleFixture{poe: switches.PoEPort{PoEConfig: before}}
@@ -207,6 +360,12 @@ type physicalConsoleFixture struct {
 	poeWrites    []switches.PoEIntent
 	applies      []bool
 }
+
+func (*physicalConsoleFixture) Identity() switches.Identity {
+	return switches.Identity{Model: "TEG-3284WS", Firmware: "1.00.003"}
+}
+
+func (*physicalConsoleFixture) Close() {}
 
 func physicalConsole(f *physicalConsoleFixture) *console {
 	return &console{configuring: true, device: &switches.Connection{Services: switches.Services{

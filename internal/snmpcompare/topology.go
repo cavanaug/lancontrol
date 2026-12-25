@@ -142,11 +142,11 @@ func (m *comparison) spanningTree(nb, ab map[string]int) {
 		return
 	}
 
-	if root, err := net.ParseMAC(first.RootBridgeID); err == nil && len(root) == 8 && [8]byte(root) != [8]byte{} {
-		finalRoot, _ := net.ParseMAC(last.RootBridgeID)
-		value := octets(string(root))
+	if root, ok := switches.ParseSTPBridgeID(first.RootBridgeID); ok {
+		finalRoot, finalOK := switches.ParseSTPBridgeID(last.RootBridgeID)
+		value := hex.EncodeToString(root[:])
 		m.value("dot1dStpDesignatedRoot", "", stpRootID, stpRootID, "OCTET STRING", &value,
-			last.Enabled && slices.Equal(root, finalRoot) && m.skew(stpRootID, stpRootID))
+			last.Enabled && finalOK && root == finalRoot && m.skew(stpRootID, stpRootID))
 	}
 	if cost := first.RootPathCost; cost != nil && *cost <= math.MaxInt32 {
 		value := strconv.FormatUint(uint64(*cost), 10)

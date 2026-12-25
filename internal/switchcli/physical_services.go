@@ -158,6 +158,9 @@ func (c *console) configurePhysical(ctx context.Context, words []string) (bool, 
 	if request.Mirror != nil && c.configMode != "" && c.configMode != "config" {
 		return true, errors.New("select global configuration mode for monitor session")
 	}
+	if err := c.checkMirrorClear(request.Mirror); err != nil {
+		return true, err
+	}
 	if current, ok := c.plan.(*settingsDraft); ok {
 		if patch, staged := request.Mirror, current.request.Mirror; patch != nil && staged != nil && patch.ID == staged.ID {
 			updateMirrorDraft(staged, patch)
@@ -178,6 +181,13 @@ func (c *console) configurePhysical(ctx context.Context, words []string) (bool, 
 		c.stagedTarget = ""
 	}
 	return true, err
+}
+
+func (c *console) checkMirrorClear(intent *switches.MirrorIntent) error {
+	if intent != nil && intent.Enabled != nil && !*intent.Enabled && c.device.MirroringRetainsConfig {
+		return fmt.Errorf("%w: this profile retains mirror settings when disabled; use PATCH /mirror-sessions/{id} with enabled=false", switches.ErrUnsupported)
+	}
+	return nil
 }
 
 func (c *console) stagePhysical(ctx context.Context, request switches.Mutation) error {
@@ -267,9 +277,16 @@ func overlayMirrorDraft(before switches.MirrorSession, intent *switches.MirrorIn
 
 func mirrorSessionLines(session switches.MirrorSession) []string {
 	prefix := fmt.Sprintf("monitor session %d", session.ID)
+	commandPrefix := prefix
 	var lines []string
+	if !session.Enabled && session.DestinationPort != "" && len(session.RXSourcePorts)+len(session.TXSourcePorts) != 0 {
+		// A complete disabled session retains its settings. They are not
+		// active commands until the session is enabled.
+		commandPrefix = "! " + prefix
+		lines = append(lines, commandPrefix+" disabled; settings retained")
+	}
 	if session.DestinationPort != "" {
-		lines = append(lines, prefix+" destination "+sessionDisplayValue(session.DestinationPort))
+		lines = append(lines, commandPrefix+" destination "+sessionDisplayValue(session.DestinationPort))
 		if session.DestinationIngress {
 			lines = append(lines, "! "+prefix+" destination ingress enabled")
 		}
@@ -280,7 +297,7 @@ func mirrorSessionLines(session switches.MirrorSession) []string {
 	}{{"rx", session.RXSourcePorts}, {"tx", session.TXSourcePorts}} {
 		if len(source.ports) != 0 {
 			ports := slices.Sorted(slices.Values(source.ports))
-			lines = append(lines, prefix+" source "+sessionDisplayValue(strings.Join(ports, ","))+" "+source.direction)
+			lines = append(lines, commandPrefix+" source "+sessionDisplayValue(strings.Join(ports, ","))+" "+source.direction)
 		}
 	}
 	if len(lines) == 0 {

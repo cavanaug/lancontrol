@@ -22,6 +22,7 @@ type syslogChangeSetIntent struct {
 	step   int
 	action string
 	host   string
+	port   int // Zero means the intent leaves the native port unspecified.
 }
 
 type syslogChangeSetPlan struct {
@@ -101,7 +102,11 @@ func (d *device) planSyslogChangeSet(ctx context.Context, ops []changeset.Operat
 		if err := request.Syslog.Validate(request.Action); err != nil {
 			return plan, i, fmt.Errorf("step %d: %w", op.Step, err)
 		}
-		plan.baseline.draft[i] = syslogChangeSetIntent{step: op.Step, action: request.Action, host: request.Syslog.Host}
+		intent := syslogChangeSetIntent{step: op.Step, action: request.Action, host: request.Syslog.Host}
+		if request.Syslog.Port != nil {
+			intent.port = *request.Syslog.Port
+		}
+		plan.baseline.draft[i] = intent
 	}
 	replacing := len(ops) == 2
 	if replacing {

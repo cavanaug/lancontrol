@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	dataLiteral = regexp.MustCompile(`^(?:\{(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'{}])*\}|[0-9]+)\s*;`)
+	dataLiteral = regexp.MustCompile(`^(\{(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"'{}])*\}|\[[\s0-9,-]*\]|[0-9]+)(?:\s*;|[ \t\r]*\n\s*var\b|\s*$)`)
 	dataToken   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*\s*:|0[xX][0-9A-Fa-f]+|,\s*[\]}]|\bnull\b`)
 )
 
@@ -29,6 +29,10 @@ func (d *device) readData(ctx context.Context, path, name string, out any) error
 	if err != nil {
 		return fmt.Errorf("could not parse TP-Link %s page", path)
 	}
+	return parsePageData(document, path, name, out)
+}
+
+func parsePageData(document *goquery.Document, path, name string, out any) error {
 	declaration := regexp.MustCompile(`(?m)(?:^|;)\s*var\s+` + regexp.QuoteMeta(name) + `\s*=\s*`)
 	var literal string
 	declarations := 0
@@ -36,7 +40,9 @@ func (d *device) readData(ctx context.Context, path, name string, out any) error
 		source := script.Text()
 		for _, index := range declaration.FindAllStringIndex(source, -1) {
 			declarations++
-			literal = dataLiteral.FindString(source[index[1]:])
+			if match := dataLiteral.FindStringSubmatch(source[index[1]:]); match != nil {
+				literal = match[1]
+			}
 		}
 	})
 	if declarations != 1 || literal == "" {
@@ -44,7 +50,7 @@ func (d *device) readData(ctx context.Context, path, name string, out any) error
 	}
 	keys := make(map[string]bool)
 	invalid := false
-	normalized := dataToken.ReplaceAllStringFunc(strings.TrimSuffix(literal, ";"), func(token string) string {
+	normalized := dataToken.ReplaceAllStringFunc(literal, func(token string) string {
 		switch {
 		case strings.HasPrefix(token, `"`):
 			return token

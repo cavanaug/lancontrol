@@ -1,6 +1,7 @@
 package switchcli
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -132,20 +133,57 @@ state:1, portNum:8, count:1, vids:[42], names:["Lab, west"], tagMbrs:[%s], untag
 			if logins.Load() != tc.wantLogins || logouts.Load() != tc.wantLogouts {
 				t.Fatalf("logins %d, logouts %d; want %d, %d", logins.Load(), logouts.Load(), tc.wantLogins, tc.wantLogouts)
 			}
+			if tc.name == "qualified" {
+				var out, stderr bytes.Buffer
+				args := []string{"command", "--host", server.URL, "--username", "admin", "show", "capabilities", "all"}
+				if err := run(t.Context(), args, nil, &out, &stderr); err != nil {
+					t.Fatalf("show capabilities all: %v (%s)", err, &stderr)
+				}
+				status := make(map[string]string)
+				for line := range strings.SplitSeq(out.String(), "\n") {
+					if command, availability, ok := strings.Cut(strings.TrimSpace(line), "  "); ok {
+						status[command] = strings.TrimSpace(availability)
+					}
+				}
+				for command, want := range map[string]string{
+					"show ntp":        "Unavailable",
+					"show ntp status": "Unavailable",
+					"[no] ntp server HOST (configure session)": "Unavailable",
+					"show lldp neighbors":                      "Unknown",
+					"show monitor session":                     "Available (?)",
+					"show qos configuration":                   "Not-Implemented",
+					"show qos interfaces":                      "Not-Implemented",
+					"show storm-control":                       "Not-Implemented",
+					"write memory --apply":                     "Not-Implemented",
+					"reload --apply":                           "Not-Implemented",
+					"clear counters":                           "",
+					"show interfaces status":                   "Available (v0.2.1)",
+					"Apply management IPv4 changes":            "Available (v0.4.7)",
+				} {
+					if status[command] != want {
+						t.Errorf("%s: got %q, want %q", command, status[command], want)
+					}
+				}
+			}
 		})
 	}
 }
 
 func TestCommandCreateVLANWithMembers(t *testing.T) {
-	request, err := parseCommandMutation(strings.Fields("vlan create 42 Lab with untagged ports 2,4-5"))
+	request, err := parseCommandMutation(strings.Fields("vlan create 42 Lab with tagged ports 2,4-5"))
 	if err != nil || request.Action != "create" || request.VLAN == nil || request.VLAN.ID != 42 ||
 		request.VLAN.Name == nil || *request.VLAN.Name != "Lab" ||
-		request.VLAN.Untagged == nil || !reflect.DeepEqual(*request.VLAN.Untagged, []string{"2", "4", "5"}) {
+		request.VLAN.Tagged == nil || !reflect.DeepEqual(*request.VLAN.Tagged, []string{"2", "4", "5"}) {
 		t.Fatalf("unexpected create intent: %+v, %v", request.VLAN, err)
 	}
-	for _, command := range []string{"vlan create 42 Lab with", "vlan create 42 Lab with tagged"} {
+	for _, command := range []string{
+		"vlan create 42 Lab with",
+		"vlan create 42 Lab with tagged",
+		"vlan create 42 Lab with untagged ports 2,4-5",
+		"vlan 42 untagged ports none",
+	} {
 		if _, err := parseCommandMutation(strings.Fields(command)); err == nil {
-			t.Fatalf("incomplete membership clause parsed as a name: %q", command)
+			t.Errorf("accepted unsupported VLAN command: %q", command)
 		}
 	}
 }

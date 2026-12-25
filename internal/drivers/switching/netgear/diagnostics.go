@@ -167,9 +167,8 @@ type loopProtectionState struct {
 	Admin    *int
 	Interval *int `json:"txInterval"`
 	Recovery *int `json:"disableTimer"`
-	Ports    []struct {
-		Status *int
-	}
+	Receive  *int `json:"rxPdu"`
+	Ports    []loopProtectionPort
 }
 
 func (d *device) readLoopProtection(ctx context.Context) (loopProtectionState, error) {

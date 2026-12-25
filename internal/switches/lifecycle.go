@@ -2,6 +2,17 @@ package switches
 
 import "context"
 
+// StartupConfigReader reads qualified settings from the selected next-boot
+// configuration independently of running state.
+type StartupConfigReader interface {
+	StartupConfig(context.Context) (StartupConfiguration, error)
+}
+
+type StartupConfiguration struct {
+	Slot  string // Empty when the device has one startup configuration.
+	VLANs []VLAN // The qualified VLAN scope, which may be physical-only.
+}
+
 // StartupSaver persists running configuration and verifies the selected
 // next-boot configuration. The result names the settings verified by readback.
 type StartupSaver interface {

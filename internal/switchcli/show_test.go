@@ -162,7 +162,7 @@ func TestConsoleShowsBPDUPassthroughWhenSupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(out.String(), "\n") {
-		if strings.Join(strings.Fields(line), " ") == command+" Available" {
+		if strings.Join(strings.Fields(line), " ") == command+" Available (?)" {
 			return
 		}
 	}

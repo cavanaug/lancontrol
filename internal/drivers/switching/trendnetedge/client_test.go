@@ -21,38 +21,41 @@ var md=CryptoJS.MD5(Password);submitForm(document.fmLog,"login.cgi");</script>
 <form name="fmLog"><input type="hidden" id="pass" name="pass"></form>`
 
 type fixture struct {
-	mu              sync.Mutex
-	model           string
-	firmware        string
-	portCount       int
-	ipv4            string
-	pvids           []int
-	member10        string
-	member20        string
-	vlan20          string
-	admin           int
-	link            int
-	trunkCount      int
-	trunkEnabled    int
-	trunkList       string
-	trunkFallback   bool
-	diagnostics     map[string]string
-	fdbPages        []string
-	fdbPage         int
-	malformedPorts  bool
-	noLogin         bool
-	ignoreWrite     bool
-	otherChange     bool
-	trunkAfterWrite string
-	writes          int
-	logins          int
-	logouts         int
+	mu                 sync.Mutex
+	model              string
+	firmware           string
+	boot               string
+	loopFirstDown      bool
+	portCount          int
+	ipv4               string
+	pvids              []int
+	member10           string
+	member20           string
+	vlan20             string
+	admin              int
+	link               int
+	trunkCount         int
+	trunkEnabled       int
+	trunkList          string
+	trunkFallback      bool
+	diagnostics        map[string]string
+	fdbPages           []string
+	fdbPage            int
+	malformedPorts     bool
+	noLogin            bool
+	ignoreWrite        bool
+	otherChange        bool
+	trunkAfterWrite    string
+	mirrorAfterDisable string
+	writes             int
+	logins             int
+	logouts            int
 }
 
 func newFixture(t *testing.T, portCount int) (*fixture, string) {
 	t.Helper()
 	f := &fixture{
-		model: fmt.Sprintf("TEG-S%d0ES", portCount), firmware: "1.01.020", portCount: portCount,
+		model: fmt.Sprintf("TEG-S%d0ES", portCount), firmware: "1.01.020", boot: "1.00.004", portCount: portCount,
 		pvids:      append([]int{1, 1, 1, 1, 10}, slices.Repeat([]int{1}, portCount-5)...),
 		member10:   "0000U" + strings.Repeat("0", portCount-5),
 		trunkCount: 1, trunkEnabled: 1, trunkList: fmt.Sprintf("['%s']", strings.Repeat("0", portCount)), admin: 1,
@@ -92,7 +95,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		if auth {
 			version = f.firmware
 		}
-		fmt.Fprintf(w, "var g_SwitchInfo=['%s','%s','1.00.004'];\nvar g_SavedFlag=0;", f.model, version)
+		fmt.Fprintf(w, "var g_SwitchInfo=['%s','%s','%s'];\nvar g_SavedFlag=0;", f.model, version, f.boot)
 		return
 	case r.Method == "POST" && r.URL.Path == "/cgi/login.cgi":
 		f.logins++
@@ -132,6 +135,9 @@ var ds_SysInfo=['fixture','sample','',36000,''];`, f.ipv4)
 			rows[i] = "[0,1,0,0,1]"
 		}
 		rows[0] = "[2,1,0,5,1]"
+		if f.loopFirstDown {
+			rows[0] = "[0,1,0,0,1]"
+		}
 		speed := 0
 		if f.link == 2 {
 			speed = 5
@@ -197,6 +203,21 @@ var ds_SysInfo=['fixture','sample','',36000,''];`, f.ipv4)
 		if f.trunkAfterWrite != "" {
 			f.trunkList = f.trunkAfterWrite
 		}
+	case "POST /cgi/lbdpersys.cgi":
+		f.writes++
+		_ = r.ParseForm()
+		enable := r.FormValue("lbdStatus")
+		if (enable == "1" && r.PostForm.Encode() != "lbdInterval=5&lbdRecoverTime=60&lbdStatus=1") ||
+			(enable == "0" && r.PostForm.Encode() != "lbdStatus=0") || (enable != "0" && enable != "1") {
+			http.Error(w, "wrong loop global form", http.StatusBadRequest)
+			return
+		}
+		if !f.ignoreWrite {
+			f.diagnostics["/DS/LBD.js"] = strings.Replace(f.diagnostics["/DS/LBD.js"], "ds_LBDEn="+strconv.Itoa(1-int(enable[0]-'0')), "ds_LBDEn="+enable, 1)
+		}
+		if f.otherChange {
+			f.admin = 0
+		}
 	case "POST /cgi/PortMirroring.cgi":
 		f.writes++
 		_ = r.ParseForm()
@@ -210,6 +231,13 @@ var ds_SysInfo=['fixture','sample','',36000,''];`, f.ipv4)
 			}
 		case "SrcLst=&cEn=0&sMode=2&sTagP=5":
 			f.diagnostics["/DS/Mirror.js"] = "var ds_MirrorEn=0; var ds_MirrTag=5; var ds_MirrSrc='00110';"
+			if f.mirrorAfterDisable != "" {
+				f.diagnostics["/DS/Mirror.js"] = f.mirrorAfterDisable
+			}
+		case "SrcLst=00110000&cEn=1&sMode=2&sTagP=8":
+			f.diagnostics["/DS/Mirror.js"] = "var ds_MirrorEn=3; var ds_MirrTag=8; var ds_MirrSrc='00110000';"
+		case "SrcLst=&cEn=0&sMode=2&sTagP=8":
+			f.diagnostics["/DS/Mirror.js"] = "var ds_MirrorEn=0; var ds_MirrTag=8; var ds_MirrSrc='00110000';"
 		default:
 			http.Error(w, "wrong mirror settings form", http.StatusBadRequest)
 		}
@@ -314,6 +342,29 @@ func TestReadsExactStockProfiles(t *testing.T) {
 			defer f.mu.Unlock()
 			if f.logouts != 1 {
 				t.Errorf("logout count = %d", f.logouts)
+			}
+		})
+	}
+}
+
+func TestStockProfilesDoNotExposeRemoteSyslog(t *testing.T) {
+	for _, ports := range []int{5, 8} {
+		t.Run(strconv.Itoa(ports), func(t *testing.T) {
+			f, target := newFixture(t, ports)
+			conn := openFixture(t, target)
+			if conn.FirmwareLimitations&switches.FirmwareSyslog == 0 || conn.SyslogRead != nil || conn.SyslogWrite != nil {
+				t.Fatal("stock menu has no remote syslog collector")
+			}
+			request := switches.Mutation{Resource: "syslog", Action: "create", Syslog: &switches.SyslogIntent{Host: "192.0.2.10"}}
+			for _, apply := range []bool{false, true} {
+				if _, err := conn.Mutate(t.Context(), request, apply); !errors.Is(err, switches.ErrUnsupported) {
+					t.Fatalf("apply=%t: remote syslog returned %v", apply, err)
+				}
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.writes != 0 {
+				t.Fatalf("remote syslog sent %d writes", f.writes)
 			}
 		})
 	}

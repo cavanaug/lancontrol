@@ -34,6 +34,34 @@
         "uptime_after_seconds": {"type": "integer", "minimum": 0}
       }
     },
+    "cable_test_result": {
+      "type": "object", "additionalProperties": false, "required": ["port"],
+      "anyOf": [{"required": ["status"]}, {"required": ["pairs"]}],
+      "properties": {
+        "port": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "length_meters": {"type": "number", "minimum": 0},
+        "fault_distance_meters": {"type": "number", "minimum": 0},
+        "length_range_meters": {"$ref": "#/$defs/cable_test_range"},
+        "fault_distance_range_meters": {"$ref": "#/$defs/cable_test_range"},
+        "pairs": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "additionalProperties": false, "required": ["pair", "status"],
+          "properties": {
+            "pair": {"type": "string", "minLength": 1},
+            "status": {"type": "string", "minLength": 1},
+            "length_meters": {"type": "number", "minimum": 0},
+            "fault_distance_meters": {"type": "number", "minimum": 0}
+          }
+        }}
+      }
+    },
+    "cable_test_range": {
+      "type": "object", "additionalProperties": false, "required": ["min", "max"],
+      "properties": {
+        "min": {"type": "number", "minimum": 0},
+        "max": {"type": "number", "minimum": 0}
+      }
+    },
     "ntp": {
       "type": "object", "additionalProperties": false, "required": ["mode", "servers"],
       "properties": {
@@ -166,7 +194,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["host", "port", "transport"],
+            "required": ["host"],
             "properties": {
               "host": {"type": "string", "minLength": 1, "maxLength": 254},
               "port": {"type": "integer", "minimum": 1, "maximum": 65535},
@@ -751,6 +779,14 @@
       "required": ["enabled"],
       "properties": {"enabled": {"type": "boolean"}}
     },
+    "loop_detection": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "mode": {"enum": ["disabled", "detection", "prevention"]}
+      }
+    },
     "mutation_value": {
       "anyOf": [
         {"type": "null"},
@@ -758,6 +794,7 @@
         {"$ref": "#/$defs/vlan_mode"},
         {"$ref": "#/$defs/interface"},
         {"$ref": "#/$defs/cli_access"},
+        {"$ref": "#/$defs/loop_detection"},
         {"$ref": "#/$defs/management_ipv4"},
         {"$ref": "#/$defs/system_settings"},
         {"$ref": "#/$defs/syslog"},

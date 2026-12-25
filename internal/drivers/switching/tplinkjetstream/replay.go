@@ -72,6 +72,8 @@ func (s snapshotState) planReplayMutation(req switches.Mutation) (switches.Resul
 		return s.planVLAN(req.Action, req.VLAN)
 	case "interface":
 		return s.planInterface(req.Action, req.Interface)
+	case "trunk_vlan":
+		return s.planTrunkVLAN(req.Action, req.TrunkVLAN)
 	default:
 		return switches.Result{}, nil, switches.ErrUnsupported
 	}

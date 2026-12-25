@@ -25,17 +25,20 @@ func TestGS308TSyslog(t *testing.T) {
 		enabled                           bool
 		ignore                            string
 		want                              error
+		port                              int
 	}{
-		{"forwarding disabled", `[]`, "create", host, "", false, "", switches.ErrConflict},
-		{"default severity", `[]`, "create", host, "log_remoteAdd", true, "", nil},
-		{"existing host with forwarding disabled", "[" + row + "]", "create", host, "", false, "", switches.ErrConflict},
-		{"create no-op", "[" + row + "]", "create", "COLLECTOR.example", "", true, "", nil},
-		{"delete matching", "[" + row + "]", "delete", host, "log_remoteDel", true, "", nil},
-		{"delete other host", "[" + row + "]", "delete", "other.example", "", true, "", nil},
-		{"different destination", "[" + row + "]", "create", "other.example", "", true, "", switches.ErrConflict},
-		{"multiple destinations", "[" + row + "," + strings.Replace(row, host, "other.example", 1) + "]", "delete", host, "", true, "", switches.ErrConflict},
-		{"missing host table", `null`, "create", host, "", true, "", errBadJSON},
-		{"unchanged add readback", `[]`, "create", host, "log_remoteAdd", true, "log_remoteAdd", switches.ErrApplyUncertain},
+		{"forwarding disabled", `[]`, "create", host, "", false, "", switches.ErrConflict, 0},
+		{"default severity", `[]`, "create", host, "log_remoteAdd", true, "", nil, 0},
+		{"explicit port", `[]`, "create", host, "log_remoteAdd", true, "", nil, 5140},
+		{"explicit port mismatch", "[" + row + "]", "create", host, "", true, "", switches.ErrConflict, 5140},
+		{"existing host with forwarding disabled", "[" + row + "]", "create", host, "", false, "", switches.ErrConflict, 0},
+		{"create no-op", "[" + row + "]", "create", "COLLECTOR.example", "", true, "", nil, 0},
+		{"delete matching", "[" + row + "]", "delete", host, "log_remoteDel", true, "", nil, 0},
+		{"delete other host", "[" + row + "]", "delete", "other.example", "", true, "", nil, 0},
+		{"different destination", "[" + row + "]", "create", "other.example", "", true, "", switches.ErrConflict, 0},
+		{"multiple destinations", "[" + row + "," + strings.Replace(row, host, "other.example", 1) + "]", "delete", host, "", true, "", switches.ErrConflict, 0},
+		{"missing host table", `null`, "create", host, "", true, "", errBadJSON, 0},
+		{"unchanged add readback", `[]`, "create", host, "log_remoteAdd", true, "log_remoteAdd", switches.ErrApplyUncertain, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -76,6 +79,10 @@ func TestGS308TSyslog(t *testing.T) {
 					if tc.ignore != cmd {
 						hosts = "[" + row + "]"
 					}
+					if tc.port != 0 {
+						want.Set("port", "5140")
+						hosts = strings.Replace(hosts, `"port":514,`, `"port":5140,`, 1)
+					}
 				case "log_remoteDel":
 					want.Set("selEntry", host)
 					hosts = `[]`
@@ -98,6 +105,12 @@ func TestGS308TSyslog(t *testing.T) {
 			d := &device{origin: origin, client: server.Client(), profile: profiles[0], serial: "fixture-syslog"}
 			conn := switches.Connection{Services: switches.Services{SyslogRead: d, SyslogWrite: d}}
 			request := switches.Mutation{Resource: "syslog", Action: tc.action, Syslog: &switches.SyslogIntent{Host: tc.target}}
+			if tc.port != 0 {
+				body := fmt.Sprintf(`{"host":%q,"port":%d}`, tc.target, tc.port)
+				if err := json.Unmarshal([]byte(body), request.Syslog); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, apply := range []bool{false, true} {
 				result, err := conn.Mutate(t.Context(), request, apply)
 				want := tc.want

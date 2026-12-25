@@ -68,16 +68,37 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## EOS CLI and configuration
 
+- [ ] Qualify each writable configuration field for round trip by profile:
+  export, parse, preview, apply on a different fixture baseline, verify native
+  readback, and confirm a second apply is a no-op. The initial
+  [`copy client:PATH running-config`](docs/cli.md#merging-a-local-configuration-file)
+  uses qualified VLAN, interface, and syslog change sets. Extend native batch
+  support for the other typed settings before advertising whole-file coverage.
+  Include NTP mode and peer options, system and management settings, mirroring,
+  topology, snooping, PoE, and QoS in the coverage review.
+  For each supported Web UI field, test an independent native change against
+  the EOS stanza diff. Audit existing reference-only output and replace it
+  with qualified commands or omit it and record the missing mapping.
+  The TEG-3102WS full export previews as a no-op. Add writable batches for
+  its currently readback-only system metadata, management IPv4, NTP, spanning
+  tree, snooping, and per-port QoS settings. Start with one currently
+  comparison-only field and a different exact-profile fixture baseline;
+  keep a same-device no-op preview separate from restore evidence.
 - [ ] Complete [NTP/SNTP profile coverage](docs/supported-devices.md#ntp-and-sntp).
   Verify typed GS324T activation from a non-unicast mode and a fresh
   synchronization; its already-active no-op does not exercise activation.
   Qualify active-unicast peer edits on TEG-3284WS, and startup persistence
   separately. Verify writes on TEG-3182WS, other TRENDnet REST profiles and
   OpenWrt. Establish native support on older TRENDnet RPC and SODOLA profiles.
-- [ ] Qualify EOS `switchport` commands against actual port membership, PVID,
-  and admission behavior before replacing the current switchctl extensions.
-  Keep the command and its effects consistent across the shell and one-shot
-  sessions.
+- [ ] Qualify EOS `switchport` configuration translation and native readback
+  on the remaining switch profiles. Track access and trunk separately.
+  SG2008 local replay now covers trunk export and allowed-list replacement
+  with an unchanged native VLAN. Qualify native VLAN moves and direct EOS
+  trunk editing separately; do not inherit replay evidence on stock devices.
+  Keep the command and its effects consistent across the shell, one-shot
+  commands, and configuration copy. The TEG-3102WS ordinary access move is
+  fixture-qualified and operator-attested; live forwarding and move testing
+  are additional hardening.
 - [ ] Extend LAG write qualification to profiles beyond the existing REST
   implementation. Revisit timed commit only on devices that can roll back
   after the management connection is lost.
@@ -88,8 +109,34 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   PVIDs; and TEG-3102WS, TL-SG108E, and SODOLA VLAN plus physical-port
   changes. Verify native batch readback, partial outcomes, and persistence
   separately before promoting these operations.
-- [ ] Gate fixture-only SODOLA changesets under `--verified-only` and test
-  capability advertising and rejection before native writes.
+- [x] Gate fixture-only SODOLA changesets under `--verified-only` without
+  disabling independently qualified single writes.
+
+## Switch diagnostics and operations
+
+Expand these capabilities across registered switch drivers in order.
+OpenWrt is outside this pass. Qualify stock and draft profiles separately,
+record exact firmware limitations, and leave profiles with missing evidence open.
+
+1. **Port mirroring.** Qualify live TRENDnet RPC writes with a verified way to
+   restore the baseline. Establish whether the TEG-3284WS has a native reset that clears destination
+   and sources. For TEG-S50ES/TEG-S80ES `1.01.020`, verify the existing
+   disable-only behavior on hardware and qualify a separate clear only if an
+   exact native operation and independent readback prove both fields are gone.
+   Close the remaining legacy and offline replay gaps in the
+   [port mirroring matrix](docs/supported-devices.md#port-mirroring).
+2. **Cable diagnostics.** Qualify native result clearing or freshness on
+   repeated tests where the firmware reuses the same result slot. Verify
+   remaining exact stock and legacy RPC profiles that expose diagnostics.
+3. **Remote syslog.** Establish the native destination port and removal
+   behavior on the TRENDnet RPC profiles. Verify TEG-3102WS delivery at a
+   severity that includes ordinary events. Qualify the remaining NETGEAR and
+   TRENDnet REST write scopes and collector coverage on other profiles.
+4. **Switch-loop controls.** Diagnose the TEG-3284WS live enable attempt.
+   Qualify guarded global transitions on the other owned models with an
+   isolated topology, and qualify the remaining legacy and replay profiles.
+   Track per-port policy separately from global and operational status in the
+   [loop detection matrix](docs/supported-devices.md#loop-detection-and-prevention).
 
 ## Switch save and reboot qualification
 
@@ -146,7 +193,9 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 - [ ] TL-SG108E: qualify standalone 802.1Q mode changes, VLAN membership,
   PVID and port admin writes, and stock diagnostics by resource.
 - [ ] SODOLA: live-check STP root and per-port loop readback. Establish
-  exact-stock evidence before adding LLDP and advanced setters.
+  exact-stock evidence before adding other advanced setters. LLDP is absent
+  on the SL-SWTGW218AS V1.1 / V1.9 stock surface; revisit only for another
+  exact build or new evidence.
 
 ## Wireless qualification
 

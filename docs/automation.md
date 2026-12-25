@@ -19,6 +19,17 @@ callers use the process exit status and JSON result. The document's paths
 are not network endpoints. See the [Layer 2 model and MIB audit](api-mib-alignment.md)
 for field semantics, units, and evidence limits.
 
+## v0.4.11 compatibility note
+
+VLAN create and update requests no longer accept `untagged_ports`, including
+requests staged in an API session. This is an intentional breaking change
+within API v1. VLAN read responses still report the field. Remove it from
+requests that only edit names or tagged membership. If a workflow depends on
+changing untagged membership, do not drop the field and assume the result is
+equivalent: API v1 has no drop-in replacement. Check for a qualified
+[EOS access VLAN move](cli.md#editing-running-configuration-directly) on the
+target profile before migrating that workflow.
+
 ## Invocation
 
 Run the executable from `PATH`, or use `./switchctl` for a local build.
@@ -117,13 +128,13 @@ open. `exit` or EOF discards only pending changes; it does not undo writes.
 Run `switchctl api session --help` for a copyable example that reads the
 returned preview ID and asks for confirmation before committing.
 
-Try a dependent VLAN and PVID change locally from a source checkout:
+Try creating a VLAN and then adding a tagged member in one local session:
 
 ```sh
 fixture="jetstream-fixture://$PWD/internal/drivers/switching/tplinkjetstream/testdata/sg2008"
 switchctl api session --host "$fixture" <<'JSONL'
-{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"Guest","untagged_ports":["1/0/7"]}}
-{"op":"stage","method":"patch","path":"/interfaces/1%2F0%2F7","body":{"pvid":42}}
+{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"Guest"}}
+{"op":"stage","method":"patch","path":"/vlans/42","body":{"tagged_ports":["1/0/7"]}}
 {"op":"commit"}
 {"op":"exit"}
 JSONL
@@ -255,6 +266,7 @@ collection. The OpenAPI export is the reference for field-level schemas.
 | Aggregation | `/lags`, `/lags/{id}`, `/lag-config` | `PATCH /lag-config/{id}`, `/lacp`, `/lacp/ports/{id}` |
 | Management | `/management/ipv4`, `/management/ipv6` | `PATCH /management/ipv4` (apply where supported), `/management/telnet-cli`, `/management/ssh-cli` |
 | Switch lifecycle | — | `POST /startup-config/save`, `POST /system/reboot` (standalone `--apply`) |
+| Copper cable test | — | `POST /interfaces/{id}/cable-test` (standalone `--apply`) |
 | Remote syslog | `/syslog` | `POST /syslog`; `DELETE /syslog/{id}` (`{id}` is the host) |
 | Time synchronization | `/ntp` | `PATCH /ntp` |
 | LLDP | `/lldp/config`, `/lldp/local`, `/lldp/neighbors` | `PATCH /lldp/config` |
@@ -414,20 +426,24 @@ and `ntp_primary_required` in the error's `reason`.
 Use `api get /syslog` to read the switch's remote destinations. `severity` is the
 native syslog level (0–7), when reported. `enabled` at the top level is the
 global forwarding setting, and `enabled` on a destination is its configured
-forwarding state where available. Neither field proves collector delivery.
+forwarding state where available. `port` and `transport` are omitted if the
+native read cannot establish them. Neither enable flag proves collector delivery.
 
 ```sh
 switchctl api get /syslog --host 192.0.2.2
-switchctl api post /syslog --host 192.0.2.2 -d '{"host":"collector.example"}' --dry-run
+switchctl api post /syslog --host 192.0.2.2 -d '{"host":"collector.example","port":5140}' --dry-run
 switchctl api delete /syslog/collector.example --host 192.0.2.2 --dry-run
 ```
 
 Use `--apply` in place of `--dry-run` to change the switch and verify native
 readback. Removal selects the host in the path and takes no JSON. `before` and `after`
-contain the full `syslog` resource. Creating the same host preserves its
-settings; deleting an absent host is a no-op. A different existing host
-must be removed explicitly. Configurations with multiple destinations can
-be read but cannot be changed through this resource.
+contain the full `syslog` resource. Omit `port` to use the profile's default
+for a new destination. Profiles that allow an explicit port accept a UDP
+destination port from 1 through 65535 subject to their native bounds. Creating
+the same host preserves its settings; requesting a different port conflicts.
+Deleting an absent host is a no-op. A different existing host must be removed
+explicitly. Configurations with multiple destinations can be read but cannot
+be changed through this resource.
 
 On the GS308T, enable Server Log in the web UI before creating a destination.
 The switch sends the logs directly. The supported profiles use native
@@ -451,6 +467,20 @@ explicit `false` to disable LLDP or isolation and `0` to remove a storm limit.
 On the TRENDnet TEG-3284WS `1.00.003` / boot `2.00.001`, the LLDP writer
 accepts `{"enabled":true}` or `{"enabled":false}` and verifies that the
 existing timers and all physical-port settings are retained.
+
+On profiles advertising `loop_detection_mode_write`, send
+`{"mode":"disabled"}`, `{"mode":"detection"}`, or `{"mode":"prevention"}`
+to `PATCH /loop-detection`, subject to the native profile's available modes.
+Detection reports loops; Prevention may block a port. Supply either `mode`
+or the existing `enabled` field. A mode-aware profile requires an explicit
+mode to enable loop protection.
+
+`mirror_sessions_toggle: true` means disabling a session retains its
+destination and source lists. On the matching TRENDnet RPC profiles,
+`PATCH /mirror-sessions/1` with `{"enabled":false}` disables the session
+without clearing it. Source and destination edits are supported through the
+API and shell; the EOS `no monitor session` clear is unsupported. The
+fixture-qualified writes are excluded by `--verified-only`.
 
 | Route | Example JSON body |
 | --- | --- |
@@ -525,8 +555,8 @@ values, and trailing JSON values are rejected.
 
 | Method and path | Input object |
 | --- | --- |
-| `POST /vlans` | `vlan_id` (integer 1–4094), `name` (nonempty string); optional `tagged_ports`, `untagged_ports` (arrays of port strings). |
-| `PATCH /vlans/{id}` | One or more of `name`, `tagged_ports`, `untagged_ports`. |
+| `POST /vlans` | `vlan_id` (integer 1–4094), `name` (nonempty string); optional `tagged_ports` (array of port strings). |
+| `PATCH /vlans/{id}` | One or more of `name`, `tagged_ports`. |
 | `DELETE /vlans/{id}` | No body. The VID in the path selects the row. |
 | `PATCH /vlans/mode` | `mode: "802.1q"` enables switch-wide 802.1Q; `mode: "none"` disables it. |
 | `PATCH /interfaces/{id}` | One or more of `pvid` (integer 1–4094), `description` (string), `enabled` (Boolean), `admission` (`all`, `tagged-only`, or `untagged-only`), and `isolated` (Boolean). Applicable fields depend on the profile. `force: true` is a qualified description-only override, not an interface setting. |
@@ -549,9 +579,11 @@ JSON
 PATCH preserves omitted fields. Explicit `false`, `0`, `""`, and `[]`
 request values where accepted: for example, `enabled: false` disables a
 writable port, `broadcast_kbps: 0` removes a qualified storm limit, and
-`description: ""` clears a writable description. A supplied membership
+`description: ""` clears a writable description. A supplied `tagged_ports`
 array replaces that entire set; `[]` requests clearing it, subject to profile
-guards. Do not pass inventory-only fields such as `link_up` as intent.
+guards. `untagged_ports` is read-only and is rejected in create and update
+requests, including staged requests. Do not pass inventory-only fields such
+as `link_up` as intent.
 
 To converge on a desired state, read current state and submit only the
 needed change. On qualified profiles, a VLAN create for an existing ID
@@ -715,6 +747,24 @@ when the switch exposes named slots. A successful reboot reports
 Reboot does not implicitly save running settings. An unverified outcome
 after either action is attempted returns `apply_uncertain`.
 
+## Test a copper cable
+
+Check `/capabilities` for `cable_test`. Use the interface ID reported by the
+switch; the action accepts one enabled, idle physical copper port per request.
+The driver checks available management, aggregation, and loop-protection
+state before transmitting the test. A cable test can disrupt the tested link.
+
+```sh
+switchctl api post /interfaces/7/cable-test --host HOST --apply
+switchctl command --host HOST test l1 cable base-t interfaces 7 --apply
+```
+
+The action takes no request body and cannot be staged, previewed, or forced.
+The result contains the firmware's reported status and any available cable
+lengths, fault distances, or pair measurements in meters. If the test may
+have started but its result cannot be verified, the API reports
+`apply_uncertain`. The action does not repeat the test automatically.
+
 ## Recover after an uncertain or partial apply
 
 Treat `apply_uncertain`, or an apply without a trustworthy result (for
@@ -853,9 +903,6 @@ or `get /snapshot` to check what the connected device exposes.
   use as a PVID or bound to an IP interface. You cannot remove a port's
   untagged membership in its current PVID VLAN. To set a PVID, the target
   VLAN must already exist and contain the port as an untagged member.
-- Adding an untagged member may also move the port's PVID to that VLAN
-  and remove its earlier untagged membership. Review the impact before
-  applying and reread the affected interface and VLAN rows afterward.
 
 On the exact TEG-3284WS and draft TEG-3182WS `1.00.003` profiles,
 `show interfaces description` lists `po1`–`po8` when the suffix fallback is
@@ -964,7 +1011,7 @@ step fails, `apply_uncertain` means earlier steps may have taken effect.
 ### NETGEAR GS324T VLAN and interface writes
 
 The qualified GS324T web profile supports static VLAN create, rename,
-tagged and untagged membership changes, and delete. VLAN IDs for writes
+tagged membership changes, and delete. VLAN IDs for writes
 are `2`–`4093`, except `4089` and the active management VLAN. Names are
 1–32 ASCII letters, digits, or spaces, with no surrounding spaces.
 A VLAN with dynamic or forbidden members cannot have its membership
@@ -973,9 +1020,8 @@ rewritten or be deleted. A VLAN in use as a PVID cannot be deleted.
 Affected physical ports (`g1`–`g26`) must be standalone with a known link state.
 Interface writes support PVID, frame admission, administrative state, and
 descriptions of up to 64 printable ASCII characters with no surrounding
-spaces. Set untagged membership in the destination VLAN before changing a
-PVID. Move the PVID before removing the port's untagged membership in its
-old VLAN.
+spaces. Changing a PVID requires existing untagged membership in the
+destination VLAN.
 
 A VLAN create or a membership-only update to an existing static VLAN can
 include tagged logical interfaces `l1`–`l8`. Each LAG must already have at
@@ -1044,8 +1090,7 @@ switchctl api patch /vlans/mode --host 192.0.2.10 -d '{"mode":"none"}' --dry-run
 ```
 
 - VLAN names are 1–10 ASCII letters, digits, hyphens, or underscores. A
-  new VLAN must include at least one tagged or untagged physical port
-  (`1`–`8`). To supply both sets in a single create, use the typed JSON API.
+  VLAN create request must include at least one tagged physical port (`1`–`8`).
 - Ports affected by a membership or interface change must have a known link
   state and must not belong to a LAG. VLAN 1 cannot be deleted. Move a port's
   PVID before deleting that VLAN, removing the port from it, or changing
@@ -1058,9 +1103,9 @@ switchctl api patch /vlans/mode --host 192.0.2.10 -d '{"mode":"none"}' --dry-run
   and administrative state change can return `apply_uncertain` if stopped
   after the PVID change.
 
-Preview creating VLAN 42 with an untagged member:
+Preview creating VLAN 42 with a tagged member:
 
 ```sh
 switchctl command --dry-run --host 192.0.2.10 --username admin \
-  vlan create 42 Lab with untagged ports 2
+  vlan create 42 Lab with tagged ports 2
 ```

@@ -25,7 +25,7 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
-	apply := flags.Bool("apply", false, "apply a boot selection, save startup configuration, or reload")
+	apply := flags.Bool("apply", false, "confirm a standalone boot, lifecycle, or cable test action")
 	force := flags.Bool("force", false, "allow a supported protected-port change")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
@@ -38,6 +38,8 @@ Bare hosts detect HTTP or HTTPS and use SSH for recognized OpenWrt hosts.
 An explicit URL forces its scheme.
 
   show capabilities [all]
+  show running-config
+  show startup-config
   show vlan
   show interfaces status
   show system
@@ -55,6 +57,7 @@ An explicit URL forces its scheme.
   show visual lagg
   show ip interface
   show ipv6 interface
+  copy client:PATH running-config {--dry-run|--apply}
 
 Standalone boot selection (requires --apply or --dry-run):
   boot system {image1:|image2:}
@@ -64,18 +67,25 @@ Standalone lifecycle commands (require --apply):
   write memory
   reload
 
+Standalone diagnostics (require --apply):
+  test l1 cable base-t interfaces [Ethernet] PORT
+  test cable interface PORT (alias)
+
 Legacy one-command writes:
   hostname NAME
   no hostname
   snmp-server {contact|location} TEXT
   no snmp-server {contact|location}
-  [no] logging host HOST
+  logging host HOST [add PORT protocol udp]
+  no logging host HOST
+  ntp server HOST [version N]
+  no ntp server HOST
   vlan dot1q {enable|disable}
-  vlan create ID NAME [with {tagged|untagged} ports LIST]
+  vlan create ID NAME [with tagged ports LIST]
   vlan rename ID NAME
   vlan ID tagged ports LIST
-  vlan ID untagged ports LIST
   no vlan ID
+  interface PORT switchport access vlan ID
   interface PORT switchport pvid ID
   interface PORT switchport accept-frame MODE
   interface PORT [no] switchport isolated
@@ -116,6 +126,8 @@ Legacy one-command writes:
 	}
 	read := strings.EqualFold(words[0], "show")
 	lifecycle := lifecycleCommand(words)
+	testPort := cableTestPort(words)
+	copyConfig := strings.EqualFold(words[0], "copy")
 	var request switches.Mutation
 	if sessionCommands != nil {
 		if *dryRun {
@@ -123,6 +135,14 @@ Legacy one-command writes:
 		}
 		if *force {
 			sessionCommands[len(sessionCommands)-1] = append(sessionCommands[len(sessionCommands)-1], "--force")
+		}
+	} else if copyConfig {
+		if len(words) != 3 || *dryRun == *apply || *force {
+			return fmt.Errorf("usage: %s {--dry-run|--apply}", copyRunningConfigCommand)
+		}
+	} else if testPort != "" {
+		if !*apply || *dryRun || *force {
+			return fmt.Errorf("%s requires --apply without --dry-run or --force", cableTestCommand)
 		}
 	} else if lifecycle != "" {
 		if !*apply || *dryRun || *force {
@@ -156,8 +176,8 @@ Legacy one-command writes:
 	if boot && *apply == *dryRun {
 		return errors.New("boot selection requires exactly one of --apply or --dry-run")
 	}
-	if *apply && !boot && lifecycle == "" {
-		return errors.New("--apply is only used for standalone boot selection, startup save, or reload")
+	if *apply && !boot && lifecycle == "" && testPort == "" && !copyConfig {
+		return errors.New("--apply is only used for standalone boot, lifecycle, configuration copy, or cable test actions")
 	}
 	c := console{out: shellio.WithOutputMode(out, mode), stdin: in, in: bufio.NewScanner(in), allowHTTP: *allowHTTP, verifiedOnly: *verifiedOnly}
 	defer c.disconnect()
@@ -179,8 +199,21 @@ Legacy one-command writes:
 	if read {
 		return c.execute(ctx, words)
 	}
+	if copyConfig {
+		option := "--dry-run"
+		if *apply {
+			option = "--apply"
+		}
+		return c.copyRunningConfig(ctx, append(words[1:], option))
+	}
 	if lifecycle != "" {
 		return c.executeLifecycle(ctx, lifecycle)
+	}
+	if testPort != "" {
+		return c.executeCableTest(ctx, testPort)
+	}
+	if err := c.checkMirrorClear(request.Mirror); err != nil {
+		return err
 	}
 	protectionForce := *force && c.device.PortProtectionForce
 	if *force && !protectionForce {
@@ -194,6 +227,12 @@ Legacy one-command writes:
 	})
 	if request.MSTPInstance != nil {
 		if err := c.retryExpiredRead(ctx, func() error { return c.stageMSTConfig(ctx, request) }); err != nil {
+			return err
+		}
+		return c.commit(ctx, *dryRun, false)
+	}
+	if request.AccessVLAN != nil {
+		if err := c.stageAccessVLAN(ctx, request); err != nil {
 			return err
 		}
 		return c.commit(ctx, *dryRun, false)
@@ -254,7 +293,7 @@ func parseSessionBlock(args []string) ([][]string, error) {
 	}
 	for _, words := range commands[1 : len(commands)-1] {
 		switch strings.ToLower(words[0]) {
-		case "configure", "commit", "abort", "connect", "disconnect", "export", "install", "write", "reload":
+		case "configure", "commit", "abort", "connect", "disconnect", "copy", "export", "install", "write", "reload":
 			return nil, errors.New("a configuration block can contain only one session and one final commit")
 		}
 	}
@@ -295,6 +334,9 @@ func splitCommandArgs(args []string) (options, words []string, err error) {
 
 func parseCommandMutation(words []string) (switches.Mutation, error) {
 	if request, handled, err := parseSyslogCommand(words); handled {
+		return request, err
+	}
+	if request, handled, err := parseNTPCommand(words); handled {
 		return request, err
 	}
 	if request, handled, err := parseSystemCommand(words); handled {
@@ -360,12 +402,11 @@ func parseVLANCommand(words []string) (switches.Mutation, error) {
 			if strings.EqualFold(words[1], "create") {
 				request.Action = "create"
 				if len(words) >= 5 && strings.EqualFold(words[4], "with") {
-					if len(words) < 8 || !strings.EqualFold(words[6], "ports") ||
-						(!strings.EqualFold(words[5], "tagged") && !strings.EqualFold(words[5], "untagged")) {
-						return switches.Mutation{}, errors.New("expected with tagged ports LIST or with untagged ports LIST")
+					if len(words) < 8 || !strings.EqualFold(words[5], "tagged") || !strings.EqualFold(words[6], "ports") {
+						return switches.Mutation{}, errors.New("expected with tagged ports LIST")
 					}
 					name = words[3]
-					if err := setCommandMembers(request.VLAN, words[5], strings.Join(words[7:], " ")); err != nil {
+					if err := setCommandTaggedMembers(request.VLAN, strings.Join(words[7:], " ")); err != nil {
 						return switches.Mutation{}, err
 					}
 				}
@@ -380,9 +421,8 @@ func parseVLANCommand(words []string) (switches.Mutation, error) {
 			request.VLAN.Name = &name
 			return request, nil
 		}
-		if len(words) >= 5 && strings.EqualFold(words[3], "ports") &&
-			(strings.EqualFold(words[2], "tagged") || strings.EqualFold(words[2], "untagged")) {
-			if err := setCommandMembers(request.VLAN, words[2], strings.Join(words[4:], " ")); err != nil {
+		if len(words) >= 5 && strings.EqualFold(words[2], "tagged") && strings.EqualFold(words[3], "ports") {
+			if err := setCommandTaggedMembers(request.VLAN, strings.Join(words[4:], " ")); err != nil {
 				return switches.Mutation{}, err
 			}
 			return request, nil
@@ -391,22 +431,21 @@ func parseVLANCommand(words []string) (switches.Mutation, error) {
 	return switches.Mutation{}, errors.New("expected a complete VLAN command; see command --help")
 }
 
-func setCommandMembers(intent *switches.VLANIntent, mode, list string) error {
+func setCommandTaggedMembers(intent *switches.VLANIntent, list string) error {
 	members, err := parseMembers(list)
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(mode, "tagged") {
-		intent.Tagged = &members
-	} else {
-		intent.Untagged = &members
-	}
+	intent.Tagged = &members
 	return nil
 }
 
 func parseInterfaceCommand(words []string) (switches.Mutation, error) {
 	if len(words) < 3 {
 		return switches.Mutation{}, errors.New("expected interface PORT and a setting; see command --help")
+	}
+	if isAccessVLANCommand(words[2:]) {
+		return parseAccessVLANCommand(words[1], words[2:])
 	}
 	if request, handled, err := parsePortPolicy(words[1], words[2:]); handled {
 		return request, err

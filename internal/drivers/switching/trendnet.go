@@ -77,6 +77,19 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	if info.MSTP {
 		services.MSTPRead = client
 	}
+	if info.MirroringRead {
+		services.MirroringRead = device
+	}
+	if info.MirroringWrite {
+		services.MirroringWrite = device
+		services.MirroringRetainsConfig = true
+	}
+	if info.CableTest {
+		services.CableTest = device
+	}
+	if info.SyslogRead {
+		services.SyslogRead = device
+	}
 	if info.RSTPConfig {
 		services.RSTPConfigRead = device
 	}
@@ -97,7 +110,7 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		services.FirmwareBootRead, services.FirmwareBootWrite = device, device
 	}
 	if client.StartupSaveAvailable() {
-		services.StartupSave = device
+		services.StartupConfigRead, services.StartupSave = device, device
 	}
 	if info.Reboot {
 		services.Reboot = device
@@ -131,6 +144,7 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 		services.PortProtectionForce = !info.Draft && info.Model == trendnet.Model
 		if info.VLANChangeSet {
 			services.ChangeSet = device
+			services.ConfigCopyWrites = switches.CopyVLAN
 		}
 		if info.MemberLAGDescriptionWrite {
 			services.LogicalDescEdit = device
@@ -141,6 +155,12 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 	conn := &switches.Connection{
 		Session: device, Family: "TRENDnet web RPC", Services: services, Draft: info.Draft,
 		WriteCapabilityError: capabilityErr, NTPWriteProbeError: info.NTPWriteProbeError,
+	}
+	if info.RSTPConfig && info.Firmware == "1.00.003" && info.Boot == "2.00.001" {
+		conn.FirmwareFeatures = switches.FirmwareMirroring | switches.FirmwareQoS | switches.FirmwarePortQoS |
+			switches.FirmwareStormControl | switches.FirmwareSyslog | switches.FirmwareDHCPSnooping | switches.FirmwareDAI |
+			switches.FirmwareLAGConfig | switches.FirmwareIGMPConfig | switches.FirmwareCableTest
+		conn.FirmwareLimitations = switches.FirmwarePoE
 	}
 	hasStockWriter := info.Model == trendnet.Model && info.RSTPConfig
 	if !info.LLDPWrite {
@@ -160,6 +180,26 @@ func connectTRENDnet(ctx context.Context, target string, allowHTTP bool, credent
 }
 
 func (d *trendnetDevice) Identity() switches.Identity { return d.identity }
+
+func (d *trendnetDevice) PortMirroring(ctx context.Context) ([]switches.MirrorSession, error) {
+	sessions, err := d.client.PortMirroring(ctx)
+	return sessions, trendnetError(err)
+}
+
+func (d *trendnetDevice) SetPortMirroring(ctx context.Context, intent switches.MirrorIntent, apply bool) (switches.Result, error) {
+	result, err := d.client.MutateMirroring(ctx, intent, apply)
+	return result, trendnetError(err)
+}
+
+func (d *trendnetDevice) CableTest(ctx context.Context, port string) (switches.CableTestResult, error) {
+	result, err := d.client.CableTest(ctx, port)
+	return result, trendnetError(err)
+}
+
+func (d *trendnetDevice) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
+	config, err := d.client.Syslog(ctx)
+	return config, trendnetError(err)
+}
 
 // The native client logs out before returning from each operation.
 func (d *trendnetDevice) Close() {}
@@ -552,7 +592,10 @@ func trendnetInterface(port trendnet.Interface) switches.Interface {
 }
 
 func trendnetLAG(lag trendnet.LAG) switches.LAG {
-	result := switches.LAG{ID: strconv.Itoa(lag.ID), Members: portIDs(lag.Members), Mode: lag.Mode}
+	result := switches.LAG{
+		ID: strconv.Itoa(lag.ID), Members: portIDs(lag.Members), Mode: lag.Mode,
+		ChannelGroup: lag.ID, LACPRole: lag.LACPRole,
+	}
 	if lag.ActiveMembers != nil {
 		result.ActiveMembers = portIDs(lag.ActiveMembers)
 	}
@@ -565,6 +608,11 @@ func portIDs(ports []int) []string {
 		ids[i] = strconv.Itoa(port)
 	}
 	return ids
+}
+
+func (d *trendnetDevice) StartupConfig(ctx context.Context) (switches.StartupConfiguration, error) {
+	config, err := d.client.StartupConfig(ctx)
+	return config, trendnetError(err)
 }
 
 func (d *trendnetDevice) SaveStartup(ctx context.Context) (switches.StartupSaveResult, error) {

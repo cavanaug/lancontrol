@@ -64,7 +64,8 @@ func TestMatchedStockLayer2Reads(t *testing.T) {
 				t.Fatal("missing an evidenced stock read")
 			}
 			groups, err := conn.LAG.LinkAggregation(t.Context())
-			if err != nil || len(groups) != 1 || groups[0].ID != "t8" || !reflect.DeepEqual(groups[0].ActiveMembers, []string{last}) {
+			if err != nil || len(groups) != 1 || groups[0].ID != "t8" || groups[0].ChannelGroup != 8 ||
+				groups[0].LACPRole != switches.LACPRoleActive || !reflect.DeepEqual(groups[0].ActiveMembers, []string{last}) {
 				t.Fatalf("LAG inventory %v, error %v", groups, err)
 			}
 			inventory, err := conn.Inventory.Inventory(t.Context())
@@ -106,7 +107,10 @@ func TestMatchedStockLayer2Reads(t *testing.T) {
 			if port, err := conn.ManagementUplink.ManagementUplink(t.Context()); err != nil || port != "1" {
 				t.Fatalf("management uplink %q, error %v", port, err)
 			}
-			if model.model != "TPE-3102WS" && (conn.LAGConfigWrite != nil || conn.RSTPConfigWrite != nil || conn.LoopConfigWrite != nil ||
+			if conn.LoopConfigWrite == nil {
+				t.Fatal("exact stock loop form did not qualify a writer")
+			}
+			if model.model != "TPE-3102WS" && (conn.LAGConfigWrite != nil || conn.RSTPConfigWrite != nil ||
 				conn.StormControlWrite != nil || conn.PortQoSWrite != nil) {
 				t.Fatal("additional reads broadened existing write qualification")
 			}
@@ -330,10 +334,10 @@ func TestStockSiblingAdvancedReads(t *testing.T) {
 				}}
 			}
 			conn := connectStockReadFixture(t, model, model.overrides(t), replies)
-			if conn.MSTPRead == nil || conn.QoSGlobalRead == nil || conn.MirroringRead == nil ||
+			if conn.MSTPRead == nil || conn.QoSGlobalRead == nil || conn.MirroringRead == nil || conn.MirroringWrite == nil ||
 				conn.IGMPGroupsRead == nil || conn.MLDGroupsRead == nil || conn.IGMPFastLeaveRead == nil || conn.MLDFastLeaveRead == nil ||
 				conn.DHCPConfigRead == nil || conn.DHCPBindingsRead == nil {
-				t.Fatal("missing evidenced stock advanced reads")
+				t.Fatal("missing qualified stock advanced capabilities")
 			}
 			if state, err := conn.MSTPRead.MSTP(t.Context()); err != nil || state.Region == nil || state.Region.Revision != 12 || len(state.Instances) != 1 {
 				t.Fatalf("MSTP = %#v, %v", state, err)
@@ -363,7 +367,7 @@ func TestStockSiblingAdvancedReads(t *testing.T) {
 			if rows, err := conn.DHCPBindingsRead.DHCPSnoopingBindings(t.Context()); err != nil || len(rows) != 1 || rows[0].Port != last || rows[0].IP != "192.0.2.20" {
 				t.Fatalf("DHCP learned bindings = %#v, %v", rows, err)
 			}
-			if conn.MSTPRegionWrite != nil || conn.MSTPInstanceWrite != nil || conn.QoSGlobalWrite != nil || conn.MirroringWrite != nil ||
+			if conn.MSTPRegionWrite != nil || conn.MSTPInstanceWrite != nil || conn.QoSGlobalWrite != nil ||
 				conn.IGMPFastLeaveWrite != nil || conn.MLDFastLeaveWrite != nil || conn.DHCPConfigWrite != nil {
 				t.Fatal("additional reads broadened advanced write qualification")
 			}

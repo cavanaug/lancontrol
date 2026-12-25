@@ -94,9 +94,11 @@ func (c *console) stageManagementIPv4(ctx context.Context, name string) (*manage
 		draft = &managementIPv4Draft{planner: c.device.ManagementIPv4Plan, writer: c.device.ManagementIPv4Write,
 			intent: switches.ManagementIPv4Intent{Expected: &before}}
 	}
-	if name != "" && !strings.EqualFold(name, draft.intent.Expected.Interface) {
+	current := draft.intent.Expected
+	interfaceName := managementIPv4Interface(current)
+	if name != "" && !strings.EqualFold(name, current.Interface) && !strings.EqualFold(name, interfaceName) {
 		return nil, fmt.Errorf("%s is not the current management interface (%s)",
-			sessionDisplayValue(name), sessionDisplayValue(draft.intent.Expected.Interface))
+			sessionDisplayValue(name), sessionDisplayValue(interfaceName))
 	}
 	c.plan = draft
 	c.stagedTarget = ""
@@ -212,7 +214,7 @@ func (d *managementIPv4Draft) setNameServers(hosts []string, remove bool) {
 func showManagementIPv4(out io.Writer, current switches.ManagementIPv4) error {
 	table := shellio.NewTable(out, "Management IPv4", "Value")
 	table.Column(1, shellio.IPAddress)
-	table.Row("Interface", current.Interface)
+	table.Row("Interface", managementIPv4Interface(&current))
 	table.Row("Mode", current.Mode)
 	for _, setting := range []struct {
 		label   string
@@ -230,12 +232,21 @@ func showManagementIPv4(out io.Writer, current switches.ManagementIPv4) error {
 	return table.Flush()
 }
 
+func managementIPv4Interface(m *switches.ManagementIPv4) string {
+	if m.VLAN != 0 {
+		return "Vlan" + strconv.Itoa(m.VLAN)
+	}
+	return m.Interface
+}
+
 func managementIPv4Lines(m *switches.ManagementIPv4) []string {
-	lines := []string{"interface " + m.Interface}
+	lines := []string{"interface " + managementIPv4Interface(m)}
 	if m.Mode == switches.IPv4DHCP {
 		lines = append(lines, " ip address dhcp")
 	} else if m.Configured != nil {
-		lines = append(lines, " ip address "+m.Configured.Address)
+		if m.Configured.Address != "" {
+			lines = append(lines, " ip address "+m.Configured.Address)
+		}
 		if m.Configured.Gateway != "" {
 			lines = append(lines, "ip route 0.0.0.0/0 "+m.Configured.Gateway)
 		}

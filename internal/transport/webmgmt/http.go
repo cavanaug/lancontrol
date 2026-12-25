@@ -123,22 +123,45 @@ func Client(ctx context.Context, shortConnections bool) (*http.Client, error) {
 // PinPeer keeps a Client's authentication and subsequent requests on the exact
 // endpoint that supplied the public fingerprint, while TLS checks the URL host.
 func PinPeer(client *http.Client, endpoint string) {
+	client.CloseIdleConnections()
+	client.Transport = cloneTransport(client.Transport, func(pinned *http.Transport) {
+		dial := pinned.DialContext
+		pinned.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dial(ctx, network, endpoint)
+		}
+	})
+}
+
+// SingleAttempt uses a fresh connection for a native GET that starts an action.
+// This prevents retrying on a reused connection and preserves the normal
+// authenticated client policy, including address pinning.
+func SingleAttempt(client *http.Client) *http.Client {
+	once := *client
+	once.Transport = cloneTransport(client.Transport, func(transport *http.Transport) {
+		transport.DisableKeepAlives = true
+		transport.Protocols = new(http.Protocols)
+		transport.Protocols.SetHTTP1(true)
+	})
+	once.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &once
+}
+
+func cloneTransport(current http.RoundTripper, configure func(*http.Transport)) http.RoundTripper {
 	var transport *http.Transport
-	switch current := client.Transport.(type) {
+	switch current := current.(type) {
 	case *http.Transport:
 		transport = current
 	case *loggedTransport:
 		transport = current.Transport
+	default:
+		return current
 	}
-	pinned := transport.Clone()
-	dial := pinned.DialContext
-	pinned.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dial(ctx, network, endpoint)
+	cloned := transport.Clone()
+	configure(cloned)
+	if logged, ok := current.(*loggedTransport); ok {
+		return &loggedTransport{Transport: cloned, logger: logged.logger}
 	}
-	client.CloseIdleConnections()
-	if logged, ok := client.Transport.(*loggedTransport); ok {
-		client.Transport = &loggedTransport{Transport: pinned, logger: logged.logger}
-	} else {
-		client.Transport = pinned
-	}
+	return cloned
 }

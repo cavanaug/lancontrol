@@ -13,7 +13,65 @@ import (
 	"testing"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
+
+func TestStockSiblingMirrorNativeRoundTrip(t *testing.T) {
+	for _, model := range draftFixtureModels {
+		if model.protocol != "v3.01.326" && model.protocol != "v3.01.372" {
+			continue
+		}
+		t.Run(model.model, func(t *testing.T) {
+			p := profileForFixture(t, model)
+			conn, _ := newFirmwareFixtureFor(t, p, model.overrides(t), "4")
+			const (
+				path     = "/api/mirroring"
+				empty    = `{"id":1,"sessionState":false,"destPort":0,"ingressState":false,"srcRxPorts":"","srcTxPorts":""}`
+				enabled  = `{"id":1,"sessionState":true,"destPort":4,"ingressState":true,"srcRxPorts":"5,6","srcTxPorts":"7"}`
+				sibling  = `{"id":2,"sessionState":true,"destPort":9,"ingressState":false,"srcRxPorts":"10","srcTxPorts":""}`
+				disabled = `{"id":1,"sessionState":false}`
+			)
+			readReply := func(row string) string { return `"mirrorConfs":[` + row + `,` + sibling + `]` }
+			board := fmt.Sprintf(`"boardInfo":{"maxFrontPortNo":%d,"maxSfpPortNo":4,"maxMirrorSessionNo":2}`, model.total)
+			_, f := advancedFixture(t, conn, map[string]string{path: readReply(empty), physicalBoardPath: board},
+				advancedFixtureWrite{path: path, method: "PATCH", body: `[` + enabled + `,` + sibling + `]`, readPath: path, reply: readReply(enabled)},
+				advancedFixtureWrite{path: path, method: "PATCH", body: `[` + disabled + `,` + sibling + `]`, readPath: path, reply: readReply(empty)},
+			)
+			if conn.MirroringRead == nil || conn.MirroringWrite == nil {
+				t.Fatal("exact stock profile did not bind mirror reads and writes")
+			}
+			ctx := t.Context()
+			dest, rx, tx := "4", []string{"6", "5"}, []string{"7"}
+			intent := switches.MirrorIntent{ID: 1, Enabled: new(true), DestinationPort: &dest, DestinationIngress: new(true), RXSourcePorts: &rx, TXSourcePorts: &tx}
+			update := func(intent switches.MirrorIntent, apply bool, changed bool, wantErr error, writes int) {
+				t.Helper()
+				req := switches.Mutation{Resource: "mirror_sessions", Action: "update", Mirror: &intent}
+				result, err := conn.Mutate(ctx, req, apply)
+				if !errors.Is(err, wantErr) || result.Changed != changed || f.seen != writes {
+					t.Fatalf("mirror apply=%v: %+v, %v after %d writes; want changed=%v, %v and %d writes", apply, result, err, f.seen, changed, wantErr, writes)
+				}
+			}
+			overlap := intent
+			overlap.RXSourcePorts = &[]string{"10"}
+			update(overlap, true, false, switches.ErrConflict, 0)
+			if _, err := conn.MirroringWrite.SetPortMirroring(webmgmt.WithVerifiedOnly(ctx), intent, true); !errors.Is(err, switches.ErrUnsupported) || f.seen != 0 {
+				t.Fatalf("verified-only mirror: %v, %d writes", err, f.seen)
+			}
+			update(intent, false, true, nil, 0)
+			update(intent, true, true, nil, 1)
+			update(intent, true, false, nil, 1)
+			sessions, err := conn.MirroringRead.PortMirroring(ctx)
+			want := []switches.MirrorSession{
+				{ID: 1, Enabled: true, DestinationPort: "4", DestinationIngress: true, RXSourcePorts: []string{"5", "6"}, TXSourcePorts: []string{"7"}},
+				{ID: 2, Enabled: true, DestinationPort: "9", RXSourcePorts: []string{"10"}, TXSourcePorts: []string{}},
+			}
+			if err != nil || !reflect.DeepEqual(sessions, want) {
+				t.Fatalf("native mirror readback = %+v, %v, want %+v", sessions, err, want)
+			}
+			update(switches.MirrorIntent{ID: 1, Enabled: new(false)}, true, true, nil, 2)
+		})
+	}
+}
 
 func TestPhysicalMirrorVerifiesAllSessions(t *testing.T) {
 	d, f := newPhysicalServicesFixture(t, false)

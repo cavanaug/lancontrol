@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
@@ -41,6 +42,7 @@ type Interface struct {
 type LAG struct {
 	ID            int
 	Mode          string
+	LACPRole      switches.LACPRole
 	Members       []int
 	ActiveMembers []int
 	modeCode      number
@@ -75,6 +77,9 @@ type Info struct {
 	MACTable                                    bool
 	MemberLAGDescriptions                       bool
 	MemberLAGDescriptionWrite                   bool
+	MirroringRead, MirroringWrite               bool
+	CableTest                                   bool
+	SyslogRead                                  bool
 	VLANChangeSet                               bool // Fixture-qualified, not enabled by --verified-only.
 	DualBoot                                    bool
 	Reboot                                      bool
@@ -179,6 +184,7 @@ func (s *session) qualifyIdentity(ctx context.Context, info nativeIdentity) (Inf
 		NTPRead:         s.dualBoot,
 		RSTPConfig:      s.stock3284, SystemInfo: s.hasMultiGigLayer2(),
 		MemberLAGDescriptions: s.stock3284,
+		MirroringRead:         s.dualBoot,
 	}, nil
 }
 
@@ -192,8 +198,8 @@ func (s *session) read(ctx context.Context) (State, error) {
 		return State{}, err
 	}
 	var protection *topologyProtection
-	if s.stock3284 {
-		protection = new(topologyProtection)
+	if s.hasMultiGigLayer2() {
+		protection = &topologyProtection{copper: s.profile.copper}
 	}
 	ports, err := s.physicalInterfaces(ctx, protection)
 	if err != nil {
@@ -451,6 +457,16 @@ func (s *session) lags(ctx context.Context, protection *topologyProtection) ([]L
 			if json.Unmarshal(row.Mode, &code) == nil && code >= 1 && int(code) < len(modes) {
 				lag.Mode = modes[code]
 				lag.modeCode = code
+				// The exact TEG-3182WS and TEG-3284WS MIBs distinguish
+				// active and passive on this firmware.
+				if p.firmware == "1.00.003" {
+					switch code {
+					case 1:
+						lag.LACPRole = switches.LACPRoleActive
+					case 2:
+						lag.LACPRole = switches.LACPRolePassive
+					}
+				}
 				if protection != nil {
 					protection.lagModes[id-1] = code
 				}
@@ -488,8 +504,12 @@ func decodePorts(value string, portCount, width int) ([]int, error) {
 			return nil, errors.New("invalid native port bitmap")
 		}
 	}
+	return portsFromBitmap(bitmap, portCount)
+}
+
+func portsFromBitmap(bitmap []byte, portCount int) ([]int, error) {
 	var ports []int
-	for i := range width * 8 {
+	for i := range len(bitmap) * 8 {
 		if bitmap[i/8]&(0x80>>(i%8)) != 0 {
 			if i >= portCount {
 				return nil, errors.New("invalid native physical port bitmap")

@@ -67,7 +67,8 @@ func TestStockDiagnostics(t *testing.T) {
 		t.Fatalf("port counters = %+v, %v", counters, err)
 	}
 	ipv4, err := c.ManagementIPv4Read.ManagementIPv4(ctx)
-	if err != nil || ipv4.Mode != switches.IPv4Static || ipv4.Configured == nil ||
+	if err != nil || ipv4.Interface != "management" || ipv4.VLAN != 1 ||
+		ipv4.Mode != switches.IPv4Static || ipv4.Configured == nil ||
 		ipv4.Configured.Address != "192.0.2.20/24" || ipv4.Configured.Gateway != "192.0.2.1" ||
 		ipv4.DNSEnabled || !reflect.DeepEqual(ipv4.NameServers, []string{}) {
 		t.Fatalf("management IPv4 = %+v, %v", ipv4, err)

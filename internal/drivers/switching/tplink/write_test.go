@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,6 +310,7 @@ type writeFixture struct {
 	changeSpeedOnRecheck bool
 	settingsReads        int
 	nullLink             bool
+	port6Negotiated      int
 	name                 string
 	tag, untag           uint
 	pvid                 int
@@ -319,17 +321,22 @@ type writeFixture struct {
 	igmpPage             string
 	identityPage         string
 	counterPage          string
+	mirrorPage           string
+	mirrorApply          func(string, url.Values)
 	managementDHCP       bool
 	managementAddress    string
 	managementMask       string
 	managementGateway    string
+	managementPage       func() string
 	rejectManagementRead bool
+	loopEnabled          int
+	quiescent            bool
 }
 
 func newWriteFixture(t *testing.T) *writeFixture {
 	t.Helper()
 	f := &writeFixture{
-		mode: 1, pvid: 1, admin: 1, lag: 1,
+		mode: 1, pvid: 1, admin: 1, lag: 1, loopEnabled: 1,
 		managementAddress: "192.0.2.20", managementMask: "255.255.255.0", managementGateway: "192.0.2.1",
 		igmpPage:     `<script>var igmp_ds = {state:1,suppressionState:0,count:1,ipStr:[0xEF010203],vlanStr:[42],portStr:[0x81],lagMbrs:[0,0]};</script>`,
 		identityPage: `<script>var info_ds = {hardwareStr:["TL-SG108E 4.0"], firmwareStr:["1.0.0 Build 20211021 Rel.58928"], macStr:["02-00-00-00-00-42"], descriStr:["Lab_Switch"]};</script>`,
@@ -358,8 +365,12 @@ func newWriteFixture(t *testing.T) *writeFixture {
 			if f.changeSpeedOnRecheck && f.settingsReads > 1 {
 				speed = 4
 			}
+			uplink := 6
+			if f.quiescent {
+				uplink = 0
+			}
 			fmt.Fprintf(w, `<script>var all_info = {state:[1,%d,1,1,1,1,1,1,0,0], spd_cfg:[%d,6,1,1,1,1,1,1,0,0],
-spd_act:[0,%s,0,0,0,0,0,6,0,0], fc_cfg:[0,1,0,0,0,0,0,0,0,0], fc_act:[0,0,0,0,0,0,0,0,0,0], trunk_info:[0,0,0,0,0,%d,%d,0,0,0]};</script>`, f.admin, speed, link, f.lag, f.lag)
+ spd_act:[0,%s,0,0,0,%d,0,%d,0,0], fc_cfg:[0,1,0,0,0,0,0,0,0,0], fc_act:[0,0,0,0,0,0,0,0,0,0], trunk_info:[0,0,0,0,0,%d,%d,0,0,0]};</script>`, f.admin, speed, link, f.port6Negotiated, uplink, f.lag, f.lag)
 		case vlanPath:
 			switch {
 			case f.mode == 0:
@@ -382,9 +393,23 @@ vids:[1,42], names:["Default",%q], tagMbrs:[0,%#x], untagMbrs:[0xff,%#x]};</scri
 			fmt.Fprint(w, `<script>var max_port_num = 8;
 var all_info = {state:[1,1,1,1,1,1,1,1,0,0], link_status:[6,0,0,0,0,0,0,0,0,0],
 pkts:[100,1,200,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]};</script>`)
+		case "/PortMirrorRpm.htm":
+			fmt.Fprint(w, f.mirrorPage)
+		case "/mirror_enabled_set.cgi", "/mirrored_port_set.cgi":
+			f.writes++
+			if r.Method != http.MethodGet || r.Referer() != f.origin+"/PortMirrorRpm.htm" {
+				t.Errorf("wrong mirror method or referer: %s", r.Method)
+			}
+			if f.mirrorApply != nil {
+				f.mirrorApply(r.URL.Path, r.URL.Query())
+			}
 		case "/IpSettingRpm.htm":
 			if f.rejectManagementRead && f.writes != 0 {
 				http.Error(w, "disconnected", http.StatusServiceUnavailable)
+				return
+			}
+			if f.managementPage != nil {
+				fmt.Fprint(w, f.managementPage())
 				return
 			}
 			mode := 0
@@ -418,7 +443,20 @@ pkts:[100,1,200,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]};</sc
 			}
 			fmt.Fprint(w, `<script>var tip = "Operation successful.";</script>`)
 		case "/LoopPreventionRpm.htm":
-			fmt.Fprint(w, `<script>var lpEn=1; var tip="";</script>`)
+			fmt.Fprintf(w, `<script>var lpEn=%d; var tip="";</script>`, f.loopEnabled)
+		case "/loop_prevention_set.cgi":
+			f.writes++
+			q := r.URL.Query()
+			if r.Method != http.MethodGet || len(q) != 2 || q.Get("apply") != "Apply" || (q.Get("lpEn") != "0" && q.Get("lpEn") != "1") {
+				t.Errorf("unexpected loop prevention form: %s %v", r.Method, q)
+			}
+			if !f.ignoreWrites {
+				f.loopEnabled = 0
+				if q.Get("lpEn") == "1" {
+					f.loopEnabled = 1
+				}
+			}
+			fmt.Fprint(w, `<script>var tip="Operation successful.";</script>`)
 		case "/IgmpSnoopingRpm.htm":
 			fmt.Fprint(w, f.igmpPage)
 		case "/VlanPortBasicRpm.htm":

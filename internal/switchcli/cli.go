@@ -206,7 +206,7 @@ func (c *console) loop(ctx context.Context) error {
 		if len(words) == 0 {
 			continue
 		}
-		if strings.EqualFold(words[0], "install") {
+		if strings.EqualFold(words[0], "install") || strings.EqualFold(words[0], "copy") {
 			words, err = shellio.SplitQuotedLine(line)
 			if err != nil {
 				if !interactive {
@@ -437,11 +437,17 @@ func (c *console) execute(ctx context.Context, words []string) error {
 	case "write memory --apply", "reload --apply":
 		return c.executeLifecycle(ctx, strings.TrimSuffix(command, " --apply"))
 	}
+	if handled, err := c.handleCableTest(ctx, words); handled {
+		return err
+	}
 	if strings.EqualFold(words[0], "boot") {
 		return c.configureBoot(ctx, words)
 	}
 	if strings.EqualFold(words[0], "install") {
 		return c.installFirmware(ctx, words[1:])
+	}
+	if strings.EqualFold(words[0], "copy") {
+		return c.copyRunningConfig(ctx, words[1:])
 	}
 	if handled, err := c.configure(ctx, command, words); handled {
 		return err

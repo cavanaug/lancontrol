@@ -76,7 +76,7 @@ func vlanConfigLines(vlan *switches.VLAN) []string {
 		lines = append(lines, " tagged ports "+sessionDisplayValue(strings.Join(vlan.Tagged, ",")))
 	}
 	if len(vlan.Untagged) != 0 {
-		lines = append(lines, " untagged ports "+sessionDisplayValue(strings.Join(vlan.Untagged, ",")))
+		lines = append(lines, " ! untagged members: "+sessionDisplayValue(strings.Join(vlan.Untagged, ",")))
 	}
 	return lines
 }

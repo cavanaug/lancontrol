@@ -28,7 +28,10 @@ func (d *device) bindWrites(conn *switches.Connection) {
 	if d.mac != "" {
 		conn.VLANWrite, conn.InterfaceWrite = d, d
 		conn.IGMPConfigWrite = d
+		conn.LoopConfigWrite = d
+		conn.MirroringWrite = d
 		conn.ChangeSet = d
+		conn.ConfigCopyWrites = switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortAdmin
 		conn.BindStagedEdits()
 	}
 }

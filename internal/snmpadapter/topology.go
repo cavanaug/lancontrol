@@ -215,8 +215,8 @@ func spanningTreeMIB(tree switches.STPStatus, numbers map[string]int32) []mibIns
 		return nil
 	}
 	var values []mibInstance
-	if root, err := net.ParseMAC(tree.RootBridgeID); err == nil && len(root) == 8 && [8]byte(root) != [8]byte{} {
-		values = append(values, instance(dot1dStpRoot, 0, OctetString, string(root)))
+	if root, ok := switches.ParseSTPBridgeID(tree.RootBridgeID); ok {
+		values = append(values, instance(dot1dStpRoot, 0, OctetString, string(root[:])))
 	}
 	if tree.RootPathCost != nil && *tree.RootPathCost <= math.MaxInt32 {
 		values = append(values, instance(dot1dStpRootCost, 0, Integer, int32(*tree.RootPathCost)))

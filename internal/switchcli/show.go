@@ -51,6 +51,17 @@ type capabilityItem struct {
 	available bool
 }
 
+const (
+	showNTPCommand       = "show ntp"
+	showNTPStatusCommand = "show ntp status"
+	ntpSessionCapability = "[no] ntp server HOST (configure session)"
+	saveCapability       = "write memory --apply"
+	rebootCapability     = "reload --apply"
+	installCapability    = "install source SOURCE [destination image:] [now] reload"
+	ipv4WriteCapability  = "Apply management IPv4 changes"
+	cableTestCapability  = cableTestCommand + " PORT --apply"
+)
+
 type commandGroup struct {
 	title    string
 	commands []liveCommand
@@ -111,6 +122,7 @@ func (c *console) commandGroups() []commandGroup {
 				{"Configure VLANs", s.VLANEdit != nil},
 				{"Enable/disable 802.1Q (one-shot command or API)", s.VLANModeWrite != nil},
 				{"Configure port VLAN settings", s.PortEdit != nil},
+				{accessVLANCommand, s.AccessVLANChangeSet != nil && c.device.WriteCapabilityError == nil},
 				{"Stage and force management uplink descriptions", s.PortDescriptionForce},
 				{"Configure logical interface descriptions", s.LogicalDescEdit != nil},
 				{"Enable/disable port isolation", s.PortIsolationWrite},
@@ -147,7 +159,8 @@ func (c *console) commandGroups() []commandGroup {
 				{"Enable/disable BPDU passthrough", s.BPDUPassthroughRead != nil && s.BPDUPassthroughWrite != nil},
 				{"Configure the MSTP region", s.MSTPRegionWrite != nil},
 				{"Configure MSTP instances", s.MSTPInstanceWrite != nil},
-				{"Enable/disable global loop detection", s.LoopConfigWrite != nil},
+				{"Enable/disable global loop detection", s.LoopConfigWrite != nil && !s.LoopModeWrite},
+				{"Configure global loop-protection mode", s.LoopModeWrite},
 			},
 		},
 		{
@@ -196,6 +209,7 @@ func (c *console) commandGroups() []commandGroup {
 				bindRead(c, "show poe", s.PoERead, switches.PoEReader.PoE, showPoEPorts),
 			},
 			features: []capabilityItem{
+				{cableTestCapability, s.CableTest != nil},
 				{"Configure mirror sessions", s.MirroringWrite != nil},
 				{"Configure storm control", s.StormControlWrite != nil},
 				{"Configure global QoS settings", s.QoSGlobalWrite != nil},
@@ -207,6 +221,8 @@ func (c *console) commandGroups() []commandGroup {
 			title: "Management",
 			commands: append([]liveCommand{
 				version,
+				c.runningConfigView(),
+				bindRead(c, "show startup-config", s.StartupConfigRead, switches.StartupConfigReader.StartupConfig, showStartupConfig),
 				bindRead(c, "show system", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo,
 					func(out io.Writer, info switches.SystemInfo) error {
 						return showSystemInfo(out, c.device.Identity(), info, false)
@@ -216,8 +232,8 @@ func (c *console) commandGroups() []commandGroup {
 						return showSystemInfo(out, c.device.Identity(), info, true)
 					}),
 				bindRead(c, "show snmp", s.SNMPRead, switches.SNMPReader.SNMPConfig, showSNMPConfig),
-				bindRead(c, "show ntp", s.NTPRead, switches.NTPReader.NTP, showNTP),
-				bindRead(c, "show ntp status", s.NTPRead, switches.NTPReader.NTP, showNTPStatus),
+				bindRead(c, showNTPCommand, s.NTPRead, switches.NTPReader.NTP, showNTP),
+				bindRead(c, showNTPStatusCommand, s.NTPRead, switches.NTPReader.NTP, showNTPStatus),
 				bindRead(c, "show logging", s.SyslogRead, switches.SyslogReader.Syslog, showSyslog),
 				bindRead(c, "show boot-config", s.FirmwareBootRead, switches.FirmwareBootReader.FirmwareBoot, showFirmwareBoot),
 				bindRead(c, "show configuration slots", s.ConfigBootRead, switches.ConfigurationBootReader.ConfigurationBoot, showConfigurationBoot),
@@ -230,14 +246,16 @@ func (c *console) commandGroups() []commandGroup {
 				{"Configure system contact", systemFields&switches.SystemContact != 0},
 				{"Provision a read-only SNMPv3 account", s.SNMPWrite != nil},
 				{"[no] logging host HOST", s.SyslogWrite != nil},
-				{"[no] ntp server HOST (configure session)", s.NTPWrite != nil},
+				{ntpSessionCapability, s.NTPWrite != nil},
 				{"boot system {image1:|image2:}", s.FirmwareBootWrite != nil},
 				{"boot startup-config {config1:|config2:} (switchctl extension)", s.ConfigBootWrite != nil},
-				{"write memory --apply", s.StartupSave != nil && !c.configuring},
-				{"reload --apply", s.Reboot != nil && !c.configuring},
-				{"install source SOURCE [destination image:] [now] reload", s.FirmwareUpgrade != nil && !c.configuring},
+				{saveCapability, s.StartupSave != nil},
+				{rebootCapability, s.Reboot != nil},
+				{installCapability, s.FirmwareUpgrade != nil},
 				{"Preview management IPv4 changes", s.ManagementIPv4Plan != nil},
+				{ipv4WriteCapability, s.ManagementIPv4Write != nil},
 				{"export config PATH", s.Backup != nil},
+				{copyRunningConfigCommand, (s.ChangeSet != nil || s.AccessVLANChangeSet != nil) && c.device.WriteCapabilityError == nil},
 				{"configure session [NAME]", c.canConfigure()},
 				{"show session-config diffs", true},
 			},
@@ -262,6 +280,9 @@ func showNeighbors(out io.Writer, neighbors []switches.Neighbor) error {
 
 func (c *console) unsupported(command string) error {
 	id := c.device.Identity()
+	if c.device.FirmwareLimitations&nativeCapability[command] != 0 {
+		return fmt.Errorf("%s is unavailable in %s %s / %s firmware", command, id.Model, id.Hardware, id.Firmware)
+	}
 	return fmt.Errorf("%s is not implemented for %s %s / %s", command, id.Model, id.Hardware, id.Firmware)
 }
 
@@ -282,35 +303,38 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 		groups = append(groups, session)
 	}
 	const availability = "Availability"
-	// A 60-column command field fits the longest session command and keeps
-	// the full frame within 80 columns, even outside configuration mode.
-	nameWidth := 60
+	statusWidth := len("Not-Implemented")
+	nameWidth := 57
 	for _, group := range groups {
 		nameWidth = max(nameWidth, len(group.title))
 		for _, entry := range group.commands {
 			nameWidth = max(nameWidth, len(entry.capabilityLabel()))
+			if all {
+				statusWidth = max(statusWidth, len(c.capabilityStatus(entry.capabilityLabel(), entry.run != nil)))
+			}
 		}
 		for _, feature := range group.features {
 			nameWidth = max(nameWidth, len(feature.name))
+			if all {
+				statusWidth = max(statusWidth, len(c.capabilityStatus(feature.name, feature.available)))
+			}
 		}
 	}
-	widths := []int{nameWidth, len(availability)}
+	widths := []int{nameWidth, statusWidth}
 	if !all {
 		// Fold the status column, including its separator and padding,
 		// into the single column so the short view has the same frame.
-		widths = []int{nameWidth + len(availability) + 3}
+		widths = []int{nameWidth + statusWidth + 3}
 	}
 	wroteGroup := false
 	for _, group := range groups {
 		var rows [][]string
 		add := func(name string, available bool) {
 			switch {
-			case !all && available:
+			case !all && available && !(c.configuring && operationalOnlyCapability(name)):
 				rows = append(rows, []string{name})
-			case all && available:
-				rows = append(rows, []string{name, "Available"})
 			case all:
-				rows = append(rows, []string{name, "Unavailable"})
+				rows = append(rows, []string{name, c.capabilityStatus(name, available)})
 			}
 		}
 		for _, entry := range group.commands {
@@ -341,7 +365,7 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 		wroteGroup = true
 	}
 	if !all {
-		_, err := fmt.Fprintln(c.out, "\nUse show capabilities all to include unavailable features.")
+		_, err := fmt.Fprintln(c.out, "\nUse show capabilities all to see the status of all capabilities.")
 		return err
 	}
 	return nil

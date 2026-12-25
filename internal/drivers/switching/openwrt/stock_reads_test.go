@@ -42,6 +42,8 @@ case "$remote" in
         'stage delete "$work/system.cfg01.log_ip"'*)
           [ -z "$action" ] || exit 1
           action=delete;;
+        'stage set "$work/system.cfg01.log_port='*|'stage delete "$work/system.cfg01.log_port"'*)
+          exit 1;;
         'report committed')
           if [ -n "$FIXTURE_SYSLOG_WRITES" ]; then
             printf '%s %s\n' "$action" "$host" >> "$FIXTURE_SYSLOG_WRITES"
@@ -81,6 +83,10 @@ while IFS= read -r input; do
           log_options="$log_options
 system.cfg01.log_ip='$(cat "$FIXTURE_SYSLOG_STATE")'"
         fi
+        if [ -n "$FIXTURE_SYSLOG_PORT" ]; then
+          log_options="$log_options
+system.cfg01.log_port='$FIXTURE_SYSLOG_PORT'"
+        fi
       fi
       data="12345678-1234-4321-abcd-0123456789ab
 ${FIXTURE_SYSLOG_UCI_STATUS:-clean}
@@ -94,7 +100,7 @@ $log_options
         host=collector.example
         if [ -z "$FIXTURE_SYSLOG_STUCK" ]; then host=$(cat "$FIXTURE_SYSLOG_STATE"); fi
         data="{\"log\":{\"instances\":{\"logd\":{\"running\":true},\"logremote\":
-          {\"running\":true,\"command\":[\"/sbin/logread\",\"-f\",\"-h\",\"fixture\",\"-r\",\"$host\",\"514\",\"-p\",\"/var/run/logread.2.pid\",\"-u\"]}}}}"
+          {\"running\":true,\"command\":[\"/sbin/logread\",\"-f\",\"-h\",\"fixture\",\"-r\",\"$host\",\"${FIXTURE_SYSLOG_PORT:-514}\",\"-p\",\"/var/run/logread.2.pid\",\"-u\"]}}}}"
       fi;;
     *'/proc/sys/kernel/hostname'*'/lib/functions/system.sh'*'get_mac_label'*'ubus call system info'*)
       data="${FIXTURE_HOSTNAME-fixture-current}
@@ -346,6 +352,53 @@ done`
 			t.Fatalf("expected no native writes: %q, %v", data, err)
 		}
 	}
+	t.Run("syslog create binds the explicit UDP port to its preview", func(t *testing.T) {
+		t.Setenv("FIXTURE_SYSLOG_PORT", "5514")
+		backend, _, writes := setupSyslogChangeSet(t, "")
+		ops := []changeset.Operation[switches.Mutation]{step(1, "create", "collector.example")}
+		intent := ops[0].Mutation.Syslog
+		intent.Port = new(5514)
+		want := switches.SyslogConfig{Enabled: new(true), Destinations: []switches.SyslogDestination{
+			{Host: "collector.example", Port: 5514, Transport: "udp", Enabled: new(true)},
+		}}
+
+		preview, err := backend.PreviewChangeSet(t.Context(), ops)
+		if err != nil || len(preview.Steps) != 1 || preview.Steps[0].Status != "planned" ||
+			!reflect.DeepEqual(preview.Steps[0].After, want) {
+			t.Fatalf("preview = %+v, %v; want planned %+v", preview, err, want)
+		}
+		assertNoSyslogWrites(t, writes)
+
+		*intent.Port = 6514
+		result, err := backend.CommitChangeSet(t.Context(), ops, &preview)
+		if !errors.Is(err, switches.ErrConflict) || result.Attempted {
+			t.Errorf("commit with a changed explicit port = %+v, %v; want preview conflict", result, err)
+		}
+		assertNoSyslogWrites(t, writes)
+
+		intent.Port = nil
+		result, err = backend.CommitChangeSet(t.Context(), ops, &preview)
+		if !errors.Is(err, switches.ErrConflict) || result.Attempted {
+			t.Errorf("commit with the port omitted = %+v, %v; want preview conflict", result, err)
+		}
+		assertNoSyslogWrites(t, writes)
+
+		intent.Port = new(5514)
+		result, err = backend.CommitChangeSet(t.Context(), ops, &preview)
+		if err != nil || !result.Attempted || len(result.Steps) != 1 || result.Steps[0].Status != "verified" ||
+			!reflect.DeepEqual(result.Steps[0].After, want) {
+			t.Fatalf("commit = %+v, %v; want verified %+v", result, err, want)
+		}
+
+		result, err = backend.CommitChangeSet(t.Context(), ops, nil)
+		if err != nil || result.Attempted || len(result.Steps) != 1 || result.Steps[0].Status != "unchanged" ||
+			!reflect.DeepEqual(result.Steps[0].After, want) {
+			t.Fatalf("reapply = %+v, %v; want unchanged %+v", result, err, want)
+		}
+		if data, err := os.ReadFile(writes); err != nil || string(data) != "set collector.example\n" {
+			t.Fatalf("native transactions = %q, %v; want one host write", data, err)
+		}
+	})
 	t.Run("syslog replacement previews both steps and writes log_ip once", func(t *testing.T) {
 		backend, saved, writes := setupSyslogChangeSet(t, "collector.example")
 		ops := []changeset.Operation[switches.Mutation]{

@@ -40,6 +40,10 @@ Switch drivers live in [`internal/drivers/switching/`](internal/drivers/switchin
 AP drivers live in [`internal/drivers/wireless/`](internal/drivers/wireless/).
 Shared HTTP and OpenWrt SSH code live in [`internal/transport/`](internal/transport/).
 
+Upgrading to v0.4.11? Read the
+[VLAN write compatibility note](docs/automation.md#v0411-compatibility-note)
+before upgrading automation that sets untagged membership.
+
 ## Quick start
 
 Choose the archive for your platform:
@@ -199,6 +203,7 @@ A write command executes when `--dry-run` is omitted. Use
 ## Stage and commit changes
 
 The shell follows an [Arista EOS configuration-session subset](docs/cli.md).
+See [Variances from Arista EOS](docs/eos-variances.md) for where and why it differs.
 
 Qualified write-capable web profiles can stage one VLAN or physical port at a
 time. For example, to preview creating unused VLAN 120 with numeric port 7
@@ -220,18 +225,18 @@ session lab` resumes it.
 Preview and commit warn if an affected port is reported up. A live link
 alone does not prevent the edit.
 
-`tagged ports` and `untagged ports` replace their respective membership lists.
+`tagged ports` replaces the VLAN's tagged membership list.
 Use a comma-separated list of native port labels (`g2,g4` on NETGEAR), ranges
 on switches with numeric ports (`2,4-6`), or `none` to clear a list.
 `no vlan ID` stages deletion. VLAN 1 and VLANs in use as a PVID cannot be
 deleted.
 
-To change a port's PVID, first commit its untagged membership in the target
-VLAN. Then select it with `interface PORT` and stage
-`switchport pvid ID`. On profiles with frame-admission writes,
+On profiles that require existing untagged membership in the target VLAN,
+check `show vlan` before changing a port's PVID. Select `interface PORT` and
+stage `switchport pvid ID`. On profiles with frame-admission writes,
 `switchport accept-frame MODE` accepts the modes qualified for that profile.
-After changing the PVID, you can remove
-the port from its former untagged VLAN as a separate change.
+Direct edits to untagged VLAN membership are unavailable in the shell and
+API; use the device's native management interface for those edits.
 
 `commit --dry-run` validates against fresh running state. `commit` checks the
 draft baseline under the driver's apply lock, submits the native change, and

@@ -100,15 +100,36 @@ func validLLDP(cfg switches.LLDPConfig) bool {
 		reinit >= 1 && reinit <= 10 && tx >= 1 && tx <= 8191 && interval >= 4*tx
 }
 
+func validateLLDPUpdate(req switches.Mutation) error {
+	if req.LLDP == nil || req.Action != "update" {
+		return switches.ErrInvalidRequest
+	}
+	return req.LLDP.Validate()
+}
+
+func overlayLLDP(before switches.LLDPConfig, intent *switches.LLDPIntent) (switches.LLDPConfig, error) {
+	if intent.Expected != nil && *intent.Expected != before {
+		return switches.LLDPConfig{}, fmt.Errorf("%w: staged LLDP configuration changed; abort and restage", switches.ErrConflict)
+	}
+	after := intent.Overlay(before)
+	if !validLLDP(after) {
+		return switches.LLDPConfig{}, fmt.Errorf("%w: LLDP requires interval 5–32767 seconds, at least four times the transmit delay, and hold multiplier 2–10", switches.ErrInvalidRequest)
+	}
+	return after, nil
+}
+
+func lldpPayload(cfg switches.LLDPConfig) nativeLLDP {
+	return nativeLLDP{
+		Enabled: &cfg.Enabled, Interval: &cfg.AdvertisementIntervalSeconds, Hold: &cfg.HoldMultiplier,
+		ReinitDelay: &cfg.ReinitDelaySeconds, TransmitDelay: &cfg.TransmitDelaySeconds,
+	}
+}
+
 func (d *device) mutateLLDP(ctx context.Context, req switches.Mutation, apply bool) (switches.Result, error) {
 	if !d.hasStockLayer2Reads() {
 		return switches.Result{}, switches.ErrUnsupported
 	}
-	intent := req.LLDP
-	if intent == nil || req.Action != "update" {
-		return switches.Result{}, switches.ErrInvalidRequest
-	}
-	if err := intent.Validate(); err != nil {
+	if err := validateLLDPUpdate(req); err != nil {
 		return switches.Result{}, err
 	}
 	if apply {
@@ -125,21 +146,15 @@ func (d *device) mutateLLDP(ctx context.Context, req switches.Mutation, apply bo
 	if err != nil {
 		return switches.Result{}, err
 	}
-	if intent.Expected != nil && *intent.Expected != before {
-		return switches.Result{}, fmt.Errorf("%w: staged LLDP configuration changed; abort and restage", switches.ErrConflict)
-	}
-	after := intent.Overlay(before)
-	if !validLLDP(after) {
-		return switches.Result{}, fmt.Errorf("%w: LLDP requires interval 5–32767 seconds, at least four times the transmit delay, and hold multiplier 2–10", switches.ErrInvalidRequest)
+	after, err := overlayLLDP(before, req.LLDP)
+	if err != nil {
+		return switches.Result{}, err
 	}
 	result := switches.Result{Changed: before != after, Before: before, After: after}
 	if !apply || !result.Changed {
 		return result, nil
 	}
-	body, err := json.Marshal(nativeLLDP{
-		Enabled: &after.Enabled, Interval: &after.AdvertisementIntervalSeconds, Hold: &after.HoldMultiplier,
-		ReinitDelay: &after.ReinitDelaySeconds, TransmitDelay: &after.TransmitDelaySeconds,
-	})
+	body, err := json.Marshal(lldpPayload(after))
 	if err != nil {
 		return switches.Result{}, err
 	}

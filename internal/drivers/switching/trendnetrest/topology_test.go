@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -367,6 +366,9 @@ type topologyFixture struct {
 	timeouts                []map[string]any
 	lacp                    map[string]any
 	lbd                     bool
+	loopPortFault           bool
+	loopSTPAfterWrite       bool
+	loopUplink              string
 	active                  bool
 	dropLinkOnRSTPApply     bool
 	discard                 bool
@@ -378,18 +380,25 @@ type topologyFixture struct {
 
 func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 	t.Helper()
+	conn, f := newTopologyFixtureFor(t, draftFixtureModel{"TEG-3102WS", "v1.0R", "v1.00.16", 8, 10, "v3.01.347"})
+	return conn.Session.(*device), f
+}
+
+func newTopologyFixtureFor(t *testing.T, model draftFixtureModel) (*switches.Connection, *topologyFixture) {
+	t.Helper()
 	f := &topologyFixture{
 		stp: map[string]any{
 			"enable": true, "protocol": "rstp",
 			"globalStpSettings": map[string]any{"priority": 32768, "forwardDelay": 15, "maximumAge": 20, "txHoldCount": 6, "helloTime": 2},
 		},
-		lacp:      map[string]any{"systemPriority": 32768, "loadBalanceAlgorithm": "src-dest-mac"},
-		instances: []map[string]any{},
+		lacp:       map[string]any{"systemPriority": 32768, "loadBalanceAlgorithm": "src-dest-mac"},
+		instances:  []map[string]any{},
+		loopUplink: "8",
 	}
-	for i := 1; i <= 18; i++ {
+	for i := 1; i <= model.total+8; i++ {
 		id := strconv.Itoa(i)
-		if i > 10 {
-			id = "t" + strconv.Itoa(i-10)
+		if i > model.total {
+			id = "t" + strconv.Itoa(i-model.total)
 		}
 		f.rstp = append(f.rstp, map[string]any{
 			"portID": id, "priority": 128, "pathCost": 20000, "edgePortConf": "No", "p2PMacConf": "Auto", "enable": true,
@@ -397,17 +406,26 @@ func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 		if i <= 8 {
 			f.groups = append(f.groups, map[string]any{"lagID": i, "mode": float64(0), "memberPorts": "", "activePorts": ""})
 		}
-		if i <= 10 {
+		if i <= model.total {
 			f.timeouts = append(f.timeouts, map[string]any{"portNo": i, "timeout": "long"})
 		}
 	}
-	target, _ := newFixture(t, map[string]string{
-		"/api/system/status": strings.Replace(deviceInfo, `"modelName":`, fmt.Sprintf(`"macAddr":%q,"modelName":`, fixtureDeviceMAC(0x19)), 1),
-	}, func(w http.ResponseWriter, r *http.Request) bool {
+	p := withFixtureWriteDigest(profileForFixture(t, model))
+	overrides := model.overrides(t)
+	overrides["/"] = loginPage + fmt.Sprintf(`<script src="%s"></script>`, p.writeBundle.path)
+	target, _ := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == p.writeBundle.path {
+			fmt.Fprint(w, fixtureBundle)
+			return true
+		}
 		reply := map[string]any{"errCode": 0}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/gvrp":
+			reply["gvrpConfs"] = map[string]any{"gvrpState": false}
+		case "GET /api/vlans/vtp":
+			reply["vtpConfs"] = map[string]any{"vtpState": false}
 		case "GET /api/stp":
 			reply["stpConfs"] = f.stp
 		case "GET /api/stp/rstp":
@@ -425,9 +443,12 @@ func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 		case "GET /api/stp/mst":
 			reply["mstpConfs"] = map[string]any{"mstInstance": f.instances, "mstPort": []any{}}
 		case "GET /api/lbd":
-			status := make([]map[string]any, 10)
+			status := make([]map[string]any, model.total)
 			for i := range status {
 				status[i] = map[string]any{"portNo": i + 1, "portStatus": "Normal"}
+			}
+			if f.loopPortFault {
+				status[model.total-1]["portStatus"] = "Loop"
 			}
 			reply["lbdConfs"] = map[string]any{"enable": f.lbd, "status": status}
 		case "GET /api/lag":
@@ -442,7 +463,7 @@ func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 				map[string]any{"id": 3, "sessionState": false, "destPort": 0, "srcRxPorts": "", "srcTxPorts": ""},
 			}
 		case "GET /api/system/settings/mgmtinterface":
-			reply["mgmtInterface"] = map[string]any{"vlanID": 1, "uplinkPort": "8"}
+			reply["mgmtInterface"] = map[string]any{"vlanID": 1, "uplinkPort": f.loopUplink}
 		case "GET /api/system/settings/network":
 			reply["networkConfs"] = []any{}
 		case "GET /api/system/settings/network/ipv6":
@@ -452,11 +473,11 @@ func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 		case "GET /api/voicevlan":
 			reply["voiceVlanConfs"] = map[string]any{"voiceVlanState": "Disabled", "voiceVlanID": 0}
 		case "GET /api/customize_vlan":
-			reply["vlanConfs"] = []any{map[string]any{"vlanID": 1, "vlanName": "Default", "tagged_ports": "", "untagged_ports": "1-10", "forbidden_ports": "", "advertise_state": true}}
+			reply["vlanConfs"] = []any{map[string]any{"vlanID": 1, "vlanName": "Default", "tagged_ports": "", "untagged_ports": fmt.Sprintf("1-%d", model.total), "forbidden_ports": "", "advertise_state": true}}
 		case "GET /api/vlans/advanced":
 			reply["vlanAdvancedConfs"] = []any{map[string]any{"vlanID": 1, "vlanStatus": "Static"}}
 		case "GET /api/ports":
-			fmt.Fprint(w, portReply(t, func(rows []map[string]any) []map[string]any {
+			fmt.Fprint(w, portReplyWithCount(t, model.total, func(rows []map[string]any) []map[string]any {
 				for _, row := range rows {
 					row["pvid"], row["tagged_vlans"], row["untagged_vlans"] = 1, "", "1"
 					if strings.HasPrefix(row["portID"].(string), "t") {
@@ -487,14 +508,12 @@ func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
 		}
 		return true
 	})
-	origin, err := url.Parse(target)
+	conn, err := connect(t.Context(), target, true, credentials(t), []profile{p})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &device{
-		origin: origin, client: http.DefaultClient, profile: profiles[0],
-		token: "fixture-token", mac: fixtureDeviceMAC(0x19), writeUI: true, layer2DraftWrites: true,
-	}, f
+	t.Cleanup(conn.Close)
+	return conn, f
 }
 
 func (f *topologyFixture) apply(t *testing.T, path string, body []byte) {
@@ -533,6 +552,9 @@ func (f *topologyFixture) apply(t *testing.T, path string, body []byte) {
 		}
 	case "/api/lbd":
 		f.lbd = object["enable"] == true
+		if f.loopSTPAfterWrite {
+			f.stp["enable"] = false
+		}
 	case "/api/lag":
 		switch {
 		case object["portTrunkings"] != nil:

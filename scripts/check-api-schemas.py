@@ -224,6 +224,7 @@ def check_switchctl(binary):
         "/device", "/system", "/capabilities", "/snapshot", "/vlans", "/vlans/{id}",
         "/interfaces", "/interfaces/{id}", "/interfaces/{id}/vlan",
         "/interface-status", "/interfaces/{id}/status",
+        "/mirror-sessions", "/mirror-sessions/{id}", "/syslog",
     }
     bodies = {
         "createVLAN": {"vlan_id": 42, "name": "Fixture"},
@@ -323,9 +324,11 @@ def check_switchctl(binary):
         ("/igmp-snooping/config", None, {"global": {"enabled": False, "unknown": 1}}),
         ("/mld-snooping/config", None, {"global": {"enabled": False}, "vlan": {"id": 42, "enabled": False}}),
         ("/mirror-sessions/{id}", "1", {"enabled": False, "destination_ingress": False}),
+        ("/loop-detection", None, {"enabled": True, "mode": "detection"}),
         ("/qos", None, {"wrr_weights": [None]}),
     ):
         invoke("patch", path, resource=resource, body=body, error="invalid_request", validate_body=False)
+    invoke("patch", "/loop-detection", body={"mode": "detection"}, error="unsupported")
     invoke("post", "/firmware/prepare", body={
         "directory": "prepared", "latest": True, "image": "sysupgrade.bin",
     }, error="invalid_request", validate_body=False)

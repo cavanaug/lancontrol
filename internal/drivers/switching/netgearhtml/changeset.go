@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/cavanaug/switchctl/internal/changeset"
@@ -17,7 +18,12 @@ type changeSetBaseline struct {
 	device *device
 	serial string
 	draft  string
-	state  writeState
+	state  changeSetState
+}
+
+type changeSetState struct {
+	writeState
+	logical []lagSlot
 }
 
 type changeSetStep struct {
@@ -33,7 +39,7 @@ func (d *device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation
 	if err != nil {
 		return changeset.Preview{}, err
 	}
-	before, err := d.readWriteState(ctx)
+	before, err := d.readChangeSetState(ctx, ops)
 	if err != nil {
 		return changeset.Preview{}, err
 	}
@@ -56,11 +62,15 @@ func (d *device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation
 }
 
 func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview) (changeset.Result, error) {
+	return d.CommitGuardedChangeSet(ctx, ops, preview, nil)
+}
+
+func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview, guard func(context.Context) error) (changeset.Result, error) {
 	result := changeset.Result{Steps: make([]changeset.Step, len(ops))}
 	for i, op := range ops {
 		result.Steps[i] = changeset.Step{Step: op.Step, Status: "not_attempted"}
 	}
-	if len(ops) == 0 && preview == nil {
+	if len(ops) == 0 && preview == nil && guard == nil {
 		return result, nil
 	}
 	serial, err := d.writeIdentity(ctx)
@@ -72,7 +82,10 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 		return result, err
 	}
 	defer lock.Close()
-	before, err := d.readChangeSetState(ctx, serial)
+	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+		return result, err
+	}
+	before, err := d.readChangeSetState(ctx, ops)
 	if err != nil {
 		return result, err
 	}
@@ -82,7 +95,7 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 			return result, err
 		}
 		baseline, ok := preview.Baseline.(changeSetBaseline)
-		if !ok || baseline.device != d || baseline.serial != serial || baseline.draft != string(draft) || !baseline.state.sameConfig(before) {
+		if !ok || baseline.device != d || baseline.serial != serial || baseline.draft != string(draft) || !baseline.state.sameBaseline(before) {
 			return result, fmt.Errorf("%w: NETGEAR change-set preview is stale", switches.ErrConflict)
 		}
 	}
@@ -91,7 +104,30 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 		result.Steps[len(plan)].Status = "failed_before_write"
 		return result, err
 	}
+	if guard != nil {
+		if err := guard(ctx); err != nil {
+			return result, err
+		}
+	}
 
+	// Verify an unchanged batch against one fresh native read rather than
+	// rereading the same state for every exported line.
+	if !slices.ContainsFunc(plan, func(step changeSetStep) bool { return step.membership != nil || step.xui != nil }) {
+		if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+			return result, err
+		}
+		current, err := d.readChangeSetState(ctx, ops)
+		if err != nil {
+			return result, err
+		}
+		if !before.sameBaseline(current) {
+			return result, fmt.Errorf("%w: NETGEAR configuration changed after preflight", switches.ErrConflict)
+		}
+		for i, change := range plan {
+			result.Steps[i] = change.preview
+		}
+		return result, nil
+	}
 	expected := before
 	for i, change := range plan {
 		step := &result.Steps[i]
@@ -103,7 +139,7 @@ func (d *device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 			}
 			return result, fmt.Errorf("step %d: %w", step.Step, err)
 		}
-		expected = change.after
+		expected.writeState = change.after
 	}
 	return result, nil
 }
@@ -119,33 +155,75 @@ func (d *device) checkChangeSetIdentity(ctx context.Context, serial string) erro
 	return nil
 }
 
-func (d *device) readChangeSetState(ctx context.Context, serial string) (writeState, error) {
-	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
-		return writeState{}, err
+func (d *device) readChangeSetState(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeSetState, error) {
+	before, err := d.readWriteState(ctx)
+	if err != nil {
+		return changeSetState{}, err
 	}
-	return d.readWriteState(ctx)
+	state := changeSetState{writeState: before}
+	if d.lagDraft && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		intent := op.Mutation.Interface
+		return op.Mutation.Resource == "interface" && intent != nil &&
+			interfaceNumber(intent.Port) > physicalPorts && (intent.Description != nil || intent.Enabled != nil)
+	}) {
+		state.logical, err = d.lagSlots(ctx)
+	}
+	return state, err
 }
 
-func (d *device) planChangeSet(ctx context.Context, live writeState, ops []changeset.Operation[switches.Mutation]) ([]changeSetStep, error) {
-	seenVLANs, seenPorts := map[int]bool{}, map[string]bool{}
+func (s changeSetState) sameBaseline(other changeSetState) bool {
+	return s.sameConfig(other.writeState) && sameChangeSetLogical(s.logical, other.logical)
+}
+
+func sameChangeSetLogical(before, after []lagSlot) bool {
+	return slices.EqualFunc(before, after, func(a, b lagSlot) bool {
+		return a.status.Port == b.status.Port && a.status.Admin == b.status.Admin &&
+			reflect.DeepEqual(a.status.Description, b.status.Description)
+	})
+}
+
+func (d *device) checkChangeSetLogical(ctx context.Context, expected []lagSlot) error {
+	if len(expected) == 0 {
+		return nil
+	}
+	current, err := d.lagSlots(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameChangeSetLogical(expected, current) {
+		return fmt.Errorf("%w: NETGEAR logical interface settings changed after preflight", switches.ErrConflict)
+	}
+	return nil
+}
+
+type changeSetPortFields uint8
+
+const (
+	changeSetPVID changeSetPortFields = 1 << iota
+	changeSetDescription
+	changeSetAdmin
+)
+
+func (d *device) planChangeSet(ctx context.Context, live changeSetState, ops []changeset.Operation[switches.Mutation]) ([]changeSetStep, error) {
+	seenVLANs, seenPorts := map[int]bool{}, map[int]changeSetPortFields{}
 	plan := make([]changeSetStep, 0, len(ops))
 	projected := live
 	for _, op := range ops {
 		change, err := projected.planChangeSetStep(op, seenVLANs, seenPorts)
 		if err == nil {
-			err = d.preflightChangeSetStep(ctx, live, change)
+			err = d.preflightChangeSetStep(ctx, live.writeState, change)
 		}
 		if err != nil {
 			return plan, fmt.Errorf("step %d: %w", op.Step, err)
 		}
 		plan = append(plan, change)
-		projected = change.after
+		projected.writeState = change.after
 	}
 	return plan, nil
 }
 
-func (s writeState) planChangeSetStep(op changeset.Operation[switches.Mutation], vlanSeen map[int]bool, portSeen map[string]bool) (changeSetStep, error) {
-	change := changeSetStep{preview: changeset.Step{Step: op.Step, Status: "unchanged"}, after: s}
+func (s changeSetState) planChangeSetStep(op changeset.Operation[switches.Mutation], vlanSeen map[int]bool, portSeen map[int]changeSetPortFields) (changeSetStep, error) {
+	change := changeSetStep{preview: changeset.Step{Step: op.Step, Status: "unchanged"}, after: s.writeState}
 	m := op.Mutation
 	if op.Force || m.Action != "update" {
 		return change, fmt.Errorf("%w: NETGEAR change sets support only membership additions and physical PVID updates", switches.ErrUnsupported)
@@ -153,14 +231,11 @@ func (s writeState) planChangeSetStep(op changeset.Operation[switches.Mutation],
 	switch m.Resource {
 	case "vlan":
 		intent := m.VLAN
-		if intent == nil || intent.ID < 1 || intent.ID > 4093 {
+		if intent == nil || intent.ID < 1 || intent.ID > 4094 || intent.Name != nil && *intent.Name == "" {
 			return change, switches.ErrInvalidRequest
 		}
-		if intent.Name != nil || vlanSeen[intent.ID] {
-			return change, fmt.Errorf("%w: NETGEAR change sets support one membership-only update per existing VLAN", switches.ErrUnsupported)
-		}
-		if intent.Tagged == nil && intent.Untagged == nil {
-			return change, switches.ErrInvalidRequest
+		if vlanSeen[intent.ID] {
+			return change, fmt.Errorf("%w: NETGEAR change sets support one update per existing VLAN", switches.ErrUnsupported)
 		}
 		vlanSeen[intent.ID] = true
 		return s.planChangeSetMembership(change, *intent)
@@ -170,12 +245,7 @@ func (s writeState) planChangeSetStep(op changeset.Operation[switches.Mutation],
 			return change, switches.ErrInvalidRequest
 		}
 		port := interfaceNumber(intent.Port) - 1
-		if port >= physicalPorts || portSeen[intent.Port] || intent.PVID == nil || intent.Force ||
-			intent.Description != nil || intent.Enabled != nil || intent.Admission != nil || intent.Isolated != nil {
-			return change, fmt.Errorf("%w: NETGEAR change sets support one PVID-only update per physical port", switches.ErrUnsupported)
-		}
-		portSeen[intent.Port] = true
-		return s.planChangeSetPVID(change, port, *intent)
+		return s.planChangeSetInterface(change, port, *intent, portSeen)
 	default:
 		return change, switches.ErrUnsupported
 	}
@@ -183,12 +253,18 @@ func (s writeState) planChangeSetStep(op changeset.Operation[switches.Mutation],
 
 func (s writeState) planChangeSetMembership(change changeSetStep, intent switches.VLANIntent) (changeSetStep, error) {
 	index := s.vlanIndex(intent.ID)
+	var old switches.VLAN
+	if index >= 0 {
+		old = s.vlans[index]
+	}
+	if err := intent.CheckBaseline(old); err != nil {
+		return change, err
+	}
 	if index < 0 {
 		return change, switches.ErrNotFound
 	}
-	old := s.vlans[index]
-	if err := intent.CheckBaseline(old); err != nil {
-		return change, err
+	if intent.Name != nil && *intent.Name != old.Name {
+		return change, fmt.Errorf("%w: NETGEAR change sets cannot change VLAN names", switches.ErrUnsupported)
 	}
 	desired, affected, err := s.planMembership(old, intent, false)
 	if err != nil {
@@ -197,6 +273,9 @@ func (s writeState) planChangeSetMembership(change changeSetStep, intent switche
 	change.preview.Before, change.preview.After = cloneChangeSetVLAN(old), cloneChangeSetVLAN(desired)
 	if len(affected) == 0 {
 		return change, nil
+	}
+	if intent.ID > 4093 {
+		return change, switches.ErrInvalidRequest
 	}
 
 	after := s
@@ -214,22 +293,75 @@ func (s writeState) planChangeSetMembership(change changeSetStep, intent switche
 		}
 	}
 	change.after = after
+	// The name was an assertion. Keep the native write membership-only.
+	intent.Name = nil
 	change.membership = &intent
 	change.preview.Status = "planned"
 	change.preview.Warnings = []string{changeSetPersistenceWarning}
 	return change, nil
 }
 
-func (s writeState) planChangeSetPVID(change changeSetStep, port int, intent switches.InterfaceIntent) (changeSetStep, error) {
+func (s changeSetState) planChangeSetInterface(change changeSetStep, port int, intent switches.InterfaceIntent, seen map[int]changeSetPortFields) (changeSetStep, error) {
+	if intent.Force || intent.Admission != nil || intent.Isolated != nil || len(intent.ExpectedLAGMembers) != 0 {
+		return change, switches.ErrUnsupported
+	}
+	if intent.Description != nil && !validInterfaceDescription(*intent.Description) {
+		return change, switches.ErrInvalidRequest
+	}
+	var fields changeSetPortFields
+	if intent.PVID != nil {
+		fields |= changeSetPVID
+	}
+	if intent.Description != nil {
+		fields |= changeSetDescription
+	}
+	if intent.Enabled != nil {
+		fields |= changeSetAdmin
+	}
+	if fields == 0 {
+		return change, switches.ErrInvalidRequest
+	}
+	if seen[port]&fields != 0 {
+		return change, fmt.Errorf("%w: NETGEAR change set repeats an interface setting", switches.ErrUnsupported)
+	}
+	seen[port] |= fields
 	if err := intent.CheckBaseline(s.ports[port].PortVLAN); err != nil {
 		return change, err
 	}
-	steps, err := s.planInterface(port, intent)
+	var status switches.PortStatus
+	if port < physicalPorts {
+		status = s.status[port].PortStatus
+	} else {
+		if intent.PVID != nil || len(s.logical) == 0 {
+			return change, switches.ErrUnsupported
+		}
+		status = s.logical[port-physicalPorts].status
+		switch status.Admin {
+		case "Enabled":
+			status.Enabled = new(true)
+		case "Disabled":
+			status.Enabled = new(false)
+		}
+	}
+	if want := intent.ExpectedDescription; want != nil && (status.Description == nil || *want != *status.Description) {
+		return change, fmt.Errorf("%w: staged description of %s changed; abort and restage", switches.ErrConflict, intent.Port)
+	}
+	if want := intent.Description; want != nil && (status.Description == nil || *want != *status.Description) {
+		return change, fmt.Errorf("%w: NETGEAR change sets require a matching interface description", switches.ErrUnsupported)
+	}
+	if want := intent.Enabled; want != nil && (status.Enabled == nil || *want != *status.Enabled) {
+		return change, fmt.Errorf("%w: NETGEAR change sets require matching interface admin state", switches.ErrUnsupported)
+	}
+	change.preview.Before = changeSetInterface(s.ports[port].PortVLAN, status)
+	change.preview.After = change.preview.Before
+	if intent.PVID == nil {
+		return change, nil
+	}
+
+	steps, err := s.planInterface(port, switches.InterfaceIntent{Port: intent.Port, PVID: intent.PVID})
 	if err != nil {
 		return change, err
 	}
-	change.preview.Before = s.changeSetInterface(port)
-	change.preview.After = change.preview.Before
 	if len(steps) == 0 {
 		return change, nil
 	}
@@ -253,10 +385,20 @@ func cloneChangeSetVLAN(vlan switches.VLAN) switches.VLAN {
 }
 
 func (s writeState) changeSetInterface(port int) switches.Interface {
-	status := s.status[port].PortStatus
-	enabled, linkUp, description := *status.Enabled, *status.LinkUp, *status.Description
-	status.Enabled, status.LinkUp, status.Description = &enabled, &linkUp, &description
-	return switches.InterfaceFromPort(s.ports[port].PortVLAN, status)
+	return changeSetInterface(s.ports[port].PortVLAN, s.status[port].PortStatus)
+}
+
+func changeSetInterface(port switches.PortVLAN, status switches.PortStatus) switches.Interface {
+	if status.Enabled != nil {
+		status.Enabled = new(*status.Enabled)
+	}
+	if status.LinkUp != nil {
+		status.LinkUp = new(*status.LinkUp)
+	}
+	if status.Description != nil {
+		status.Description = new(*status.Description)
+	}
+	return switches.InterfaceFromPort(port, status)
 }
 
 func (d *device) preflightChangeSetStep(ctx context.Context, live writeState, change changeSetStep) error {
@@ -282,10 +424,13 @@ func (d *device) preflightChangeSetStep(ctx context.Context, live writeState, ch
 	}
 }
 
-func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected writeState, change changeSetStep, step *changeset.Step) error {
+func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected changeSetState, change changeSetStep, step *changeset.Step) error {
 	step.Status = "failed_before_write"
 	step.Before, step.Warnings = change.preview.Before, change.preview.Warnings
 	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+		return err
+	}
+	if err := d.checkChangeSetLogical(ctx, expected.logical); err != nil {
 		return err
 	}
 
@@ -294,14 +439,14 @@ func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected
 	switch {
 	case change.membership != nil:
 		var result switches.Result
-		result, err = d.mutateMembership(ctx, *change.membership, true, &lagMembershipBaseline{state: expected})
+		result, err = d.mutateMembership(ctx, *change.membership, true, &lagMembershipBaseline{state: expected.writeState})
 		if err == nil && !result.Changed {
 			return fmt.Errorf("%w: NETGEAR VLAN membership changed before apply", switches.ErrConflict)
 		}
 		after = result.After
 	case change.xui != nil:
 		var actual writeState
-		actual, err = d.runXUIStep(ctx, expected, *change.xui, []int{change.port}, true)
+		actual, err = d.runXUIStep(ctx, expected.writeState, *change.xui, []int{change.port}, true)
 		if err == nil {
 			after = actual.changeSetInterface(change.port)
 		}
@@ -325,6 +470,9 @@ func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected
 		return err
 	}
 	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+		return err
+	}
+	if err := d.checkChangeSetLogical(ctx, expected.logical); err != nil {
 		return err
 	}
 	step.Status, step.After = "verified", after

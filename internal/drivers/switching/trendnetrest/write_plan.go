@@ -24,7 +24,7 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		return nil, switches.ErrInvalidRequest
 	}
 	old, exists := s.vlans[intent.ID]
-	if s.protected[intent.ID] || (exists && !old.static) {
+	if s.vlanWriteProtected(intent.ID) {
 		return nil, fmt.Errorf("%w: TRENDnet VLAN is protected or non-static", switches.ErrConflict)
 	}
 	if action == "delete" {
@@ -63,18 +63,10 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 			advertise: true, forbidden: []string{}, static: true,
 		}
 	}
-	if intent.Name != nil {
-		if !vlanName.MatchString(*intent.Name) {
-			return nil, switches.ErrInvalidRequest
-		}
-		desired.Name = *intent.Name
+	if intent.Name != nil && !vlanName.MatchString(*intent.Name) {
+		return nil, switches.ErrInvalidRequest
 	}
-	if intent.Tagged != nil {
-		desired.Tagged = s.orderedPorts(append([]string{}, (*intent.Tagged)...))
-	}
-	if intent.Untagged != nil {
-		desired.Untagged = s.orderedPorts(append([]string{}, (*intent.Untagged)...))
-	}
+	desired = s.vlanWithIntent(desired, intent)
 	if err := s.validateMembership(desired); err != nil {
 		return nil, err
 	}
@@ -112,6 +104,29 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 		method: http.MethodPatch, path: vlanWritePath, body: []nativeVLAN{desired.native()},
 		affected: affected, after: s,
 	}), nil
+}
+
+func (s writeState) vlanWriteProtected(id int) bool {
+	row, exists := s.vlans[id]
+	return s.protected[id] || exists && !row.static
+}
+
+func (s writeState) unchangedProtectedVLAN(intent switches.VLANIntent) bool {
+	row, exists := s.vlans[intent.ID]
+	return exists && s.vlanWriteProtected(intent.ID) && reflect.DeepEqual(row, s.vlanWithIntent(row, intent))
+}
+
+func (p portLayout) vlanWithIntent(row writeVLAN, intent switches.VLANIntent) writeVLAN {
+	if intent.Name != nil {
+		row.Name = *intent.Name
+	}
+	if intent.Tagged != nil {
+		row.Tagged = p.orderedPorts(append([]string{}, (*intent.Tagged)...))
+	}
+	if intent.Untagged != nil {
+		row.Untagged = p.orderedPorts(append([]string{}, (*intent.Untagged)...))
+	}
+	return row
 }
 
 func (v writeVLAN) native() nativeVLAN {
@@ -269,6 +284,32 @@ func (s writeState) checkUnusedLogicalPort(id string) error {
 		return fmt.Errorf("%w: TRENDnet logical port %s is missing, in use, or protected", switches.ErrConflict, id)
 	}
 	return nil
+}
+
+// A change set may assert the configured admin state and description of a
+// logical port, including an active slot, without constructing a native write.
+func (s writeState) planLogicalPortNoop(intent switches.InterfaceIntent) (func(writeState) any, error) {
+	row, exists := s.ports[intent.Port]
+	if !exists || intent.PVID != nil || intent.Admission != nil || intent.Isolated != nil ||
+		len(intent.ExpectedLAGMembers) != 0 || intent.Enabled == nil && intent.Description == nil {
+		return nil, switches.ErrUnsupported
+	}
+	if expected := intent.ExpectedDescription; expected != nil && (row.Description == nil || *row.Description != *expected) {
+		return nil, fmt.Errorf("%w: staged port description changed; abort and restage", switches.ErrConflict)
+	}
+	if err := intent.CheckBaseline(switches.PortVLAN{
+		Port: row.ID, PVID: row.PVID, Admission: admissionModes[row.Admission], Isolated: row.Isolation,
+	}); err != nil {
+		return nil, err
+	}
+	if intent.Enabled != nil && (row.Enabled == nil || *row.Enabled != *intent.Enabled) ||
+		intent.Description != nil && (row.Description == nil || *row.Description != *intent.Description) {
+		return nil, switches.ErrUnsupported
+	}
+	return func(state writeState) any {
+		row := state.ports[intent.Port]
+		return switches.Interface{Port: row.ID, Enabled: row.Enabled, Description: row.Description}
+	}, nil
 }
 
 func (s writeState) planLogicalDescription(intent switches.InterfaceIntent) ([]writeStep, error) {

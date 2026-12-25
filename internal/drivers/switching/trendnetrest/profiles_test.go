@@ -109,6 +109,10 @@ func TestDraftProfilesRead(t *testing.T) {
 			if conn.VLANWrite != nil || conn.InterfaceWrite != nil || conn.Backup != nil || conn.ManagementIPv4Plan != nil {
 				t.Fatal("read-only draft unexpectedly exposed a write, backup or management plan")
 			}
+			if m.protocol == "" && (conn.MirroringRead != nil || conn.MirroringWrite != nil || conn.CableTest != nil ||
+				conn.SyslogRead != nil || conn.SyslogWrite != nil || conn.LoopConfigWrite != nil || conn.LoopPortsRead != nil) {
+				t.Fatal("demo-only identity exposed a stock capability")
+			}
 			last := strconv.Itoa(m.total)
 			vlans, err := conn.VLAN.VLANs(t.Context())
 			if err != nil || len(vlans) != 2 || !reflect.DeepEqual(vlans[1].Tagged, []string{last, "t8"}) {
@@ -289,6 +293,10 @@ func TestDraftPublicBundleProbe(t *testing.T) {
 				conn.Close()
 				if conn.VLANWrite != nil || conn.InterfaceWrite != nil {
 					t.Fatal("demo-only profile exposed native writes")
+				}
+				if conn.MirroringRead != nil || conn.MirroringWrite != nil || conn.CableTest != nil ||
+					conn.SyslogRead != nil || conn.SyslogWrite != nil || conn.LoopConfigWrite != nil || conn.LoopPortsRead != nil {
+					t.Fatal("demo bundle qualified stock-only physical or logging services")
 				}
 			} else if conn != nil || !errors.Is(err, switches.ErrNoMatch) || requested || fixture.login.Load() != 0 {
 				t.Fatalf("unknown demo bundle: connection %v, error %v, credentials %v", conn, err, requested)

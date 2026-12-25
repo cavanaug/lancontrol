@@ -134,6 +134,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	conn := &switches.Connection{
 		Session: d, Family: family, Draft: true, LoginUsername: user,
+		FirmwareFeatures:    switches.FirmwareMirroring | switches.FirmwareLoopConfig | switches.FirmwareCableTest,
+		FirmwareLimitations: switches.FirmwareSyslog,
 		Services: switches.Services{
 			Inventory: d, VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d,
 			Loop: d, LoopConfigRead: d, LoopPortsRead: d, IGMP: d, IGMPConfigRead: d, IGMPGroupsRead: d,
@@ -144,6 +146,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		conn.IGMPFastLeaveRead = d
 	}
 	d.bindWrites(conn)
+	if d.mac != "" {
+		conn.CableTest = d
+	}
 	connected = true
 	return conn, nil
 }
@@ -228,7 +233,11 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 		req.Header.Set("Origin", d.origin.String())
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	resp, err := d.client.Do(req)
+	client := d.client
+	if path == cableStartCGI || path == mirrorCGI {
+		client = webmgmt.SingleAttempt(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

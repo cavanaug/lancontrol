@@ -48,6 +48,7 @@ Usage:
   switchctl api {post|patch} /RESOURCE TARGET MODE BODY
   switchctl api delete /RESOURCE/ID TARGET MODE
   switchctl api post {/startup-config/save|/system/reboot} TARGET --apply
+  switchctl api post /interfaces/{id}/cable-test TARGET --apply
 
 Put all API request options after METHOD /RESOURCE, in any order.
 
@@ -67,6 +68,7 @@ Mutation controls (MODE, writes only):
   Firmware prepare takes no mode flag. Firmware deploy and upgrade require
   --apply. See the /firmware routes in api openapi.
   Startup save and reboot require --apply and take no request body.
+  Cable tests require --apply and take no request body.
 
 Request body (where required by a POST or PATCH route):
   -d JSON | --data JSON | --data-file FILE
@@ -417,6 +419,9 @@ func readAPIMutation(route apiRoute, id string, options apiOptions, in io.Reader
 		}
 		if len(fields) == 0 {
 			return request, invalidAPI("provide at least one writable resource field")
+		}
+		if route.WriteResource == "syslog" && bytes.Equal(fields["port"], []byte("null")) {
+			return request, invalidAPI("syslog port must be an integer")
 		}
 		if route.WriteResource == "ntp" {
 			if err := validateNTPBody(fields); err != nil {

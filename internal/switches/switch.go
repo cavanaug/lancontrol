@@ -49,10 +49,39 @@ type SessionRenewal interface {
 	RenewSession(context.Context, Credentials) error
 }
 
+// FirmwareFeature identifies a feature with positive or negative native
+// evidence for an exact profile, independently of the bound services.
+type FirmwareFeature uint32
+
+const (
+	FirmwareNTP FirmwareFeature = 1 << iota
+	FirmwareLLDP
+	FirmwareMirroring
+	FirmwareQoS
+	FirmwarePortQoS
+	FirmwareStormControl
+	FirmwareJumboFrames
+	FirmwareSyslog
+	FirmwareDHCPSnooping
+	FirmwareLLDPLocal
+	FirmwareLLDPConfig
+	FirmwareDAI
+	FirmwareLAGConfig
+	FirmwareIGMPConfig
+	FirmwareLoopConfig
+	FirmwareImageBoot
+	FirmwarePoE
+	FirmwareStartupSave
+	FirmwareReboot
+	FirmwareCableTest
+)
+
 type Connection struct {
 	Session
 	Family string
 	Services
+	FirmwareFeatures    FirmwareFeature // Independently observed in the stock management UI.
+	FirmwareLimitations FirmwareFeature // Confirmed absent from the stock management interface.
 	// Draft marks profiles that still need hardware qualification.
 	Draft bool
 	// LoginUsername records the selected account when the driver resolves it
@@ -67,105 +96,117 @@ type Connection struct {
 	RSTPWriteError     error
 }
 
-// Services are bound by the exact device profile. A nil interface is
-// unavailable, even if the underlying family has code for that operation.
+// Services are bound by the exact device profile. A nil interface is not
+// bound for this connection; it does not establish a firmware limitation.
 type Services struct {
-	ChangeSet            changeset.Service[Mutation]
-	VLAN                 VLANReader
-	PortVLAN             PortVLANReader
-	VLANEdit             VLANEditor
-	PortEdit             PortEditor
-	PortDescriptionForce bool
-	PortProtectionForce  bool
-	Status               StatusReader
-	InterfaceDescRead    InterfaceDescriptionReader
-	LogicalDescEdit      LogicalPortDescriptionEditor
-	Counters             CounterReader
-	TrafficCounters      CounterReader // Supplies individually qualified traffic fields.
-	CounterDiscards      bool          // The traffic reader can supply separate discards.
-	MAC                  MACReader
-	STP                  STPReader
-	RSTPConfigRead       RSTPReader
-	RSTPConfigWrite      RSTPWriter
-	RSTPBridgeWrite      bool
-	RSTPProtocolWrite    bool
-	BPDUPassthroughRead  BPDUPassthroughReader
-	BPDUPassthroughWrite BPDUPassthroughWriter
-	RSTPPortRead         RSTPPortReader
-	RSTPPortWrite        RSTPPortWriter
-	LAG                  LAGReader
-	LAGConfigRead        LinkAggregationConfigReader
-	LAGConfigWrite       LAGWriter
-	LACPWrite            LACPWriter
-	LACPPortWrite        LACPPortWriter
-	IGMP                 IGMPReader
-	IGMPConfigRead       IGMPConfigReader
-	IGMPConfigWrite      IGMPConfigWriter
-	IGMPVLANWrite        bool
-	IGMPGroupsRead       IGMPGroupsReader
-	IGMPFastLeaveRead    IGMPFastLeaveReader
-	IGMPFastLeaveWrite   IGMPFastLeaveWriter
-	MLDConfigRead        MLDConfigReader
-	MLDConfigWrite       MLDConfigWriter
-	MLDGroupsRead        MLDGroupsReader
-	MLDFastLeaveRead     MLDFastLeaveReader
-	MLDFastLeaveWrite    MLDFastLeaveWriter
-	DHCPConfigRead       DHCPSnoopingConfigReader
-	DHCPConfigWrite      DHCPSnoopingConfigWriter
-	DHCPBindingsRead     DHCPSnoopingBindingsReader
-	Loop                 LoopReader
-	LoopConfigRead       LoopDetectionReader
-	LoopConfigWrite      LoopDetectionWriter
-	LoopPortsRead        LoopDetectionPortsReader
-	JumboFrames          JumboFrameReader
-	MirroringRead        PortMirroringReader
-	MirroringWrite       PortMirroringWriter
-	PoERead              PoEReader
-	PoEWrite             PoEWriter
-	Backup               BackupExporter
-	LLDP                 LLDPReader
-	LLDPLocal            LLDPLocalReader
-	LLDPRead             LLDPConfigReader
-	LLDPWrite            Mutator
-	StormControlRead     StormControlReader
-	StormControlWrite    Mutator
-	PortQoSRead          PortQoSReader
-	PortQoSWrite         Mutator
-	QoSGlobalRead        QoSGlobalReader
-	QoSGlobalWrite       QoSGlobalWriter
-	MSTPRead             MSTPReader
-	MSTPRegionWrite      MSTPRegionWriter
-	MSTPInstanceWrite    MSTPInstanceWriter
-	DAIRead              DAIReader
-	DAIWrite             DAIWriter
-	Inventory            InventoryReader
-	VLANWrite            Mutator
-	VLANModeWrite        Mutator
-	InterfaceWrite       Mutator
-	PortIsolationWrite   bool
-	TelnetCLIWrite       Mutator
-	SSHCLIWrite          Mutator
-	ManagementIPv4Read   ManagementIPv4Reader
-	ManagementIPv4Plan   ManagementIPv4Planner
-	ManagementIPv4Write  ManagementIPv4Writer
-	ManagementIPv6Read   ManagementIPv6Reader
-	ManagementUplink     ManagementUplinkReader
-	SystemInfoRead       SystemInfoReader
-	SNMPRead             SNMPReader
-	NTPRead              NTPReader
-	NTPWrite             NTPWriter
-	SyslogRead           SyslogReader
-	SyslogWrite          Mutator
-	FirmwareBootRead     FirmwareBootReader
-	FirmwareBootWrite    Mutator
-	FirmwareImagesRead   FirmwareImagesReader
-	FirmwareUpgrade      FirmwareUpgrader
-	ConfigBootRead       ConfigurationBootReader
-	ConfigBootWrite      Mutator
-	StartupSave          StartupSaver
-	Reboot               Rebooter
-	SNMPWrite            SNMPWriter
-	SystemSettingsWrite  SystemSettingsWriter
+	ChangeSet              changeset.Service[Mutation]
+	ConfigCopyWrites       ConfigCopyWrites
+	SyslogChangeSet        bool
+	AccessVLANChangeSet    changeset.Service[Mutation]
+	AccessVLANRead         AccessVLANReader
+	TrunkVLANRead          TrunkVLANReader
+	TrunkVLANChangeSet     bool // The native ChangeSet accepts TrunkVLAN intents.
+	VLAN                   VLANReader
+	PortVLAN               PortVLANReader
+	VLANEdit               VLANEditor
+	PortEdit               PortEditor
+	PortDescriptionForce   bool
+	PortProtectionForce    bool
+	Status                 StatusReader
+	InterfaceDescRead      InterfaceDescriptionReader
+	LogicalDescEdit        LogicalPortDescriptionEditor
+	Counters               CounterReader
+	TrafficCounters        CounterReader // Supplies individually qualified traffic fields.
+	CounterDiscards        bool          // The traffic reader can supply separate discards.
+	MAC                    MACReader
+	STP                    STPReader
+	RSTPConfigRead         RSTPReader
+	RSTPConfigWrite        RSTPWriter
+	RSTPBridgeWrite        bool
+	RSTPProtocolWrite      bool
+	BPDUPassthroughRead    BPDUPassthroughReader
+	BPDUPassthroughWrite   BPDUPassthroughWriter
+	RSTPPortRead           RSTPPortReader
+	RSTPPortWrite          RSTPPortWriter
+	LAG                    LAGReader
+	ConfiguredLAG          LAGMembershipReader
+	LAGConfigRead          LinkAggregationConfigReader
+	LAGConfigWrite         LAGWriter
+	LACPWrite              LACPWriter
+	LACPPortWrite          LACPPortWriter
+	IGMP                   IGMPReader
+	IGMPConfigRead         IGMPConfigReader
+	IGMPConfigWrite        IGMPConfigWriter
+	IGMPVLANWrite          bool
+	IGMPGroupsRead         IGMPGroupsReader
+	IGMPFastLeaveRead      IGMPFastLeaveReader
+	IGMPFastLeaveWrite     IGMPFastLeaveWriter
+	MLDConfigRead          MLDConfigReader
+	MLDConfigWrite         MLDConfigWriter
+	MLDGroupsRead          MLDGroupsReader
+	MLDFastLeaveRead       MLDFastLeaveReader
+	MLDFastLeaveWrite      MLDFastLeaveWriter
+	DHCPConfigRead         DHCPSnoopingConfigReader
+	DHCPConfigWrite        DHCPSnoopingConfigWriter
+	DHCPBindingsRead       DHCPSnoopingBindingsReader
+	Loop                   LoopReader
+	LoopConfigRead         LoopDetectionReader
+	LoopConfigWrite        LoopDetectionWriter
+	LoopModeWrite          bool
+	LoopPortsRead          LoopDetectionPortsReader
+	JumboFrames            JumboFrameReader
+	MirroringRead          PortMirroringReader
+	MirroringWrite         PortMirroringWriter
+	MirroringRetainsConfig bool // Disabling a session keeps its destination and sources.
+	PoERead                PoEReader
+	PoEWrite               PoEWriter
+	Backup                 BackupExporter
+	LLDP                   LLDPReader
+	LLDPLocal              LLDPLocalReader
+	LLDPRead               LLDPConfigReader
+	LLDPWrite              Mutator
+	LLDPChangeSet          bool
+	StormControlRead       StormControlReader
+	StormControlWrite      Mutator
+	PortQoSRead            PortQoSReader
+	PortQoSWrite           Mutator
+	QoSGlobalRead          QoSGlobalReader
+	QoSGlobalWrite         QoSGlobalWriter
+	MSTPRead               MSTPReader
+	MSTPRegionWrite        MSTPRegionWriter
+	MSTPInstanceWrite      MSTPInstanceWriter
+	DAIRead                DAIReader
+	DAIWrite               DAIWriter
+	Inventory              InventoryReader
+	VLANWrite              Mutator
+	VLANModeWrite          Mutator
+	InterfaceWrite         Mutator
+	PortIsolationWrite     bool
+	TelnetCLIWrite         Mutator
+	SSHCLIWrite            Mutator
+	ManagementIPv4Read     ManagementIPv4Reader
+	ManagementIPv4Plan     ManagementIPv4Planner
+	ManagementIPv4Write    ManagementIPv4Writer
+	ManagementIPv6Read     ManagementIPv6Reader
+	ManagementUplink       ManagementUplinkReader
+	SystemInfoRead         SystemInfoReader
+	SNMPRead               SNMPReader
+	NTPRead                NTPReader
+	NTPWrite               NTPWriter
+	SyslogRead             SyslogReader
+	SyslogWrite            Mutator
+	FirmwareBootRead       FirmwareBootReader
+	FirmwareBootWrite      Mutator
+	FirmwareImagesRead     FirmwareImagesReader
+	FirmwareUpgrade        FirmwareUpgrader
+	ConfigBootRead         ConfigurationBootReader
+	ConfigBootWrite        Mutator
+	StartupConfigRead      StartupConfigReader
+	StartupSave            StartupSaver
+	Reboot                 Rebooter
+	CableTest              CableTester
+	SNMPWrite              SNMPWriter
+	SystemSettingsWrite    SystemSettingsWriter
 }
 
 type VLAN struct {
@@ -326,10 +367,16 @@ type LAG struct {
 	ID, Name, Mode         string
 	Members, ActiveMembers []string
 	LogicalPort            string // Interface identifier when different from ID.
+	ChannelGroup           int    // Numeric EOS group when the profile maps a native ID.
+	LACPRole               LACPRole
 }
 
 type LAGReader interface {
 	LinkAggregation(context.Context) ([]LAG, error)
+}
+
+type LAGMembershipReader interface {
+	ConfiguredLAGs(context.Context) ([]LAG, error)
 }
 
 type MulticastGroup struct {

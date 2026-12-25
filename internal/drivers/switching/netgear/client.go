@@ -81,14 +81,27 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	conn := &switches.Connection{
 		Session: d, Family: family, Services: d.profile.services(d),
 	}
+	if id := d.Identity(); id.Model == "GS308T" && id.Firmware == "1.0.5.12" && id.Boot == "1.0.0.1" {
+		conn.MirroringRead = d
+		if !d.verifiedOnly && d.serial != "" {
+			conn.MirroringWrite = d
+		}
+		conn.FirmwareFeatures = switches.FirmwareMirroring | switches.FirmwareQoS |
+			switches.FirmwarePortQoS | switches.FirmwareDHCPSnooping |
+			switches.FirmwareLLDPConfig | switches.FirmwareStormControl | switches.FirmwareLAGConfig |
+			switches.FirmwareCableTest | switches.FirmwareLoopConfig | switches.FirmwareSyslog
+	}
 	if d.systemWrite {
 		conn.SystemSettingsWrite = d
+	}
+	if d.Identity().Boot == "1.0.0.1" && d.serial != "" && !d.verifiedOnly {
+		conn.CableTest = d
 	}
 	if d.rebootMAC != "" {
 		conn.Reboot = d
 	}
 	if d.startupSaveAvailable() {
-		conn.StartupSave = d
+		conn.StartupConfigRead, conn.StartupSave = d, d
 	}
 	if !d.verifiedOnly || verifiedManagementIPv4Profile(d.Identity()) {
 		conn.ManagementIPv4Plan = d
@@ -98,9 +111,13 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if !d.verifiedOnly {
 		conn.SyslogRead, conn.SyslogWrite = d, d
+		if d.serial != "" && d.Identity().Boot == loopProtectionBoot {
+			conn.LoopConfigWrite = d
+		}
 		conn.FirmwareBootRead, conn.FirmwareBootWrite = d, d
 		if d.profile.vlanChangeSet {
 			conn.ChangeSet = d
+			conn.ConfigCopyWrites = switches.CopyVLAN
 		}
 	}
 	if d.serial != "" && (!d.verifiedOnly || d.verifiedNTPWriter()) {

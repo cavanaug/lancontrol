@@ -583,6 +583,41 @@ func TestTargetSpanningTreeUsesBridgePortNumbers(t *testing.T) {
 	}
 }
 
+func TestTargetSpanningTreeDesignatedRoot(t *testing.T) {
+	const rootOID = ".1.3.6.1.2.1.17.2.5.0"
+	const costOID = ".1.3.6.1.2.1.17.2.6.0"
+	for _, tc := range []struct{ name, input, octets string }{
+		{"TRENDnet REST", "6000.020000000010", "\x60\x00\x02\x00\x00\x00\x00\x10"},
+		{"HRUI and EdgeSmart", "1000.020000000001", "\x10\x00\x02\x00\x00\x00\x00\x01"},
+		{"OpenWrt", "7000.020000000002", "\x70\x00\x02\x00\x00\x00\x00\x02"},
+		{"unreported", "", ""},
+		{"malformed", "6000.02000000001g", ""},
+		{"zero", "0000.000000000000", ""},
+		{"MAC only", "02:00:00:00:00:10", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := startTarget(t, DefaultRefreshOptions(), func(context.Context) (switchSession, error) {
+				return stpFixtureSession{
+					fixtureSession: fixtureSession{ports: func(context.Context) ([]switchclient.InterfaceStatus, error) {
+						return []switchclient.InterfaceStatus{{Port: "1"}}, nil
+					}},
+					tree: switches.STPStatus{Enabled: true, RootBridgeID: tc.input, RootPathCost: new(uint32(0))},
+				}, nil
+			})
+			target.Demand(target.View().Get(costOID).Demand)
+			waitFor(t, func() bool { return target.View().Get(costOID).Status == Found })
+			got := target.View().Get(rootOID)
+			if tc.octets == "" {
+				if got.Status != NoSuchInstance {
+					t.Fatalf("GET %s for %q = %+v, want NoSuchInstance", rootOID, tc.input, got)
+				}
+			} else if got.Status != Found || got.Binding != (Binding{rootOID, OctetString, tc.octets}) {
+				t.Fatalf("GET %s for %q = status %v, binding %+v; want Found OCTET STRING %x", rootOID, tc.input, got.Status, got.Binding, tc.octets)
+			}
+		})
+	}
+}
+
 type counterFixtureSession struct {
 	fixtureSession
 	counters func() []switches.PortCounters

@@ -262,6 +262,14 @@ func (d *device) IGMPFastLeave(ctx context.Context) ([]switches.MulticastFastLea
 }
 
 func (d *device) PortMirroring(ctx context.Context) ([]switches.MirrorSession, error) {
+	ports, err := d.profile.readPorts(ctx, d.read)
+	if err != nil {
+		return nil, err
+	}
+	return d.readMirroring(ctx, ports)
+}
+
+func (d *device) readMirroring(ctx context.Context, ports []port) ([]switches.MirrorSession, error) {
 	page, err := d.read(ctx, mirrorPage)
 	if err != nil {
 		return nil, err
@@ -288,10 +296,6 @@ func (d *device) PortMirroring(ctx context.Context) ([]switches.MirrorSession, e
 	if !enumRow(data.Enabled, count, 0, 1) || !enumRow(data.Destination, count, 0, layout) ||
 		!enumRow(data.RX, layout, 0, maxMask) || !enumRow(data.TX, layout, 0, maxMask) {
 		return nil, fmt.Errorf("invalid TP-Link mirror session table")
-	}
-	ports, err := d.profile.readPorts(ctx, d.read)
-	if err != nil {
-		return nil, err
 	}
 	// The native UI substitutes the lowest member of a trunk in these tables.
 	// A representative port does not describe a logical mirror session.

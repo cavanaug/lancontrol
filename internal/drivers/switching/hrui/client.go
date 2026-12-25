@@ -46,9 +46,21 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	connection := &switches.Connection{
 		Session: device, Family: Family, Draft: device.profile.draft, Services: device.profile.services(device),
+		FirmwareFeatures: device.profile.firmwareFeatures, FirmwareLimitations: device.profile.firmwareLimitations,
 	}
 	if device.identity == profiles[0].identity && device.mac != "" {
 		connection.ManagementIPv4Plan, connection.ManagementIPv4Write = device, device
+	}
+	verifiedOnly := webmgmt.VerifiedOnly(ctx)
+	if verifiedOnly {
+		// The stock SODOLA batch is fixture-qualified; the single writers are independent.
+		connection.ChangeSet = nil
+		connection.ConfigCopyWrites = 0
+	}
+	if verifiedOnly || device.mac == "" {
+		connection.Services.MirroringWrite = nil
+		connection.Services.LoopConfigWrite = nil
+		connection.Services.LoopModeWrite = false
 	}
 	return connection, nil
 }

@@ -47,3 +47,23 @@ func TestNTPConsoleRequiresStagedCommit(t *testing.T) {
 		t.Fatalf("committed state = %+v; writes=%d", d.state, d.writes)
 	}
 }
+
+func TestNTPServerRejectsUnsupportedOrMalformedOptions(t *testing.T) {
+	for _, command := range []string{
+		"ntp server time.example.test version 0",
+		"ntp server time.example.test version 5",
+		"ntp server time.example.test version unknown",
+		"ntp server time.example.test port 123",
+		"ntp server time.example.test prefer",
+		"no ntp server time.example.test version 4",
+	} {
+		t.Run(command, func(t *testing.T) {
+			d := &consoleNTPFixture{state: switches.NTPConfig{Mode: "local"}}
+			c := &console{device: &switches.Connection{Services: switches.Services{NTPWrite: d}}, configSession: "ntp"}
+			handled, err := c.configureNTP(t.Context(), strings.Fields(command))
+			if !handled || err == nil || c.pending() {
+				t.Fatalf("handled=%t, pending=%t, error=%v", handled, c.pending(), err)
+			}
+		})
+	}
+}

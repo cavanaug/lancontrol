@@ -62,14 +62,19 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 				return nil, errors.New("TRENDnet LAG has an active port outside its membership")
 			}
 		}
-		mode := "static"
-		if *row.Mode == 2 {
-			mode = "lacp"
+		group := switches.LAG{
+			ID: "t" + strconv.Itoa(row.ID), Mode: string(switches.LAGModeStatic),
+			Members: p.orderedPorts(members), ActiveMembers: p.orderedPorts(active),
 		}
-		groups = append(groups, switches.LAG{
-			ID: "t" + strconv.Itoa(row.ID), Mode: mode, Members: p.orderedPorts(members),
-			ActiveMembers: p.orderedPorts(active),
-		})
+		if *row.Mode == 2 {
+			group.Mode = string(switches.LAGModeLACP)
+			if d.hasStockLayer2Reads() {
+				// The stock UI's single LACP mode initiates negotiation.
+				group.ChannelGroup = row.ID
+				group.LACPRole = switches.LACPRoleActive
+			}
+		}
+		groups = append(groups, group)
 	}
 	slices.SortFunc(groups, func(a, b switches.LAG) int { return p.portNumber(a.ID) - p.portNumber(b.ID) })
 	return groups, nil

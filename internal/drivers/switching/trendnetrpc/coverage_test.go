@@ -291,13 +291,17 @@ func TestRPCFrameAdmissionChecksUntaggedPVIDMembership(t *testing.T) {
 
 func TestRPCGuardedGlobalLoopWrite(t *testing.T) {
 	for _, effect := range []string{
-		"enable", "disable", "enable zero", "disable zero", "invalid timer", "live link", "stale", "unchanged", "changed timer", "verified only",
+		"enable", "disable", "enable zero", "disable zero", "invalid timer", "live link", "live link excluded", "stale", "unchanged", "changed timer", "verified only", "3182WS shared stock",
 	} {
 		t.Run(effect, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			f := newRSTPFixture(t)
 			f.extraManifest = `,"chunk-2d23773d":"4c4469e0"`
-			if effect == "live link" {
+			if effect == "3182WS shared stock" {
+				f.model, f.objectID, f.ports, f.copper = "TEG-3182WS", "1.3.6.1.4.1.28866.2.56", 18, 16
+				f.vlanBitmap = "ff:ff:c0:00:00:00:00:00"
+			}
+			if effect == "live link" || effect == "live link excluded" {
 				f.link = "1"
 			}
 			enable := effect != "disable" && effect != "disable zero"
@@ -313,9 +317,12 @@ func TestRPCGuardedGlobalLoopWrite(t *testing.T) {
 				global["lbdStatus"] = "1"
 			}
 			f.readOverrides["lbdGlobal"] = global
-			ports := make([]map[string]string, 28)
+			ports := make([]map[string]string, f.ports)
 			for i := range ports {
 				ports[i] = map[string]string{"lbdCtrlIndex": strconv.Itoa(i + 1), "lbdPortStatus": "1", "lbdPortLoopStatus": "1"}
+			}
+			if effect == "live link excluded" {
+				ports[6]["lbdPortStatus"] = "2"
 			}
 			f.readOverrides["lbdCtrlEntry"] = ports
 			f.applyLayer2 = func(fields map[string]string) bool {
@@ -398,7 +405,8 @@ func TestRPCReadsAdmissionAndLACPMembersConsistently(t *testing.T) {
 		t.Fatalf("port admission = %v, %v", ports, err)
 	}
 	lags, err := conn.LAG.LinkAggregation(t.Context())
-	if err != nil || len(lags) != 8 || lags[0].Mode != "lacp" ||
+	if err != nil || len(lags) != 8 || lags[0].Mode != "lacp" || lags[0].LACPRole != switches.LACPRolePassive ||
+		lags[0].ChannelGroup != 1 ||
 		!slices.Equal(lags[0].Members, []string{"6", "7"}) || !slices.Equal(lags[0].ActiveMembers, []string{"7"}) {
 		t.Fatalf("aggregates = %v, %v", lags, err)
 	}
@@ -407,6 +415,18 @@ func TestRPCReadsAdmissionAndLACPMembersConsistently(t *testing.T) {
 		len(inventory.LAGs) != 8 || inventory.LAGs[0].Mode != "lacp" || inventory.LAGs[0].ActiveMembers == nil ||
 		!slices.Equal(*inventory.LAGs[0].ActiveMembers, []string{"7"}) {
 		t.Fatalf("inventory = %+v, %v", inventory, err)
+	}
+	f.assertWrites(t, 0)
+}
+
+func TestRPCReadsActiveLACPRole(t *testing.T) {
+	f := newRSTPFixture(t)
+	f.lagMode, f.lagMembers = "1", "06:00:00:00:00:00:00:00"
+	conn := f.open(t, false)
+	lags, err := conn.LAG.LinkAggregation(t.Context())
+	if err != nil || len(lags) != 8 || lags[0].Mode != "lacp" || lags[0].LACPRole != switches.LACPRoleActive ||
+		lags[0].ChannelGroup != 1 || lags[1].LACPRole != "" || !slices.Equal(lags[0].Members, []string{"6", "7"}) {
+		t.Fatalf("aggregates = %v, %v", lags, err)
 	}
 	f.assertWrites(t, 0)
 }

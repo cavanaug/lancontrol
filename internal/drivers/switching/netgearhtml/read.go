@@ -29,6 +29,8 @@ var frameAdmission = map[string]string{
 	"Admit All": "All", "AdmitTaggedOnly": "Tagged Only", "AdmitUntaggedOnly": "Untagged Only",
 }
 
+var errVLANMembership = errors.New("NETGEAR VLAN and interface membership disagree")
+
 type portVLANRow struct {
 	switches.PortVLAN
 	tagged, untagged   []int
@@ -52,7 +54,7 @@ func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
 	if err != nil {
 		return switches.Inventory{}, err
 	}
-	vlans, err := d.vlans(ctx, rows, status)
+	vlans, err := d.vlans(ctx, rows, status, nil)
 	if err != nil {
 		return switches.Inventory{}, err
 	}
@@ -86,7 +88,7 @@ func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	if err != nil {
 		return nil, err
 	}
-	return d.vlans(ctx, rows, status)
+	return d.vlans(ctx, rows, status, nil)
 }
 
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
@@ -302,7 +304,7 @@ func (d *device) portStatusRows(ctx context.Context) ([]portStatusRow, error) {
 	return ports, nil
 }
 
-func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portStatusRow) ([]switches.VLAN, error) {
+func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portStatusRow, mirror *switches.MirrorSession) ([]switches.VLAN, error) {
 	page, err := d.page(ctx, vlanPath, loginPath, nil)
 	if err != nil {
 		return nil, err
@@ -344,7 +346,7 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 		for _, vid := range port.untagged {
 			row := byID[vid]
 			if row == nil || slices.Contains(port.tagged, vid) {
-				return nil, errors.New("NETGEAR VLAN and interface membership disagree")
+				return nil, errVLANMembership
 			}
 			if !slices.Contains(row.members, index+1) {
 				// The PVID view reports default untagged membership for
@@ -353,14 +355,22 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 				if vid == 1 && port.PVID == 1 && (index >= len(status) || status[index].kind == "Trunk Member") {
 					continue
 				}
-				return nil, errors.New("NETGEAR VLAN and interface membership disagree")
+				// VLAN Status omits the active Probe's untagged PVID; the
+				// Port PVID Configuration table still reports it unchanged.
+				if vid != port.PVID || index >= len(status) || status[index].Port != port.Port || status[index].kind != "Probe" {
+					return nil, errVLANMembership
+				}
+				if err := d.confirmMirrorProbe(ctx, port.Port, status, mirror); err != nil {
+					return nil, err
+				}
+				row.members = append(row.members, index+1)
 			}
 			row.Untagged = append(row.Untagged, port.Port)
 		}
 		for _, vid := range port.tagged {
 			row := byID[vid]
 			if row == nil || !slices.Contains(row.members, index+1) {
-				return nil, errors.New("NETGEAR VLAN and interface membership disagree")
+				return nil, errVLANMembership
 			}
 			row.Tagged = append(row.Tagged, port.Port)
 		}
@@ -368,7 +378,7 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 	vlans := make([]switches.VLAN, 0, len(byID))
 	for _, row := range byID {
 		if len(row.Tagged)+len(row.Untagged) != len(row.members) {
-			return nil, errors.New("NETGEAR VLAN and interface membership disagree")
+			return nil, errVLANMembership
 		}
 		vlans = append(vlans, row.VLAN)
 	}

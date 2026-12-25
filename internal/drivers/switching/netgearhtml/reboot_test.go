@@ -130,6 +130,7 @@ func TestGS324TRebootRequiresExactProfileAndNativeIdentity(t *testing.T) {
 
 type rebootFixture struct {
 	boot, mac, uptime, beforeMAC, beforeUptime, action string
+	beforeSerial                                       string
 	afterMAC, afterSerial, afterBoot, afterUptime      string
 	dropResponse, rejectReadbackLogin                  bool
 	posts, logins, systemReads                         atomic.Int32
@@ -234,6 +235,7 @@ func (f *rebootFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reque
 
 func (f *rebootFixture) systemInfo(w io.Writer) {
 	serial, mac, boot, uptime := rebootFixtureSerial, "02:00:00:00:00:01", "B1.0.0.5", "2 days, 3 hours, 4 mins, 5 secs"
+	serial = rebootFixtureValue(f.beforeSerial, serial)
 	switch {
 	case f.posts.Load() != 0:
 		uptime = rebootFixtureValue(f.afterUptime, "0 days, 0 hours, 0 mins, 0 secs")

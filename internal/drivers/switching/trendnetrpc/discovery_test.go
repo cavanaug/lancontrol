@@ -62,7 +62,8 @@ func TestRPCDiscoveryReusesQualifiedIdentityAndBaseMAC(t *testing.T) {
 			}
 			defer conn.Close()
 			if conn.ManagementIPv4Read == nil || conn.ManagementIPv4Plan == nil || conn.ManagementIPv4Write == nil ||
-				(conn.ChangeSet != nil) != tc.wantChange || (conn.Reboot != nil) != tc.wantReboot || conn.StartupSave == nil {
+				(conn.ChangeSet != nil) != tc.wantChange || (conn.Reboot != nil) != tc.wantReboot ||
+				conn.StartupSave == nil || conn.StartupConfigRead == nil {
 				t.Fatal("discovery did not preserve the expected profile capabilities")
 			}
 			if tc.verifiedOnly && (conn.ConfigBootWrite != nil || conn.FirmwareBootWrite != nil) {

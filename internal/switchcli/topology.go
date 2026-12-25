@@ -48,11 +48,17 @@ func parseTopologyCommand(port string, words []string) (switches.Mutation, bool,
 		request.Resource, request.RSTPPort = "rstp_ports", intent
 		return request, true, err
 	case "loop-protection":
-		if port != "" || len(words) != 2 || !strings.EqualFold(words[1], "enable") {
-			return request, true, errors.New("use [no] loop-protection enable in global configuration")
+		intent := &switches.LoopDetectionIntent{}
+		switch {
+		case port == "" && len(words) == 2 && strings.EqualFold(words[1], "enable"):
+			intent.Enabled = new(!no)
+		case port == "" && !no && len(words) == 3 && strings.EqualFold(words[1], "mode"):
+			intent.Mode = new(switches.LoopDetectionMode(strings.ToLower(words[2])))
 		}
-		enabled := !no
-		request.Resource, request.LoopDetection = "loop_detection", &switches.LoopDetectionIntent{Enabled: &enabled}
+		if err := intent.Validate(); err != nil {
+			return request, true, errors.New("use [no] loop-protection enable or loop-protection mode {disabled|detection|prevention} in global configuration")
+		}
+		request.Resource, request.LoopDetection = "loop_detection", intent
 		return request, true, nil
 	case "lacp":
 		if no || len(words) != 3 {
@@ -130,7 +136,7 @@ func parseExpectedLivePorts(words []string) (*[]string, error) {
 }
 
 func parseBridgeSTP(words []string, no bool) (*switches.RSTPIntent, error) {
-	usage := errors.New("use spanning-tree {mode {rstp|mstp|none} [expected-live-ports PORTS]|priority N|hello-time N|max-age N|forward-time N|transmit-hold-count N}")
+	usage := errors.New("use spanning-tree {mode {rstp|mstp|none} [expected-live-ports PORTS]|priority N|hello-time SECONDS|max-age N|forward-time N|bpdu tx hold-count N|transmit-hold-count N}")
 	if no || len(words) < 2 {
 		return nil, usage
 	}
@@ -152,14 +158,17 @@ func parseBridgeSTP(words []string, no bool) (*switches.RSTPIntent, error) {
 		intent.ExpectedLivePorts = live
 		return intent, intent.Validate()
 	}
-	if len(words) != 2 {
+	setting, value := strings.ToLower(words[0]), words[1]
+	if len(words) == 4 && setting == "bpdu" && strings.EqualFold(words[1], "tx") && strings.EqualFold(words[2], "hold-count") {
+		setting, value = "transmit-hold-count", words[3]
+	} else if len(words) != 2 {
 		return nil, usage
 	}
-	n, err := strconv.Atoi(words[1])
+	n, err := strconv.Atoi(value)
 	if err != nil || n < 0 {
 		return nil, usage
 	}
-	switch strings.ToLower(words[0]) {
+	switch setting {
 	case "priority":
 		intent.Priority = &n
 	case "hello-time":
@@ -187,6 +196,10 @@ func parsePortSTP(port string, words []string, no bool) (*switches.RSTPPortInten
 		!no && len(words) == 2 && strings.EqualFold(words[0], "portfast") && strings.EqualFold(words[1], "edge") {
 		edge := !no
 		intent.Edge = &edge
+		return intent, nil
+	}
+	if no && len(words) == 1 && strings.EqualFold(words[0], "link-type") {
+		intent.PointToPoint = new(switches.RSTPPointToPointAuto)
 		return intent, nil
 	}
 	if no || len(words) != 2 {
@@ -238,6 +251,14 @@ func (c *console) configureTopology(ctx context.Context, words []string) (bool, 
 	}
 	if request.RSTP != nil && request.RSTP.EditsBridgeSettings() && !c.device.RSTPBridgeWrite {
 		return true, c.unsupported("RSTP bridge priority and timer edits")
+	}
+	if intent := request.LoopDetection; intent != nil {
+		if intent.Mode != nil && !c.device.LoopModeWrite {
+			return true, c.unsupported("loop-protection mode")
+		}
+		if c.device.LoopModeWrite && intent.Enabled != nil && *intent.Enabled {
+			return true, errors.New("select loop-protection mode detection or prevention explicitly")
+		}
 	}
 	if current, ok := c.plan.(*settingsDraft); ok && current.request.Resource == request.Resource {
 		if request.LAG != nil && request.LAG.ID != current.request.LAG.ID && c.pending() {
@@ -319,8 +340,15 @@ func (c *console) stageTopology(ctx context.Context, request switches.Mutation) 
 		}
 		intent := request.LoopDetection
 		intent.Expected = &before
-		c.plan = candidateSettings(c.device, request, before, func(_ switches.LoopDetectionConfig) switches.LoopDetectionConfig {
-			return switches.LoopDetectionConfig{Enabled: *intent.Enabled}
+		c.plan = candidateSettings(c.device, request, before, func(cfg switches.LoopDetectionConfig) switches.LoopDetectionConfig {
+			if intent.Mode != nil {
+				return switches.LoopDetectionConfig{Enabled: *intent.Mode != switches.LoopDetectionDisabled, Mode: *intent.Mode}
+			}
+			cfg.Enabled = *intent.Enabled
+			if !cfg.Enabled && cfg.Mode != "" {
+				cfg.Mode = switches.LoopDetectionDisabled
+			}
+			return cfg
 		}, loopDetectionLines)
 	case "lag_config":
 		if c.device.LAGConfigRead == nil || c.device.LAGConfigWrite == nil {
@@ -409,7 +437,7 @@ func updateTopologyDraft(d *settingsDraft, request switches.Mutation) bool {
 		replaceSetting(&current.Edge, patch.Edge)
 		replaceSetting(&current.PointToPoint, patch.PointToPoint)
 	case "loop_detection":
-		d.request.LoopDetection.Enabled = request.LoopDetection.Enabled
+		d.request.LoopDetection.Enabled, d.request.LoopDetection.Mode = request.LoopDetection.Enabled, request.LoopDetection.Mode
 	case "lag_config":
 		if d.request.LAG.ID != request.LAG.ID {
 			return false
@@ -469,6 +497,9 @@ func portSTPLines(cfg switches.RSTPPortConfig) []string {
 }
 
 func loopDetectionLines(cfg switches.LoopDetectionConfig) []string {
+	if cfg.Mode != "" {
+		return []string{"loop-protection mode " + sessionDisplayValue(string(cfg.Mode))}
+	}
 	if cfg.Enabled {
 		return []string{"loop-protection enable"}
 	}

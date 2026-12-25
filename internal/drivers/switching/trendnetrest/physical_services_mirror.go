@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 const mirrorPath = "/api/mirroring"
@@ -169,8 +170,14 @@ func mirrorPatchRows(table mirrorTable, after switches.MirrorSession) []nativeMi
 	return rows
 }
 
+func (d *device) canWriteMirroring(ctx context.Context) bool {
+	// The matched 3102, 3524 and 7124 stock UIs all PATCH the full mirror
+	// table, using an ID-only reset for disabled sessions.
+	return d.hasStockLayer2Reads() && d.layer2DraftWrites && d.mac != "" && !webmgmt.VerifiedOnly(ctx)
+}
+
 func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorIntent, apply bool) (switches.Result, error) {
-	if !d.layer2DraftWrites || !d.writeUI || d.mac == "" || !d.profile.isPhysicalServicesStock() {
+	if !d.canWriteMirroring(ctx) {
 		return switches.Result{}, switches.ErrUnsupported
 	}
 	if err := intent.Validate(); err != nil {

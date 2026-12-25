@@ -127,7 +127,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, Counters: d, ManagementIPv4Read: d}
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, Counters: d, ManagementIPv4Read: d, MirroringRead: d}
 	if !webmgmt.VerifiedOnly(ctx) {
 		services.IGMP, services.IGMPConfigRead, services.IGMPGroupsRead = d, d, d
 		services.Loop, services.LoopConfigRead = d, d
@@ -138,10 +138,20 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		services.ManagementIPv4Plan, services.ManagementIPv4Write = d, d
 		if !webmgmt.VerifiedOnly(ctx) {
 			services.ChangeSet = d
+			services.ConfigCopyWrites = switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortAdmin
+			services.LoopConfigWrite = d
+			services.CableTest = d
+			services.MirroringWrite = d
 		}
 	}
 	connected = true
-	conn := &switches.Connection{Session: d, Family: family, Services: services}
+	conn := &switches.Connection{
+		Session: d, Family: family, Services: services,
+		FirmwareFeatures: switches.FirmwareMirroring | switches.FirmwareQoS | switches.FirmwarePortQoS |
+			switches.FirmwareStormControl | switches.FirmwareLAGConfig | switches.FirmwareIGMPConfig |
+			switches.FirmwareLoopConfig | switches.FirmwareCableTest | switches.FirmwareStartupSave | switches.FirmwareReboot,
+		FirmwareLimitations: switches.FirmwareNTP | switches.FirmwareSyslog,
+	}
 	conn.BindStagedEdits()
 	return conn, nil
 }
@@ -259,7 +269,11 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", origin)
 	}
-	resp, err := d.client.Do(req)
+	client := d.client
+	if path == cableStartCGI || path == mirrorEnableCGI || path == mirrorSourceCGI {
+		client = webmgmt.SingleAttempt(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

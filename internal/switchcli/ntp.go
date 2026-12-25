@@ -11,16 +11,41 @@ import (
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
-func (c *console) configureNTP(ctx context.Context, words []string) (bool, error) {
-	remove := strings.EqualFold(words[0], "no")
+func parseNTPCommand(words []string) (switches.Mutation, bool, error) {
+	const usage = "use ntp server HOST [version N] or no ntp server HOST"
+	remove := len(words) > 0 && strings.EqualFold(words[0], "no")
 	if remove {
 		words = words[1:]
 	}
 	if len(words) == 0 || !strings.EqualFold(words[0], "ntp") {
-		return false, nil
+		return switches.Mutation{}, false, nil
 	}
-	if len(words) != 3 || !strings.EqualFold(words[1], "server") {
-		return true, fmt.Errorf("use ntp server HOST or no ntp server HOST")
+	if (len(words) != 3 && len(words) != 5) || !strings.EqualFold(words[1], "server") {
+		return switches.Mutation{}, true, fmt.Errorf("%w: %s", switches.ErrInvalidRequest, usage)
+	}
+	intent := &switches.NTPIntent{}
+	if remove {
+		if len(words) != 3 {
+			return switches.Mutation{}, true, fmt.Errorf("%w: %s", switches.ErrInvalidRequest, usage)
+		}
+		intent.Remove = words[2]
+	} else {
+		intent.Add = &switches.NTPServer{Host: words[2]}
+		if len(words) == 5 {
+			version, err := strconv.Atoi(words[4])
+			if !strings.EqualFold(words[3], "version") || err != nil || version < 1 || version > 4 {
+				return switches.Mutation{}, true, fmt.Errorf("%w: %s (version must be between 1 and 4)", switches.ErrInvalidRequest, usage)
+			}
+			intent.Add.Version = version
+		}
+	}
+	return switches.Mutation{Resource: "ntp", Action: "update", NTP: intent}, true, intent.Validate()
+}
+
+func (c *console) configureNTP(ctx context.Context, words []string) (bool, error) {
+	request, handled, err := parseNTPCommand(words)
+	if !handled || err != nil {
+		return handled, err
 	}
 	if c.configSession == "" || c.liveConfig {
 		return true, fmt.Errorf("use configure session to stage NTP server edits")
@@ -34,11 +59,6 @@ func (c *console) configureNTP(ctx context.Context, words []string) (bool, error
 	if c.pending() {
 		return true, fmt.Errorf("commit or abort the pending change before editing NTP servers")
 	}
-	intent := &switches.NTPIntent{Add: &switches.NTPServer{Host: words[2]}}
-	if remove {
-		intent.Add, intent.Remove = nil, words[2]
-	}
-	request := switches.Mutation{Resource: "ntp", Action: "update", NTP: intent}
 	return true, c.retryExpiredRead(ctx, func() error {
 		result, err := c.device.Mutate(ctx, request, false)
 		if err != nil {
@@ -49,7 +69,7 @@ func (c *console) configureNTP(ctx context.Context, words []string) (bool, error
 		if !beforeOK || !afterOK {
 			return fmt.Errorf("invalid NTP preview")
 		}
-		intent.Expected = &before
+		request.NTP.Expected = &before
 		c.plan = candidateSettings(c.device, request, before, func(switches.NTPConfig) switches.NTPConfig {
 			return after
 		}, ntpSettingsLines)
@@ -59,23 +79,50 @@ func (c *console) configureNTP(ctx context.Context, words []string) (bool, error
 }
 
 func ntpSettingsLines(config switches.NTPConfig) []string {
-	lines := make([]string, 0, len(config.Servers))
-	for _, server := range config.Servers {
-		line := "ntp server " + server.Host
-		if server.Role != "" {
-			line += " ! " + server.Role
-		}
-		for _, option := range []struct {
-			name  string
-			value int
-		}{{"port", server.Port}, {"priority", server.Priority}, {"version", server.Version}} {
-			if option.value != 0 {
-				line += fmt.Sprintf(" ! %s %d", option.name, option.value)
+	return ntpPeerLines(config.Servers, true)
+}
+
+func ntpPeerLines(servers []switches.NTPServer, includeCommands bool) []string {
+	lines := make([]string, 0, len(servers))
+	for _, server := range servers {
+		line := ""
+		if includeCommands {
+			line = ntpServerLine(server)
+			if line != "" {
+				lines = append(lines, line)
 			}
 		}
-		lines = append(lines, line)
+		var details []string
+		if server.Role != "" {
+			details = append(details, sessionDisplayValue(server.Role))
+		}
+		if server.Port != 0 {
+			details = append(details, "port "+strconv.Itoa(server.Port))
+		}
+		if server.Priority != 0 {
+			details = append(details, "priority "+strconv.Itoa(server.Priority))
+		}
+		if line == "" && server.Version != 0 {
+			details = append(details, "version "+strconv.Itoa(server.Version))
+		}
+		if len(details) != 0 || line == "" {
+			details = append([]string{"! NTP peer " + sessionDisplayValue(server.Host)}, details...)
+			lines = append(lines, strings.Join(details, " "))
+		}
 	}
 	return lines
+}
+
+func ntpServerLine(server switches.NTPServer) string {
+	if switches.NTPHostKey(server.Host) == "" || (server.Port != 0 && server.Port != 123) ||
+		server.Version < 0 || server.Version > 4 {
+		return ""
+	}
+	line := "ntp server " + server.Host
+	if server.Version != 0 {
+		line += " version " + strconv.Itoa(server.Version)
+	}
+	return line
 }
 
 func showNTP(out io.Writer, config switches.NTPConfig) error {

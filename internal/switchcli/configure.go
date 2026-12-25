@@ -164,6 +164,9 @@ func (c *console) configure(ctx context.Context, command string, words []string)
 }
 
 func (c *console) configureEdit(ctx context.Context, command string, words []string) (bool, error) {
+	if command == "shutdown" || command == "no shutdown" {
+		return true, c.configureInterfaceAdmin(ctx, words)
+	}
 	if c.logicalDescriptionSelected() {
 		if strings.EqualFold(words[0], "show") {
 			return false, nil
@@ -172,6 +175,17 @@ func (c *console) configureEdit(ctx context.Context, command string, words []str
 			return true, err
 		}
 		return true, errors.New("use description TEXT or no description on a logical interface; enter exit to select another target")
+	}
+	if isAccessVLANCommand(words) {
+		port, selected := strings.CutPrefix(c.stagedTarget, "interface ")
+		if c.configMode != "config-if" || !selected {
+			return true, errors.New("select a physical interface to edit its access VLAN")
+		}
+		request, err := parseAccessVLANCommand(port, words)
+		if err != nil {
+			return true, err
+		}
+		return true, c.stageAccessVLAN(ctx, request)
 	}
 	if handled, err := c.configureManagementIPv4(ctx, command, words); handled {
 		return true, err
@@ -218,6 +232,11 @@ func (c *console) configureEdit(ctx context.Context, command string, words []str
 	_, policy := c.plan.(*portPolicyDraft)
 	_, settings := c.plan.(*settingsDraft)
 	_, description := c.plan.(*portDescriptionDraft)
+	_, admin := c.plan.(*interfaceAdminDraft)
+	if admin && c.configMode == "config-if" &&
+		(strings.HasPrefix(command, "switchport ") || strings.HasPrefix(command, "no switchport ")) {
+		return true, errors.New("finish the pending interface administrative change before editing switchport settings")
+	}
 	if (policy || settings || description) && c.configMode == "config-if" &&
 		(strings.HasPrefix(command, "switchport ") || strings.HasPrefix(command, "no switchport ")) {
 		if c.pending() {
@@ -233,12 +252,12 @@ func (c *console) configureEdit(ctx context.Context, command string, words []str
 		switch {
 		case len(words) >= 2 && strings.EqualFold(words[0], "name"):
 			return true, plan.SetName(strings.Join(words[1:], " "))
-		case strings.HasPrefix(command, "tagged ports ") || strings.HasPrefix(command, "untagged ports "):
+		case strings.HasPrefix(command, "tagged ports "):
 			ports, err := parseMembers(strings.Join(words[2:], " "))
 			if err != nil {
 				return true, err
 			}
-			return true, plan.SetMembers(strings.EqualFold(words[0], "tagged"), ports)
+			return true, plan.SetMembers(true, ports)
 		}
 	}
 	if c.configMode == "config-if" && (command == "switchport isolated" || command == "no switchport isolated") {
@@ -414,6 +433,12 @@ func (c *console) commit(ctx context.Context, checkOnly, force bool) error {
 	if plan != nil {
 		change = plan.Change()
 	}
+	if _, admin := plan.(*interfaceAdminDraft); force && admin {
+		return errors.New("--force is not supported for interface administrative state")
+	}
+	if _, access := plan.(*accessVLANDraft); force && access {
+		return errors.New("--force is not supported for access VLAN changes")
+	}
 	protectionForce := force && c.device != nil && c.device.PortProtectionForce &&
 		(change.BeforeVLAN != nil || change.AfterVLAN != nil || change.AfterPort != nil)
 	if force && !protectionForce {
@@ -496,6 +521,9 @@ func (c *console) configurationWarnings(ctx context.Context, change switches.Cha
 	var affected []string
 	if change.AfterPort != nil {
 		affected = []string{change.AfterPort.Port}
+	}
+	if draft, ok := c.plan.(*accessVLANDraft); ok {
+		affected = []string{draft.before.Port}
 	}
 	if change.BeforeVLAN != nil || change.AfterVLAN != nil {
 		var before, after switches.VLAN

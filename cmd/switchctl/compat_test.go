@@ -85,7 +85,9 @@ func TestSwitchctlAPI(t *testing.T) {
 		capabilities := wantSnapshot["data"].(map[string]any)["capabilities"].(map[string]any)
 		capabilities["change_set_write"] = true
 		capabilities["interface_status"] = true
+		capabilities["mirror_sessions"] = true
 		capabilities["system_info"] = true
+		capabilities["syslog"] = true
 		if !reflect.DeepEqual(got, wantSnapshot) {
 			t.Fatalf("snapshot differs from the SG2008 baseline:\ngot  %v\nwant %v", got, wantSnapshot)
 		}

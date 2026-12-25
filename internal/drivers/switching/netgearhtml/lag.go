@@ -114,6 +114,12 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		}
 		if len(members) != 0 {
 			group.Members = members
+			if d.identity.Boot == rebootBootloader && group.Mode == string(switches.LAGModeLACP) {
+				// LACPDUs confirmed the active role on l2. The operator
+				// approved applying it to the other slots on this profile.
+				group.ChannelGroup = i + 1
+				group.LACPRole = switches.LACPRoleActive
+			}
 			groups = append(groups, group)
 		}
 	}

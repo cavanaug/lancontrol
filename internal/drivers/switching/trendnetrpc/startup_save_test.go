@@ -111,6 +111,53 @@ func TestTEG3284WSStartupSaveVerifiedOnly(t *testing.T) {
 	}
 }
 
+func TestTEG3284WSReadsSavedConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		fault     string
+		downloads int
+		wantErr   error
+	}{
+		{fault: "fast", downloads: 1},
+		{fault: "different next slot", wantErr: ErrUnsupportedProfile},
+		{fault: "busy", wantErr: ErrConflict},
+		{fault: "read slot changes", downloads: 1, wantErr: ErrConflict},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			f, direct := newStartupSaveFixture(t, tc.fault)
+			ctx := webmgmt.WithVerifiedOnly(t.Context())
+			c, _, err := Discover(ctx, direct.origin.String(), true, func() (string, string, error) {
+				return "fixture", "test-only", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, ok := any(c).(switches.StartupConfigReader)
+			if !ok {
+				t.Fatal("missing saved configuration reader")
+			}
+			saved, err := reader.StartupConfig(ctx)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("startup read returned %v; want %v", err, tc.wantErr)
+			}
+			if err == nil && (saved.Slot != "config2" ||
+				!slices.ContainsFunc(saved.VLANs, func(vlan switches.VLAN) bool {
+					return vlan.ID == 1 && len(vlan.Untagged) == PortCount
+				}) ||
+				!slices.ContainsFunc(saved.VLANs, func(vlan switches.VLAN) bool {
+					return vlan.ID == 42 && vlan.Name == "" && len(vlan.Tagged) == 0
+				})) {
+				t.Errorf("incorrect saved VLAN state: %+v", saved)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.targets != 0 || f.saves != 0 || f.downloads != tc.downloads {
+				t.Errorf("startup read selected %d targets, saved %d times, and downloaded %d images; want 0, 0, %d",
+					f.targets, f.saves, f.downloads, tc.downloads)
+			}
+		})
+	}
+}
+
 type startupSaveFixture struct {
 	mu                    sync.Mutex
 	base                  *changeSetFixture
@@ -156,7 +203,8 @@ func (f *startupSaveFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case form.method == "CommonGet" && form.params["Template"] == "sysConfig":
 		next, status := "2", "1"
-		if f.fault == "different next slot" || f.fault == "changed slot" && f.saves != 0 {
+		if f.fault == "different next slot" || f.fault == "changed slot" && f.saves != 0 ||
+			f.fault == "read slot changes" && f.downloads != 0 {
 			next = "1"
 		}
 		if f.fault == "busy" {

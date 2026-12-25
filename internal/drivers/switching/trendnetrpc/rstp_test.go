@@ -273,6 +273,8 @@ type rstpFixture struct {
 	readPage                                    func(string, int, int) any
 	extraManifest                               string
 	applyLayer2                                 func(map[string]string) bool
+	applyNativeBatch                            func(string, []map[string]any) bool
+	rejectNativeBatch                           bool
 	lateLink                                    bool
 	physicalReads                               int
 	config                                      map[string]string
@@ -444,6 +446,13 @@ func (f *rstpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+		} else if (rpc.Method == "BatchPost" || rpc.Method == "CommonSet") && f.applyNativeRows(rpc.Method, rpc.Params) {
+			if f.rejectNativeBatch {
+				http.Error(w, "response unavailable", http.StatusBadGateway)
+				return
+			}
+			result(nil)
+			return
 		} else if rpc.Method == "CommonSet" {
 			var fields map[string]string
 			if json.Unmarshal(rpc.Params, &fields) == nil && f.applyLayer2 != nil {
@@ -480,6 +489,18 @@ func (f *rstpFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (f *rstpFixture) applyNativeRows(method string, params json.RawMessage) bool {
+	if f.applyNativeBatch == nil || len(params) == 0 || params[0] != '[' {
+		return false
+	}
+	var rows []map[string]any
+	if json.Unmarshal(params, &rows) != nil || len(rows) == 0 || !f.applyNativeBatch(method, rows) {
+		return false
+	}
+	f.writes = append(f.writes, nil)
+	return true
 }
 
 func (f *rstpFixture) read(template string) any {

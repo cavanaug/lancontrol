@@ -30,6 +30,12 @@ func (c *console) completionCommands() []string {
 	if c.device.Backup != nil {
 		commands = append(commands, "export config")
 	}
+	if (c.device.ChangeSet != nil || c.device.AccessVLANChangeSet != nil) && c.device.WriteCapabilityError == nil && !c.configuring {
+		commands = append(commands, copyRunningConfigCommand+" --dry-run", copyRunningConfigCommand+" --apply")
+	}
+	if c.device.CableTest != nil && !c.configuring {
+		commands = append(commands, cableTestCapability)
+	}
 	if c.device.FirmwareUpgrade != nil && !c.configuring {
 		commands = append(commands, "install --help",
 			"install source image-latest: destination image: reload",
@@ -108,7 +114,10 @@ func (c *console) configurationCommands() []string {
 			commands = append(commands, snmpGroupUsage, snmpUserUsage)
 		}
 		if c.configSession != "" && c.device.NTPWrite != nil {
-			commands = append(commands, "ntp server HOST", "no ntp server HOST")
+			commands = append(commands, "ntp server HOST", "ntp server HOST version VERSION", "no ntp server HOST")
+		}
+		if c.device.SyslogWrite != nil {
+			commands = append(commands, "logging host HOST", "logging host HOST add PORT protocol udp", "no logging host HOST")
 		}
 		if writer := c.device.SystemSettingsWrite; writer != nil {
 			fields := writer.WritableSystemSettings()
@@ -132,9 +141,11 @@ func (c *console) configurationCommands() []string {
 		if c.device.RSTPBridgeWrite {
 			commands = append(commands, "spanning-tree priority PRIORITY",
 				"spanning-tree hello-time SECONDS", "spanning-tree max-age SECONDS", "spanning-tree forward-time SECONDS",
-				"spanning-tree transmit-hold-count COUNT")
+				"spanning-tree bpdu tx hold-count COUNT")
 		}
-		if c.device.LoopConfigWrite != nil {
+		if c.device.LoopModeWrite {
+			commands = append(commands, "loop-protection mode disabled", "loop-protection mode detection", "loop-protection mode prevention")
+		} else if c.device.LoopConfigWrite != nil {
 			commands = append(commands, "loop-protection enable", "no loop-protection enable")
 		}
 		if c.device.LAGConfigWrite != nil {
@@ -156,7 +167,10 @@ func (c *console) configurationCommands() []string {
 			commands = append(commands, "ip dhcp snooping", "no ip dhcp snooping", "ip dhcp snooping vlan VLAN", "no ip dhcp snooping vlan VLAN")
 		}
 		if c.device.MirroringWrite != nil {
-			commands = append(commands, "monitor session ID source PORTS", "monitor session ID destination PORT", "no monitor session ID")
+			commands = append(commands, "monitor session ID source PORTS", "monitor session ID destination PORT")
+			if !c.device.MirroringRetainsConfig {
+				commands = append(commands, "no monitor session ID")
+			}
 		}
 		if c.device.QoSGlobalWrite != nil {
 			commands = append(commands, "qos global enable", "no qos global enable", "qos global trust MODE", "qos global scheduler MODE")
@@ -175,12 +189,14 @@ func (c *console) configurationCommands() []string {
 	}
 	switch c.configMode {
 	case "config-vlan":
-		commands = append(commands, "name NAME", "tagged ports none", "tagged ports LIST",
-			"untagged ports none", "untagged ports LIST")
+		commands = append(commands, "name NAME", "tagged ports none", "tagged ports LIST")
 	case "config-if":
 		if _, management := c.plan.(*managementIPv4Draft); management {
 			commands = append(commands, "ip address dhcp", "ip address ADDRESS/PREFIX")
 		} else {
+			if c.device.AccessVLANChangeSet != nil && c.device.WriteCapabilityError == nil && !c.logicalDescriptionSelected() {
+				commands = append(commands, accessVLANCommand+" VLAN")
+			}
 			commands = append(commands, "switchport pvid ID", "switchport accept-frame all",
 				"switchport accept-frame tagged-only", "switchport accept-frame untagged-only")
 			if c.device.PortIsolationWrite {
@@ -198,7 +214,7 @@ func (c *console) configurationCommands() []string {
 				commands = append(commands, "spanning-tree portfast edge", "no spanning-tree portfast",
 					"spanning-tree disable", "no spanning-tree disable", "spanning-tree port-priority PRIORITY",
 					"spanning-tree cost COST", "spanning-tree link-type point-to-point",
-					"spanning-tree link-type shared", "spanning-tree link-type auto")
+					"spanning-tree link-type shared", "no spanning-tree link-type")
 			}
 			if c.device.LACPPortWrite != nil {
 				commands = append(commands, "lacp timeout long", "lacp timeout short")

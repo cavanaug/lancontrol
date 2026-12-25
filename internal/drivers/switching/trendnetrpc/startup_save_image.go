@@ -6,8 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/cavanaug/switchctl/internal/switches"
 )
 
 const (
@@ -20,6 +23,35 @@ var errStartupVLANConfig = errors.New("invalid TRENDnet startup VLAN/PVID record
 type startupVLANMembership struct {
 	egress, untagged string
 	active           bool
+}
+
+func (row startupVLANMembership) physicalVLAN(id int) (switches.VLAN, error) {
+	egress, err := startupPhysicalPorts(row.egress)
+	if err != nil {
+		return switches.VLAN{}, err
+	}
+	untagged, err := startupPhysicalPorts(row.untagged)
+	if err != nil {
+		return switches.VLAN{}, err
+	}
+	vlan := switches.VLAN{ID: id}
+	for _, port := range untagged {
+		vlan.Untagged = append(vlan.Untagged, strconv.Itoa(port))
+	}
+	for _, port := range egress {
+		if !slices.Contains(untagged, port) {
+			vlan.Tagged = append(vlan.Tagged, strconv.Itoa(port))
+		}
+	}
+	return vlan, nil
+}
+
+func startupPhysicalPorts(value string) ([]int, error) {
+	bitmap, err := hex.DecodeString(value)
+	if err != nil {
+		return nil, err
+	}
+	return portsFromBitmap(bitmap, PortCount)
 }
 
 type startupVLANConfig struct {

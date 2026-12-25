@@ -28,17 +28,19 @@ type writeState struct {
 	writeProtection
 	vlans map[int]writeVLAN
 	ports map[string]nativePort
+	lldp  *switches.LLDPConfig
 }
 
 func (s writeState) equalConfig(other writeState) bool {
 	return s.managementUplink == other.managementUplink && s.uplinkInLAG == other.uplinkInLAG &&
 		maps.Equal(s.protected, other.protected) && maps.Equal(s.blocked, other.blocked) &&
-		reflect.DeepEqual(s.vlans, other.vlans) && maps.EqualFunc(s.ports, other.ports, func(a, b nativePort) bool {
-		// Link speed is operational; the VLAN table verifies membership.
-		a.LinkSpeed, b.LinkSpeed = "", ""
-		a.Tagged, a.Untagged, b.Tagged, b.Untagged = nil, nil, nil, nil
-		return reflect.DeepEqual(a, b)
-	})
+		reflect.DeepEqual(s.lldp, other.lldp) && reflect.DeepEqual(s.vlans, other.vlans) &&
+		maps.EqualFunc(s.ports, other.ports, func(a, b nativePort) bool {
+			// Link speed is operational; the VLAN table verifies membership.
+			a.LinkSpeed, b.LinkSpeed = "", ""
+			a.Tagged, a.Untagged, b.Tagged, b.Untagged = nil, nil, nil, nil
+			return reflect.DeepEqual(a, b)
+		})
 }
 
 type writeStep struct {
@@ -72,6 +74,8 @@ func (d *device) Mutate(ctx context.Context, req switches.Mutation, apply bool) 
 		}
 	}
 	switch req.Resource {
+	case "syslog":
+		return d.mutateSyslog(ctx, req, apply)
 	case "lldp":
 		return d.mutateLLDP(ctx, req, apply)
 	case "storm_control":
@@ -201,9 +205,10 @@ func (d *device) checkWriteIdentityWithSerial(ctx context.Context, serial string
 }
 
 func (d *device) applySteps(ctx context.Context, current writeState, steps []writeStep, apply, forceUplink bool) (writeState, error) {
+	includeLLDP := current.lldp != nil
 	for i, step := range steps {
 		if apply {
-			fresh, err := d.readWriteState(ctx)
+			fresh, err := d.readChangeSetState(ctx, includeLLDP)
 			if err != nil {
 				return writeState{}, applyError(i, err)
 			}
@@ -249,7 +254,7 @@ func (d *device) applySteps(ctx context.Context, current writeState, steps []wri
 		}
 		sendErr := d.rest(ctx, step.method, step.path, d.token, body, nil)
 		d.mu.RUnlock()
-		actual, readErr := d.readWriteState(ctx)
+		actual, readErr := d.readChangeSetState(ctx, includeLLDP)
 		if readErr == nil {
 			readErr = actual.checkPortMembership(step.affected)
 		}

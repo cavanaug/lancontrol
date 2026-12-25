@@ -13,7 +13,7 @@ type profile struct {
 }
 
 var stock = profile{
-	model: Model, firmware: Firmware, ports: PortCount, lags: stockLAGCount, vlanBitmapBytes: 8,
+	model: Model, firmware: Firmware, ports: PortCount, copper: 24, lags: stockLAGCount, vlanBitmapBytes: 8,
 	protectedPorts: []int{1, 24, 25, 26, 28},
 	diagnostics:    true, backup: true, managementIPv4: true,
 }

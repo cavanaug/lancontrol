@@ -169,7 +169,7 @@ func parseMSTInstance(idText string, vlans, priority []string, action string) (s
 	request := switches.Mutation{Resource: "mstp_instances", Action: action, MSTPInstance: intent}
 	if vlans != nil {
 		var err error
-		intent.VLANs, err = parseMSTVLANs(strings.Join(vlans, " "))
+		intent.VLANs, err = parseVLANIDList(strings.Join(vlans, " "))
 		if err != nil {
 			return request, err
 		}
@@ -187,7 +187,7 @@ func parseMSTInstance(idText string, vlans, priority []string, action string) (s
 	return request, nil
 }
 
-func parseMSTVLANs(text string) ([]int, error) {
+func parseVLANIDList(text string) ([]int, error) {
 	var vlans []int
 	var seen [4095]bool
 	for _, part := range strings.Split(text, ",") {

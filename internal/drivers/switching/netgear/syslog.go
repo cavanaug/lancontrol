@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"strconv"
 
 	"github.com/cavanaug/switchctl/internal/switches"
 	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
@@ -13,8 +14,19 @@ import (
 
 const syslogCommand = "log_remote"
 
+type syslogPortRange struct {
+	Min int `json:"udp_min"`
+	Max int `json:"udp_max"`
+}
+
 func (d *device) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
+	config, _, err := d.readSyslog(ctx)
+	return config, err
+}
+
+func (d *device) readSyslog(ctx context.Context) (switches.SyslogConfig, syslogPortRange, error) {
 	var native struct {
+		syslogPortRange
 		State *int
 		Hosts []struct {
 			Host string
@@ -24,10 +36,10 @@ func (d *device) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
 		}
 	}
 	if err := d.get(ctx, syslogCommand, &native); err != nil {
-		return switches.SyslogConfig{}, err
+		return switches.SyslogConfig{}, syslogPortRange{}, err
 	}
 	if native.State == nil || *native.State < 0 || *native.State > 1 || native.Hosts == nil {
-		return switches.SyslogConfig{}, fmt.Errorf("incomplete NETGEAR remote syslog state: %w", errBadJSON)
+		return switches.SyslogConfig{}, syslogPortRange{}, fmt.Errorf("incomplete NETGEAR remote syslog state: %w", errBadJSON)
 	}
 	config := switches.SyslogConfig{
 		Enabled: new(*native.State == 1), Destinations: make([]switches.SyslogDestination, 0, len(native.Hosts)),
@@ -35,13 +47,13 @@ func (d *device) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
 	for _, row := range native.Hosts {
 		if row.Type == nil || *row.Type != syslogHostType(row.Host) || switches.SyslogHostKey(row.Host) == "" ||
 			row.Port < 1 || row.Port > 65535 || row.Sev == nil || *row.Sev < 0 || *row.Sev > 7 {
-			return switches.SyslogConfig{}, fmt.Errorf("invalid NETGEAR remote syslog destination: %w", errBadJSON)
+			return switches.SyslogConfig{}, syslogPortRange{}, fmt.Errorf("invalid NETGEAR remote syslog destination: %w", errBadJSON)
 		}
 		config.Destinations = append(config.Destinations, switches.SyslogDestination{
 			Host: row.Host, Port: row.Port, Transport: "udp", Severity: row.Sev,
 		})
 	}
-	return config, nil
+	return config, native.syslogPortRange, nil
 }
 
 func syslogHostType(host string) int {
@@ -64,15 +76,22 @@ func (d *device) mutateSyslog(ctx context.Context, request switches.Mutation, ap
 		return switches.Result{}, err
 	}
 	return d.withConfigurationSession(ctx, apply, func(token string) (switches.Result, error) {
-		before, err := d.Syslog(ctx)
+		before, ports, err := d.readSyslog(ctx)
 		if err != nil {
 			return switches.Result{}, err
 		}
 		if request.Action == "create" && !*before.Enabled {
 			return switches.Result{}, fmt.Errorf("%w: enable NETGEAR remote syslog forwarding in the web UI before adding a destination", switches.ErrConflict)
 		}
-		// Omit port and severity on Add; the stock handler uses UDP 514 and Critical.
+		// Omit fields not requested; the stock handler defaults to UDP 514 and Critical.
 		defaults := switches.SyslogDestination{Port: 514, Transport: "udp", Severity: new(2)}
+		if intent.Port != nil && len(before.Destinations) == 0 {
+			if ports.Min < 1 || ports.Max > 65535 || ports.Min > ports.Max ||
+				*intent.Port < ports.Min || *intent.Port > ports.Max {
+				return switches.Result{}, fmt.Errorf("%w: NETGEAR did not report support for the requested syslog port", switches.ErrUnsupported)
+			}
+			defaults.Port = *intent.Port
+		}
 		result, err := intent.Plan(request.Action, before, defaults)
 		if err != nil || !result.Changed {
 			return result, err
@@ -100,6 +119,9 @@ func (d *device) mutateSyslog(ctx context.Context, request switches.Mutation, ap
 				typeValue = "0"
 			}
 			form := url.Values{"host": {intent.Host}, "type": {typeValue}}
+			if intent.Port != nil {
+				form.Set("port", strconv.Itoa(*intent.Port))
+			}
 			err = d.writeSyslog(ctx, syslogCommand+"Add", token, form, after)
 		}
 		if err != nil {

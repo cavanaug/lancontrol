@@ -73,10 +73,11 @@ func TestAPIResourcePathsAndPreview(t *testing.T) {
 		!reflect.DeepEqual(vlans["tagged_vlans"], []any{}) {
 		t.Fatalf("PVID was conflated with egress membership: %v", vlans)
 	}
-	replace := invoke("patch", "/vlans/30", "-d", `{"untagged_ports":[]}`, "--dry-run")
+	replace := invoke("patch", "/vlans/20", "-d", `{"tagged_ports":[]}`, "--dry-run")
 	replacement := replace["after"].(map[string]any)
-	if replace["would_change"] != true || replacement["name"] != "test" ||
-		!reflect.DeepEqual(replacement["untagged_ports"], []any{}) {
+	if replace["would_change"] != true || replacement["name"] != "lab" ||
+		!reflect.DeepEqual(replacement["tagged_ports"], []any{}) ||
+		!reflect.DeepEqual(replacement["untagged_ports"], []any{"1/0/7"}) {
 		t.Fatalf("explicit empty membership did not replace just that list: %v", replace)
 	}
 	var out bytes.Buffer
@@ -104,6 +105,8 @@ func TestAPIRejectsAmbiguousPathsAndWritesBeforeConnect(t *testing.T) {
 		{[]string{"patch", "/interfaces/9", "-d", `{"port":"10","enabled":false}`, "--apply"}, "invalid_request"},
 		{[]string{"patch", "/interfaces/9", "-d", `{"enabled":false}`, "--data-file", "-", "--apply"}, "invalid_request"},
 		{[]string{"post", "/vlans", "-d", `{"vlan_id":42,"name":"Guest"}`}, "invalid_request"},
+		{[]string{"post", "/vlans", "-d", `{"vlan_id":42,"name":"Guest","untagged_ports":["2"]}`, "--apply"}, "invalid_request"},
+		{[]string{"patch", "/vlans/42", "-d", `{"name":"Guest","untagged_ports":[]}`, "--dry-run"}, "invalid_request"},
 		{[]string{"delete", "/vlans/42", "-d", `{}`, "--apply"}, "invalid_request"},
 	} {
 		var out bytes.Buffer

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
@@ -20,6 +22,60 @@ func (d *device) startupSaveAvailable() bool {
 		strings.TrimSpace(d.serial) != "" && d.serial != "0"
 }
 
+func (d *device) StartupConfig(ctx context.Context) (switches.StartupConfiguration, error) {
+	if !d.startupSaveAvailable() {
+		return switches.StartupConfiguration{}, switches.ErrUnsupported
+	}
+	// The native exporter uses a shared temporary filename. Serialize
+	// export and download with startup saves from other local clients.
+	token, unlock, err := d.beginConfigurationSession(ctx, true)
+	if err != nil {
+		return switches.StartupConfiguration{}, err
+	}
+	defer unlock()
+	identity, err := d.readStartupIdentity(ctx)
+	if err != nil {
+		return switches.StartupConfiguration{}, err
+	}
+	saved, err := d.readStartupConfig(ctx, token, identity)
+	if err != nil {
+		return switches.StartupConfiguration{}, err
+	}
+	if saved.vlans == nil {
+		return switches.StartupConfiguration{}, fmt.Errorf("%w: NETGEAR saved VLAN syntax is unqualified", switches.ErrUnsupported)
+	}
+
+	vlans := make([]switches.VLAN, 0, len(saved.vlans.names))
+	index := make(map[int]int, len(saved.vlans.names))
+	for _, id := range slices.Sorted(maps.Keys(saved.vlans.names)) {
+		index[id] = len(vlans)
+		vlans = append(vlans, switches.VLAN{ID: id, Name: saved.vlans.names[id]})
+	}
+	for _, port := range slices.Sorted(maps.Keys(saved.vlans.ports)) {
+		for id, tagged := range saved.vlans.ports[port].membership {
+			row := &vlans[index[id]]
+			if tagged {
+				row.Tagged = append(row.Tagged, port)
+			} else {
+				row.Untagged = append(row.Untagged, port)
+			}
+		}
+	}
+	return switches.StartupConfiguration{VLANs: vlans}, nil
+}
+
+func (d *device) readStartupIdentity(ctx context.Context) (nativeSystemInfo, error) {
+	identity, err := d.readSystemInfo(ctx)
+	if err != nil {
+		return nativeSystemInfo{}, err
+	}
+	if !d.profile.matches(identity.identity()) || identity.Boot != d.Identity().Boot ||
+		identity.Serial != d.serial || identity.baseMAC() == "" {
+		return nativeSystemInfo{}, fmt.Errorf("%w: could not confirm NETGEAR startup configuration identity", switches.ErrConflict)
+	}
+	return identity, nil
+}
+
 func (d *device) SaveStartup(ctx context.Context) (switches.StartupSaveResult, error) {
 	if !d.startupSaveAvailable() {
 		return switches.StartupSaveResult{}, switches.ErrUnsupported
@@ -29,13 +85,9 @@ func (d *device) SaveStartup(ctx context.Context) (switches.StartupSaveResult, e
 		return switches.StartupSaveResult{}, err
 	}
 	defer unlock()
-	identity, err := d.readSystemInfo(ctx)
+	identity, err := d.readStartupIdentity(ctx)
 	if err != nil {
 		return switches.StartupSaveResult{}, err
-	}
-	if !d.profile.matches(identity.identity()) || identity.Boot != d.Identity().Boot ||
-		identity.Serial != d.serial || identity.baseMAC() == "" {
-		return switches.StartupSaveResult{}, fmt.Errorf("%w: could not confirm NETGEAR startup save identity", switches.ErrConflict)
 	}
 	previous, err := d.readStartupConfig(ctx, token, identity)
 	if err != nil {

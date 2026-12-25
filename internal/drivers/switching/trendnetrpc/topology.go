@@ -17,15 +17,16 @@ type physicalProtection struct {
 type topologyProtection struct {
 	ports    [PortCount]physicalProtection
 	lagModes [stockLAGCount]number
+	copper   int
 }
 
 func checkPhysicalLayout(inventory State) error {
 	if inventory.topology == nil {
 		return fmt.Errorf("%w: TRENDnet physical protection state could not be verified", ErrConflict)
 	}
-	for index, port := range inventory.topology.ports {
+	for index, port := range inventory.topology.ports[:len(inventory.Interfaces)] {
 		wantMedia := number(1)
-		if index >= 24 {
+		if index >= inventory.topology.copper {
 			wantMedia = 2
 		}
 		if port.media != wantMedia {
@@ -40,7 +41,7 @@ func checkTopologyProtection(inventory State, expectedLive *[]string) error {
 		return err
 	}
 	var live []string
-	for index := 1; index <= PortCount; index++ {
+	for index := 1; index <= len(inventory.Interfaces); index++ {
 		port := inventory.Interfaces[index]
 		if !port.LinkKnown {
 			return fmt.Errorf("%w: TRENDnet port %d link state is unknown", ErrConflict, index)

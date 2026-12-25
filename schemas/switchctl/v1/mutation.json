@@ -33,7 +33,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["host"],
-      "properties": {"host": {"type": "string", "minLength": 1, "maxLength": 254}}
+      "properties": {
+        "host": {"type": "string", "minLength": 1, "maxLength": 254},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
     },
     "ntp": {
       "type": "object", "additionalProperties": false,
@@ -53,7 +56,7 @@
     "bpdu_passthrough": {"$ref": "#/$defs/bpdu_passthrough"},
     "rstp_ports": {"$ref": "#/$defs/rstp_ports"},
     "lag_config": {"$ref": "#/$defs/lag_config"},
-    "loop_detection": {"$ref": "#/$defs/cli_access"},
+    "loop_detection": {"$ref": "#/$defs/loop_detection"},
     "lacp": {"$ref": "#/$defs/lacp"},
     "lacp_ports": {"$ref": "#/$defs/lacp_ports"},
     "igmp_config": {"$ref": "#/$defs/multicast_config"},
@@ -102,7 +105,8 @@
     {"required": ["system_settings"], "properties": {"resource": {"const": "system_settings"}, "action": {"const": "update"}}},
     {"required": ["boot_firmware"], "properties": {"resource": {"const": "boot_firmware"}, "action": {"const": "update"}}},
     {"required": ["boot_configuration"], "properties": {"resource": {"const": "boot_configuration"}, "action": {"const": "update"}}},
-    {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"enum": ["create", "delete"]}}},
+    {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"const": "create"}}},
+    {"required": ["syslog"], "properties": {"resource": {"const": "syslog"}, "action": {"const": "delete"}, "syslog": {"maxProperties": 1}}},
     {"required": ["ntp"], "properties": {"resource": {"const": "ntp"}, "action": {"const": "update"}}},
     {"required": ["lldp"], "properties": {"resource": {"const": "lldp"}, "action": {"const": "update"}}},
     {"required": ["storm_control"], "properties": {"resource": {"const": "storm_control"}, "action": {"const": "update"}}},
@@ -153,8 +157,7 @@
       "properties": {
         "vlan_id": {"type": "integer", "minimum": 1, "maximum": 4094},
         "name": {"type": "string"},
-        "tagged_ports": {"type": "array", "items": {"$ref": "#/$defs/port_id"}},
-        "untagged_ports": {"type": "array", "items": {"$ref": "#/$defs/port_id"}}
+        "tagged_ports": {"type": "array", "items": {"$ref": "#/$defs/port_id"}}
       }
     },
     "vlan_mode": {
@@ -187,6 +190,15 @@
       "additionalProperties": false,
       "required": ["enabled"],
       "properties": {"enabled": {"type": "boolean"}}
+    },
+    "loop_detection": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [{"required": ["enabled"]}, {"required": ["mode"]}],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "mode": {"enum": ["disabled", "detection", "prevention"]}
+      }
     },
     "lldp": {
       "type": "object",

@@ -214,8 +214,17 @@ type RSTPPortWriter interface {
 	MutateRSTPPort(context.Context, RSTPPortIntent, bool) (Result, error)
 }
 
+type LoopDetectionMode string
+
+const (
+	LoopDetectionDisabled LoopDetectionMode = "disabled"
+	LoopDetectionDetect   LoopDetectionMode = "detection"
+	LoopDetectionPrevent  LoopDetectionMode = "prevention"
+)
+
 type LoopDetectionConfig struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool              `json:"enabled"`
+	Mode    LoopDetectionMode `json:"mode,omitempty"`
 }
 
 type LoopDetectionPortStatus struct {
@@ -225,12 +234,31 @@ type LoopDetectionPortStatus struct {
 
 type LoopDetectionIntent struct {
 	Enabled  *bool                `json:"enabled,omitempty"`
+	Mode     *LoopDetectionMode   `json:"mode,omitempty"`
 	Expected *LoopDetectionConfig `json:"-"`
 }
 
 func (i LoopDetectionIntent) Validate() error {
-	if i.Enabled == nil {
-		return ErrInvalidRequest
+	if i.Mode == nil {
+		if i.Enabled != nil {
+			return nil
+		}
+	} else if i.Enabled == nil {
+		switch *i.Mode {
+		case LoopDetectionDisabled, LoopDetectionDetect, LoopDetectionPrevent:
+			return nil
+		}
+	}
+	return ErrInvalidRequest
+}
+
+// ValidateEnabled rejects a mode selection on a firmware with a single toggle.
+func (i LoopDetectionIntent) ValidateEnabled() error {
+	if err := i.Validate(); err != nil {
+		return err
+	}
+	if i.Mode != nil {
+		return ErrUnsupported
 	}
 	return nil
 }
@@ -257,6 +285,13 @@ const (
 	LAGModeDisabled LAGMode = "disabled"
 	LAGModeStatic   LAGMode = "static"
 	LAGModeLACP     LAGMode = "lacp"
+)
+
+type LACPRole string
+
+const (
+	LACPRoleActive  LACPRole = "active"
+	LACPRolePassive LACPRole = "passive"
 )
 
 // LAGSlot contains configured membership, including available disabled slots.

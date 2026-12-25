@@ -101,12 +101,21 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 
 	connection := &switches.Connection{
 		Session: d, Family: family, Draft: true, LoginUsername: username,
+		// The shared stock menu exposes SNMP trap hosts but no syslog
+		// collector configuration.
+		FirmwareLimitations: switches.FirmwareNTP | switches.FirmwareSyslog,
 		Services: switches.Services{
-			VLAN: d, PortVLAN: d, Status: d, LAG: d, ManagementIPv4Read: d, ManagementIPv4Plan: d, VLANWrite: d, InterfaceWrite: d, ChangeSet: d,
+			VLAN: d, PortVLAN: d, Status: d, LAG: d, ConfiguredLAG: d, ManagementIPv4Read: d, ManagementIPv4Plan: d, VLANWrite: d, InterfaceWrite: d, ChangeSet: d,
+			ConfigCopyWrites:    switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortAdmin,
 			ManagementIPv4Write: d,
+			CableTest:           d,
 			Counters:            d, MAC: d, STP: d, Loop: d, LoopConfigRead: d, LoopPortsRead: d,
 			IGMP: d, IGMPConfigRead: d, IGMPConfigWrite: d, IGMPGroupsRead: d, MirroringRead: d, MirroringWrite: d,
+			MirroringRetainsConfig: true,
 		},
+	}
+	if id.Boot == loopDetectionBoot {
+		connection.LoopConfigWrite = d
 	}
 	connection.BindStagedEdits()
 	connected = true

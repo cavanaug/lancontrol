@@ -144,11 +144,17 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				services.StormControlRead, services.PortQoSRead = d, d
 				services.RSTPConfigRead, services.RSTPPortRead = d, d
 				services.LoopConfigRead, services.LoopPortsRead = d, d
+				if d.layer2DraftWrites {
+					services.LoopConfigWrite = d
+				}
 				services.IGMPConfigRead, services.MLDConfigRead = d, d
 				services.IGMPGroupsRead, services.MLDGroupsRead = d, d
 				services.IGMPFastLeaveRead, services.MLDFastLeaveRead = d, d
 				services.DHCPConfigRead, services.DHCPBindingsRead = d, d
 				services.MirroringRead, services.QoSGlobalRead, services.MSTPRead = d, d, d
+				if d.canWriteMirroring(ctx) {
+					services.MirroringWrite = d
+				}
 				services.ManagementUplink = d
 				services.ManagementIPv4Plan = d
 				if d.canWriteManagementIPv4(ctx) {
@@ -176,6 +182,14 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 			}
 			if d.supportsChangeSet() {
 				services.ChangeSet = d
+				services.ConfigCopyWrites = switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortAdmission | switches.CopyPortAdmin | switches.CopyPortDescription
+				if p.is3102Stock() {
+					services.ConfigCopyWrites |= switches.CopyPortIsolation
+				}
+				services.LLDPChangeSet = d.supportsChangeSetLLDP()
+			}
+			if d.supportsAccessVLAN() {
+				services.AccessVLANChangeSet, services.AccessVLANRead = accessVLANChangeSet{d}, d
 			}
 			if p.is3102Stock() {
 				if d.layer2DraftWrites {
@@ -184,13 +198,13 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 					services.StormControlWrite, services.PortQoSWrite = d, d
 					services.RSTPConfigWrite, services.RSTPPortWrite = d, d
 					services.RSTPBridgeWrite, services.RSTPProtocolWrite = true, d.supportsRSTPTransition()
-					services.LoopConfigWrite, services.LAGConfigWrite = d, d
+					services.LAGConfigWrite = d
 					services.LACPWrite, services.LACPPortWrite = d, d
 					services.IGMPConfigWrite, services.MLDConfigWrite = d, d
 					services.IGMPFastLeaveWrite, services.MLDFastLeaveWrite = d, d
 					services.IGMPVLANWrite = true
 					services.DHCPConfigWrite = d
-					services.MirroringWrite, services.QoSGlobalWrite = d, d
+					services.QoSGlobalWrite = d
 					services.MSTPRegionWrite, services.MSTPInstanceWrite = d, d
 					if services.PoERead != nil {
 						services.PoEWrite = d
@@ -205,10 +219,23 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 			}
 		}
 	}
+	if d.writeUI && p.hasStockSyslog() {
+		services.SyslogRead = d
+		if d.mac != "" && !webmgmt.VerifiedOnly(ctx) {
+			services.SyslogWrite = d
+		}
+	}
 	connected = true
 	conn := &switches.Connection{
 		Session: d, Family: family, Draft: p.draft,
 		Services: services, WriteCapabilityError: capabilityErr,
+	}
+	if p.is3102Stock() && p.model == "TEG-3102WS" && d.writeUI {
+		conn.FirmwareFeatures = switches.FirmwareSyslog | switches.FirmwareImageBoot | switches.FirmwareStartupSave
+		conn.FirmwareLimitations = switches.FirmwarePoE
+	}
+	if d.cableTestAvailable() {
+		conn.CableTest = d
 	}
 	conn.BindStagedEdits()
 	return conn, nil

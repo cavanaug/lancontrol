@@ -11,10 +11,11 @@ import (
 // executor. Run with apply=false must only check and project state. Drivers
 // own identity checks, preview comparison and locking around Commit.
 type Projected[T, S, N any] struct {
-	Plan      func(S, Operation[T]) ([]N, func(S) any, error)
-	Run       func(context.Context, S, []N, bool) (S, error)
-	Verify    func(context.Context, S, []N) error
-	Uncertain error
+	Plan          func(S, Operation[T]) ([]N, func(S) any, error)
+	Run           func(context.Context, S, []N, bool) (S, error)
+	ValidateFinal func(S) error
+	Verify        func(context.Context, S, []N) error
+	Uncertain     error
 }
 
 type projectedStep[S, N any] struct {
@@ -43,12 +44,18 @@ func (p Projected[T, S, N]) preflight(ctx context.Context, before S, ops []Opera
 		}
 		before = after
 	}
+	if p.ValidateFinal != nil {
+		return plan, before, p.ValidateFinal(before)
+	}
 	return plan, before, nil
 }
 
 func (p Projected[T, S, N]) Preview(ctx context.Context, state S, ops []Operation[T], baseline any) (Preview, error) {
 	preview := Preview{Steps: make([]Step, len(ops)), Baseline: baseline}
 	if plan, _, err := p.preflight(ctx, state, ops, preview.Steps); err != nil {
+		if len(plan) == len(ops) {
+			return Preview{}, fmt.Errorf("final configuration: %w", err)
+		}
 		return Preview{}, fmt.Errorf("step %d: %w", ops[len(plan)].Step, err)
 	}
 	return preview, nil
@@ -61,6 +68,9 @@ func (p Projected[T, S, N]) Commit(ctx context.Context, current S, ops []Operati
 	}
 	plan, desired, err := p.preflight(ctx, current, ops, nil)
 	if err != nil {
+		if len(plan) == len(ops) {
+			return result, fmt.Errorf("final configuration: %w", err)
+		}
 		step := &result.Steps[len(plan)]
 		step.Status = "failed_before_write"
 		return result, fmt.Errorf("step %d: %w", step.Step, err)

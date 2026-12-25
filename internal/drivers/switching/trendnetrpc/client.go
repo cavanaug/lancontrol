@@ -160,11 +160,16 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 			info.LLDPConfig = bytes.Contains(page, []byte(lldpSettingsChunk))
 			info.LLDPWrite = s.dualBoot && info.LLDPConfig
 			info.LoopPorts = bytes.Contains(page, []byte(loopDetectionChunk))
-			info.LoopWrite = info.LoopPorts && s.stock3284 && !c.verifiedOnly
+			info.LoopWrite = info.LoopPorts && s.supportsStockMaintenance() && !c.verifiedOnly
 			info.MLDConfig = bytes.Contains(page, []byte(mldSettingsChunk))
 			info.IGMPGroups = bytes.Contains(page, []byte(igmpSettingsChunk))
 			info.DHCPBindings = bytes.Contains(page, []byte(dhcpBindingChunk))
 			info.MSTP = bytes.Contains(page, []byte(mstSettingsChunk))
+			mirrorUI := bytes.Contains(page, []byte(mirroringChunk))
+			info.MirroringRead = info.MirroringRead || s.supportsStockMaintenance() && mirrorUI
+			info.MirroringWrite = s.supportsStockMaintenance() && !c.verifiedOnly && mirrorUI
+			info.CableTest = s.supportsStockMaintenance() && !c.verifiedOnly && bytes.Contains(page, []byte(s.cableTestUI()))
+			info.SyslogRead = s.dualBoot && bytes.Contains(page, []byte(syslogSettingsChunk))
 			systemSettingsWrite = !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil
 		}
 		if startupSave || managementIPv4Write || vlanChangeSet || systemSettingsWrite {

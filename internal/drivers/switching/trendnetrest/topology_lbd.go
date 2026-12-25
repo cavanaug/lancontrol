@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 const loopDetectionPath = "/api/lbd"
@@ -65,10 +66,13 @@ func (d *device) readLoopDetection(ctx context.Context) (switches.LoopDetectionC
 }
 
 func (d *device) MutateLoopDetection(ctx context.Context, intent switches.LoopDetectionIntent, apply bool) (switches.Result, error) {
-	if err := intent.Validate(); err != nil {
+	if err := intent.ValidateEnabled(); err != nil {
 		return switches.Result{}, err
 	}
-	closeLock, err := d.beginTopology(ctx, apply)
+	if !d.hasStockLayer2Reads() || !d.layer2DraftWrites || d.mac == "" || webmgmt.VerifiedOnly(ctx) {
+		return switches.Result{}, switches.ErrUnsupported
+	}
+	closeLock, err := d.lockTopologyApply(ctx, apply)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -86,11 +90,44 @@ func (d *device) MutateLoopDetection(ctx context.Context, intent switches.LoopDe
 	if !result.Changed {
 		return result, nil
 	}
+	protected, err := d.readProtectedLoopDetection(ctx)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	if protected.config != before {
+		return switches.Result{}, fmt.Errorf("%w: TRENDnet loop detection changed before validation", switches.ErrConflict)
+	}
+	target := protected
+	target.config = after
 	payload := struct {
 		Enabled bool `json:"enable"`
 	}{Enabled: after.Enabled}
-	if err := applyQuiescentTopology(ctx, d, apply, loopDetectionPath, payload, nil, d.LoopDetectionConfig, before, after); err != nil {
+	if err := applyQuiescentTopology(ctx, d, apply, loopDetectionPath, payload, nil, d.readProtectedLoopDetection, protected, target); err != nil {
 		return switches.Result{}, err
 	}
 	return result, nil
+}
+
+type protectedLoopDetection struct {
+	config       switches.LoopDetectionConfig
+	spanningTree switches.RSTPConfig
+}
+
+func (d *device) readProtectedLoopDetection(ctx context.Context) (protectedLoopDetection, error) {
+	config, ports, err := d.readLoopDetection(ctx)
+	if err != nil {
+		return protectedLoopDetection{}, err
+	}
+	// A disabled switch can omit the operational table. When present it must
+	// confirm normal state before changing or verifying the global setting.
+	for _, row := range ports {
+		if !strings.EqualFold(strings.TrimSpace(row.Status), "Normal") {
+			return protectedLoopDetection{}, fmt.Errorf("%w: TRENDnet port %s does not report normal loop state", switches.ErrConflict, row.Port)
+		}
+	}
+	stp, err := d.RSTPConfig(ctx)
+	if err != nil {
+		return protectedLoopDetection{}, err
+	}
+	return protectedLoopDetection{config: config, spanningTree: stp}, nil
 }

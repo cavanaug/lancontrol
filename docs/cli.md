@@ -6,9 +6,22 @@ as the reference for its connected shell and `switchctl command`. A supported
 command should follow EOS syntax, mode, and behavior as closely as the target
 switch allows. Each switch profile exposes the operations it can verify.
 Use `?` and `show capabilities` in the connected shell for the grouped list
-of available commands and edits. Use `show capabilities all` to include
-unavailable features for the connected profile. Action labels distinguish
-configuration changes, enable/disable controls, and preview-only operations.
+of available commands and edits. `show capabilities all` compares the
+connected profile against EOS-style commands and operations implemented by
+at least one driver. A vendor UI menu item does not create a new row.
+Reads, configuration changes, and previews are listed separately.
+
+| Status | Meaning |
+| --- | --- |
+| **Available (vX.Y.Z)** | Supported on this connection. The version is the first named switchctl source version supporting that operation on the profile. |
+| **Available (?)** | Supported on this connection; the introduction is untraced or newer than the last named source version. |
+| **Not-Implemented** | The exact profile exposes the operation, but switchctl does not implement it there. |
+| **Unavailable** | The exact stock management firmware does not expose the operation. |
+| **Unknown** | Evidence is missing, or an existing implementation is not bound on this connection (for example under `--verified-only`). |
+
+The full view reports profile support even while in configuration mode;
+operational-only commands such as `reload` still require leaving that mode.
+The [Automation API](automation.md) continues to expose capability booleans.
 
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
@@ -71,7 +84,10 @@ switchctl command --output pretty --host switch.example show mac address-table
 
 Pretty tables use standard Unicode and do not require a Nerd Font. Set
 `NO_COLOR=1` to disable ANSI styling. On narrow terminals, wide tables
-stack labeled fields for each record. Redirected output and `TERM=dumb`
+stack labeled fields for each record. IPv4 addresses are magenta, IPv6
+addresses are bright blue, and MAC addresses are muted yellow. CIDR prefix
+lengths, routine port IDs, and configured on/off values stay neutral.
+Redirected output and `TERM=dumb`
 use the plain layout. This option affects tables only; use
 `switchctl api get /bridge/fdb --host switch.example` for the typed JSON
 forwarding table.
@@ -166,50 +182,120 @@ for the native workflows.
 
 ## Where switchctl differs from EOS
 
-- **Stale drafts are rejected.** EOS can replace running configuration with
-  the session configuration. switchctl checks the original baseline against
-  live state before writing. If relevant state has changed, restage from the
-  current configuration. On apply, the driver writes the smallest supported
-  change and verifies readback. A commit can require multiple native writes.
-  If the connection drops after a write and readback is unavailable, the
-  outcome is uncertain; check running state before retrying.
-- **Switch capabilities determine the subset.** For example, a PVID setting
-  alone cannot implement `switchport access vlan` if the profile cannot also
-  enforce the required membership and admission behavior. A management
-  interface name must come from a qualified profile. Timed rollback should
-  only be exposed when the device can perform it even after the connection
-  is lost.
-- **Connection and invocation are switchctl commands.** `connect`,
-  `disconnect`, and options such as `--host` belong to switchctl. The shell
-  runs live commands immediately in `configure terminal`, including when
-  reading commands from stdin. `switchctl command` accepts one-shot writes
-  and staged `configure session` blocks. `commit --dry-run` checks live
-  state without writing; in a one-shot session block, use
-  `switchctl command --dry-run` with the normal final `commit`.
-  Use `switchctl shell --verified-only`, `switchctl --verified-only connect HOST`,
-  or `switchctl command --verified-only --host HOST ...` to exclude draft
-  profiles and local replay.
-  For unattended automation, use the [method/path JSON API](automation.md).
-- **Pretty tables use color for addresses and operational state.** IPv4
-  addresses are magenta, IPv6 addresses are bright blue, and MAC addresses
-  are muted yellow, all in regular weight. CIDR prefix lengths stay
-  neutral. Live links stand out; routine port IDs and configured on/off
-  values stay neutral.
-- **Live ports can be edited.** VLAN membership and traffic-affecting interface
-  changes warn when an affected port is reported up, both on preview and on
-  execution. The warning requires no acknowledgement. Profile-specific
-  management, LAG, and VLAN/PVID protections still apply.
-- **A session holds one resource draft.** Edit one VLAN, interface resource,
-  LLDP configuration, or management IPv4 configuration at a time. Interface
-  configuration, storm control, and QoS are separate resources. A session stays in memory on the
-  current connection. `exit` from a submode returns to session configuration
-  mode. `end` returns to the connected prompt, where `configure session NAME`
-  resumes the draft. The default session name is `switchctl`.
-- **VLAN creation follows the profile's requirements.** If the device
-  requires a VLAN name, add `name NAME` in VLAN configuration mode before
-  committing a new `vlan ID` in a configuration session. In
-  `configure terminal`, `vlan ID` creates a missing VLAN immediately, using
-  an EOS-style default name such as `VLAN0042` when the driver needs a name.
+See [Variances from Arista EOS](eos-variances.md) for syntax, output, and
+behavior differences, the device or workflow constraint behind each one,
+and the EOS convention retained where possible.
+
+### Inspecting the running configuration
+
+Use `show running-config` in the connected shell, or run it as a one-shot
+command:
+
+```sh
+switchctl command --host switch.example show running-config
+```
+
+The view starts with comment lines identifying the vendor, model, and available
+hardware, firmware, and bootloader revisions. It reads live settings through
+the connected driver and shows VLAN definitions and names, interface descriptions
+and administrative state, qualified access VLAN assignments, management IPv4
+settings, and available EOS representations of system metadata, LLDP, spanning
+tree, time servers, remote logging, and mirroring. On qualified writable
+profiles it also shows supported PoE,
+port CoS, IGMP and DHCP snooping, and ARP inspection settings. Operational
+data such as link status and acquired DHCP addresses are excluded. Staged
+changes are shown separately by `show session-config diffs`.
+
+The management interface contains `ip address dhcp` or its configured static
+address. A reported management VLAN uses `interface Vlan<ID>`; `interface
+management` is the label for a device-wide IP setting without a reported
+interface binding. The TL-SG108E still accepts its older `management` label
+when staging or comparing an IP setting. A reported mode without an address
+command, such as BOOTP, appears in a comment. NTP client mode, polling
+interval, and native peer details appear in comments when reported.
+Representable unicast peers also use EOS `ntp server` lines, even on read-only
+profiles. Copy checks matching `ntp server` lines; it does not apply NTP edits
+or interpret the comments as settings.
+
+LAG membership comes from the configured member list. Static groups with
+representable numeric IDs use EOS `channel-group … mode on` under the member
+interfaces. The GS324T `1.0.0.43` / boot `B1.0.0.5` uses
+`channel-group … mode active` for LACP, mapping native slots `l1`–`l8` to
+EOS groups 1–8. A live capture verified `l2`; the operator approved the
+same role for the other LACP slots on this profile. Qualified TRENDnet REST
+profiles with a single LACP mode that initiates negotiation also use
+`mode active`. TRENDnet TEG-3182WS and TEG-3284WS `1.00.003` use the reported
+active or passive role. Groups with an unknown role show their configured
+ports in a comment. File copy can check matching `channel-group` lines;
+LAG edits are outside its write scope.
+
+This is a partial configuration view. Switch port identifiers are reported
+using the connected profile's labels. A device label or VLAN name containing
+spaces remains available in `show system` or `show vlan` and is omitted
+from the configuration view. VLAN egress membership and a PVID alone do not
+establish an EOS access or trunk mode. Where qualified, the interface stanza
+uses `switchport mode trunk`, `switchport trunk native vlan`, and
+`switchport trunk allowed vlan`. Otherwise the VLAN port settings are omitted,
+not printed as reference values. A port with multiple
+untagged VLANs is flagged in a `! WARNING:` line, and its other settings
+are still shown. Use `show vlan` and `show interfaces switchport` for the
+native membership and PVID.
+
+### Inspecting the saved startup configuration
+
+`show startup-config` reads the independently verified next-boot
+configuration. The output is labeled partial: it shows saved VLAN IDs and
+names where qualified, and warns about multiple saved untagged memberships.
+It does not convert saved membership or PVID values into access or trunk
+commands. On a switch with configuration slots, the view names the slot.
+
+The command is available on the NETGEAR GS308T (`1.0.5.12`, boot `1.0.0.1`)
+and TRENDnet TEG-3284WS (`1.00.003`, boot `2.00.001`). The TRENDnet's current
+and next configuration slots must match. A profile without a qualified
+reader reports that startup configuration reading is unsupported. The
+command does not save changes or substitute live settings.
+
+### Merging a local configuration file
+
+On profiles with a native change-set writer, `copy client:PATH running-config`
+merges settings from a local, EOS-style file. In the connected shell, use:
+
+```text
+copy client:./switch.cfg running-config --dry-run
+copy client:./switch.cfg running-config --apply
+```
+
+For a one-shot invocation, use
+`switchctl command --host HOST --dry-run copy client:./switch.cfg running-config`.
+Choose exactly one of `--dry-run` and `--apply`. Preview lists line numbers and
+before/after values. Apply previews the complete file again, checks that
+baseline under the driver's apply lock, and verifies each change. Settings
+omitted from the file stay as they are. Copy does not invoke a startup save;
+some profiles persist particular settings automatically.
+When copy reports no changes, only the settings specified by configuration
+commands were compared; omitted settings were not checked.
+
+Copy uses only the operations and fields qualified for the destination's
+native batch writer. For example, copying to a GS308T or TEG-3284WS checks
+readable interface settings for equality rather than sending them to the
+VLAN-only batch. OpenWrt's syslog batch likewise does not write VLAN or
+interface settings. A separate single-command writer does not expand copy
+scope. Copy reports unmatched or unrecognized lines by number and refuses
+apply before writing. When a file combines comparisons with changes, the
+driver must be able to recheck those settings under its write lock; if not,
+copy refuses the mixed apply. A device error during apply
+can still leave some changes in place;
+the result identifies the steps that were verified or remain uncertain.
+
+The SG2008 JetStream replay fixture verifies export and restore of VLAN
+names, physical interface descriptions, administrative state, and explicit
+trunk allowed VLAN lists, including an unchanged second apply. On this
+replay, copy accepts a complete trunk stanza on an equivalent physical port
+with the same native VLAN. It adds and removes tagged memberships without
+changing PVID, admission, or untagged memberships. Native VLAN changes and
+direct editing with these trunk commands are not qualified. Copy rejects
+files that mix these stanzas with the legacy per-VLAN `tagged ports` syntax.
+This is fixture coverage only, not network or hardware support.
 
 ### Editing running configuration directly
 
@@ -223,9 +309,40 @@ end
 
 `vlan 42` creates the VLAN if it is missing, and `name Guest` renames it
 immediately. `exit` returns from the VLAN submode to global configuration;
-`end` leaves configuration mode. Use `configure session` if you want to
+`end` leaves configuration mode. Live edits also apply when commands come
+from stdin. Use `configure session` if you want to
 review a draft, preview the change, or explicitly override a supported
 port protection with `commit --force`.
+
+On profiles with native batch support for port administrative state, use
+`shutdown` or `no shutdown` in the physical interface submode. A
+configuration session stages that change separately from switchport edits.
+Port protections still apply; `commit --force` is unavailable for this edit.
+
+### Moving an access port to another VLAN
+
+On the TEG-3102WS `v1.0R` / `v1.00.16`, move a physical port with a single
+untagged VLAN and matching PVID to another existing, eligible VLAN:
+
+```text
+configure session
+interface 4
+ switchport access vlan 300
+commit --dry-run
+commit
+```
+
+The driver adds the destination membership, changes the PVID, and removes
+the source membership, verifying native readback. The edit preserves the
+port's admission and ingress filtering. It rejects tagged or ambiguous
+membership and protected ports or VLANs rather than converting them to
+access mode. `configure terminal` applies the same edit immediately.
+
+The same command is available as
+`switchctl command --host HOST --dry-run interface PORT switchport access vlan ID`.
+The exact profile's access VLAN path is operator-attested and available with
+`--verified-only`. With that flag, the driver's change set accepts access VLAN
+edits only; other fixture-qualified batch operations remain excluded.
 
 ## Selecting firmware or a configuration slot
 
@@ -387,8 +504,10 @@ servers on qualified switches, including those that call the service SNTP.
 `show ntp status` displays native last-attempt and last-update data when
 reported. A past successful update does not prove the clock is synchronized now.
 
-Stage one server edit at a time in `configure session`. Use `no ntp server HOST`
-to remove the matching entry.
+Stage one server edit at a time in `configure session`. Use
+`ntp server HOST version N` to specify a version on profiles that can set it,
+and `no ntp server HOST` to remove the matching entry. The same forms are
+available as one-shot edits.
 
 ```text
 configure session
@@ -409,13 +528,16 @@ See the [profile coverage](supported-devices.md#ntp-and-sntp).
 
 `show logging` lists the configured remote destinations and reported forwarding
 settings. Use `logging host HOST` in global configuration mode to configure
-one collector. OpenWrt enables forwarding as part of the change; on GS308T
-enable Server Log in the switch's web UI first. Use `no logging host HOST` to remove
-that collector without changing the global forwarding setting.
+one collector, or `logging host HOST add PORT protocol udp` on profiles that
+support an explicit UDP destination port. The older `logging host HOST port
+PORT` spelling remains an alias. OpenWrt enables forwarding as part of the
+change; on GS308T enable Server Log in the switch's web UI first. Use
+`no logging host HOST` to remove that collector without changing the global
+forwarding setting.
 
 ```text
 configure session
-logging host collector.example
+logging host collector.example add 5140 protocol udp
 show session-config diffs
 commit --dry-run
 commit
@@ -423,11 +545,26 @@ show logging
 ```
 
 The host is a bare IP address or DNS name without a trailing dot, subject to
-profile support. An existing different host must be removed explicitly.
-Configurations with
-multiple destinations are read-only. A new destination uses native severity
-behavior. The physical switch sends the logs directly to the collector.
+profile support. An existing destination must be removed explicitly to change
+its host or port. Configurations with multiple destinations are read-only.
+A new destination uses native severity behavior. The switch sends the logs
+directly to the collector.
 See [Automation API v1](automation.md#remote-syslog) for typed reads and writes.
+
+### Copper cable diagnostics
+
+From the connected shell, run a cable diagnostic on one enabled, idle copper
+port using the port identifier from `show interfaces status`:
+
+```text
+test l1 cable base-t interfaces Ethernet 7 --apply
+```
+
+For a one-shot command, use
+`switchctl command --host switch.example --apply test l1 cable base-t interfaces 7`.
+`test cable interface 7` remains an alias. The action requires `--apply` and
+cannot be staged or previewed. The result shows the firmware's reported
+cable status, distances, and pair details when available.
 
 ### Native SNMPv3 on TRENDnet TEG-3102WS
 
@@ -526,7 +663,7 @@ qualification. The connected profile's port, LAG and session IDs are used as-is.
 | `show spanning-tree configuration` | `spanning-tree mode {rstp\|mstp\|none}`, `spanning-tree priority N`, `spanning-tree hello-time SECONDS` | Global; MSTP, priority, and timer settings require supporting profiles. Qualified maintenance profiles accept `expected-live-ports PORTS` on mode commands. |
 | `show spanning-tree ports configuration` | `spanning-tree cost COST`, `spanning-tree port-priority N`, `spanning-tree portfast edge`, `spanning-tree link-type {point-to-point\|shared\|auto}` | Physical interface |
 | `show spanning-tree bpdu-passthrough` | `[no] spanning-tree bpdu-passthrough [expected-live-ports PORTS]` | Global targets all physical ports; interface mode targets one. Spanning tree must be disabled. Omit the live-port list to require all physical links down. |
-| `show loop-protection configuration` | `[no] loop-protection enable` | Global |
+| `show loop-protection configuration` | `[no] loop-protection enable` or `loop-protection mode {disabled\|detection\|prevention}` on mode-aware profiles | Global |
 | `show port-channel configuration` | `port-channel ID mode {static\|lacp} members PORTS`, `no port-channel ID`, `lacp system-priority N`, `lacp load-balance POLICY` | Global |
 | `show port-channel configuration` | `lacp timeout {long\|short}` | Physical interface |
 | `show ip igmp snooping configuration` / `show mld snooping` | `[no] ip igmp snooping [vlan ID]`, `[no] mld snooping [vlan ID]` | Global |
@@ -574,7 +711,11 @@ to check the connected switch. The typed API also supports explicitly
 confirming live ports during [a maintenance window with local recovery access](adr/0019-trendnet-rstp-enablement.md).
 Fixed-slot port channels require the full member
 list in one candidate. A new mirror session requires a source and destination
-in the same session. QoS scheduling, MSTP region and instance edits, and PoE
+in the same session. The TRENDnet EdgeSmart `1.01.020` profiles reject
+`no monitor session ID`: it means clear, not disable. Use
+`PATCH /mirror-sessions/{id}` with `{"enabled":false}` to disable mirroring
+without clearing the destination or source mask.
+QoS scheduling, MSTP region and instance edits, and PoE
 settings retain their native scope and hardware limits. See
 [driver coverage and evidence](adr/0013-layer2-cross-driver-qualification.md).
 
@@ -596,6 +737,7 @@ The TL-SG108E supports the one-shot commands `vlan dot1q enable` and
 before changing the switch-wide mode.
 
 `show pending` still displays a staged draft. One-shot shortcuts such as
-`vlan rename ID NAME` still work. `tagged ports`,
-`untagged ports`, `switchport pvid`, and `switchport accept-frame` are
-switchctl extensions for profiles that expose those controls.
+`vlan rename ID NAME` still work. `tagged ports`, `switchport pvid`, and
+`switchport accept-frame` are switchctl extensions for profiles that expose
+those controls. `show vlan` continues to report untagged membership; the
+`untagged ports` edit command has been removed.

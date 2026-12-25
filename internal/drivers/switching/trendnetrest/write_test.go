@@ -384,6 +384,7 @@ func TestLAGReadSeparatesConfiguredAndActiveMembers(t *testing.T) {
 	}
 	groups, err := conn.LAG.LinkAggregation(t.Context())
 	if err != nil || len(groups) != 2 || groups[0].ID != "t1" || groups[0].Mode != "lacp" ||
+		groups[0].ChannelGroup != 1 || groups[0].LACPRole != switches.LACPRoleActive || groups[1].LACPRole != "" ||
 		!slices.Equal(groups[0].Members, []string{"1", "2"}) || !slices.Equal(groups[0].ActiveMembers, []string{"2"}) ||
 		groups[1].ActiveMembers == nil || len(groups[1].ActiveMembers) != 0 {
 		t.Fatalf("invalid aggregation read: %+v, %v", groups, err)
@@ -629,8 +630,10 @@ type firmwareFixture struct {
 	target                string
 	port                  string
 	vlans                 map[int]map[string]any
+	vlanStatus            map[int]string
 	portChanges           map[string]any
 	writes                int
+	applyLayer2Write      func(method, path string, row map[string]any) bool
 	ignorePatch           bool
 	ignoreMembership      bool
 	linkDuringRecheck     bool
@@ -770,9 +773,13 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 			reply = `{"restful_res":{"errCode":0,"portProfile":[]}}`
 		case "GET /api/customize_vlan", "GET /api/vlans/advanced":
 			rows := make([]map[string]any, 0, len(f.vlans))
-			for _, row := range f.vlans {
+			for id, row := range f.vlans {
 				if r.URL.Path == "/api/vlans/advanced" {
-					row = map[string]any{"vlanID": row["vlanID"], "vlanStatus": "Static"}
+					status := f.vlanStatus[id]
+					if status == "" {
+						status = "Static"
+					}
+					row = map[string]any{"vlanID": row["vlanID"], "vlanStatus": status}
 				}
 				rows = append(rows, row)
 			}
@@ -879,6 +886,10 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 				return true
 			}
 			row := rows[0]
+			reply = `{"restful_res":{"errCode":0}}`
+			if f.applyLayer2Write != nil && !f.applyLayer2Write(r.Method, r.URL.Path, row) {
+				break // Acknowledged without changing the fixture state.
+			}
 			switch r.URL.Path {
 			case "/api/ports":
 				if logicalTarget {
@@ -907,7 +918,11 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 					}
 					break
 				}
-				if row["portID"] != f.port || row["ingressFilter"] != true {
+				ingress := true
+				if configured, ok := f.portChanges["ingressFilter"].(bool); ok {
+					ingress = configured
+				}
+				if row["portID"] != f.port || row["ingressFilter"] != ingress {
 					t.Error("native port patch targeted the wrong port or changed the ingress setting")
 				}
 				want := []string{"acceptFrameType", "ingressFilter", "portID", "pvid"}
@@ -949,7 +964,8 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 				}
 			default:
 				id, ok := row["vlanID"].(float64)
-				if !ok || id != 300 {
+				existingEdit := r.Method == http.MethodPatch && f.vlans[int(id)] != nil
+				if !ok || id != 300 && !existingEdit {
 					t.Error("native VLAN request targeted the wrong VLAN")
 				}
 				if r.URL.Path == "/api/delete_vlans" {
@@ -964,7 +980,6 @@ func newFirmwareFixtureFor(t *testing.T, p profile, overrides map[string]string,
 					}
 				}
 			}
-			reply = `{"restful_res":{"errCode":0}}`
 		default:
 			return false
 		}

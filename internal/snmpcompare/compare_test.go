@@ -129,6 +129,62 @@ func TestSpanningTreeComparisonUsesEachAgentsBridgePort(t *testing.T) {
 	}
 }
 
+func TestSpanningTreeComparisonDesignatedRoot(t *testing.T) {
+	const oid = ".1.3.6.1.2.1.17.2.5.0"
+	const syntax = "OCTET STRING"
+	const wire = "6000020000000010"
+	const dotted = "6000.020000000010"
+	const colon = "60:00:02:00:00:00:00:10"
+	at := time.Unix(1000, 0)
+	for _, tc := range []struct {
+		name, first, last, want string
+		adapterMissing          bool
+	}{
+		{name: "dotted then colon", first: dotted, last: colon, want: "match"},
+		{name: "colon then dotted", first: colon, last: dotted, want: "match"},
+		{name: "missing adapter value", first: dotted, last: colon, want: "adapter_defect", adapterMissing: true},
+		{name: "changed priority octets", first: dotted, last: "6001.020000000010", want: "inconclusive"},
+		{name: "invalid final value", first: dotted, last: "02:00:00:00:00:10", want: "inconclusive"},
+		{name: "malformed first value", first: "6000.02000000001g", last: colon},
+		{name: "zero first value", first: "0000.000000000000", last: colon},
+		{name: "MAC only first value", first: "02:00:00:00:00:10", last: colon},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := capture{
+				MaxSkew: time.Second,
+				Driver: driverCapture{
+					SpanningTree:      &switches.STPStatus{Enabled: true, RootBridgeID: tc.first},
+					FinalSpanningTree: &switches.STPStatus{Enabled: true, RootBridgeID: tc.last},
+				},
+				Native:  samples{stpRoot: {At: at, Rows: []binding{{oid, syntax, wire}}}},
+				Adapter: samples{stpRoot: {At: at, Rows: []binding{{oid, syntax, wire}}}},
+			}
+			if tc.adapterMissing {
+				c.Adapter[stpRoot] = observation{At: at}
+			}
+			rows := compare(c)
+			i := slices.IndexFunc(rows, func(row result) bool { return row.Object == "dot1dStpDesignatedRoot" })
+			if tc.want == "" {
+				if i >= 0 {
+					t.Fatalf("unexpected result for %q: %+v", tc.first, rows[i])
+				}
+				return
+			}
+			if i < 0 {
+				t.Fatalf("comparison omitted %s for %q then %q; want %s", oid, tc.first, tc.last, tc.want)
+			}
+			got := rows[i]
+			if got.Status != tc.want || got.NativeOID != oid || got.AdapterOID != oid {
+				t.Fatalf("comparison = %+v; want %s at %s", got, tc.want, oid)
+			}
+			if tc.want == "match" && (got.NativeASN1 != syntax || got.AdapterASN1 != syntax ||
+				got.NativeDriver != "match" || got.DriverAdapter != "match" || got.NativeAdapter != "match") {
+				t.Fatalf("comparison did not match exact %s %s in all three paths: %+v", syntax, wire, got)
+			}
+		})
+	}
+}
+
 func TestChassisComparisonUsesTopLevelEntityInEachAgent(t *testing.T) {
 	const root = ".1.3.6.1.2.1.47.1.1.1"
 	const entry = root + ".1"

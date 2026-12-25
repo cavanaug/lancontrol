@@ -23,6 +23,39 @@ func (s *session) hasMultiGigLayer2() bool {
 	return s.stock3284 || s.profile.model == "TEG-3182WS"
 }
 
+func (s *session) supportsStockMaintenance() bool {
+	return s.dualBoot || s.profile.model == "TEG-3182WS"
+}
+
+func (s *session) maintenancePort(label string) (int, error) {
+	if label == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(label)
+	if err != nil || strconv.Itoa(port) != label || !s.profile.validPort(port) {
+		return 0, fmt.Errorf("%w: invalid TRENDnet physical port", ErrInvalidIntent)
+	}
+	return port, nil
+}
+
+// The base write session already takes the chassis lock on the 3284WS.
+// Apply the same lock on the shared-image 3182WS maintenance paths.
+func (s *session) lockMaintenanceChassis(ctx context.Context, apply bool) (func(), error) {
+	if !apply || s.writeMAC != "" {
+		return func() {}, nil
+	}
+	mac, err := s.systemBaseMAC(ctx)
+	if err != nil || mac == "" {
+		return nil, fmt.Errorf("%w: could not confirm TRENDnet chassis for the write lock", ErrConflict)
+	}
+	lock, err := writeLockKey("mac-" + mac)
+	if err != nil {
+		return nil, err
+	}
+	s.writeMAC = mac
+	return func() { _ = lock.Close() }, nil
+}
+
 func (s *session) qualifyLayer2Chunk(ctx context.Context, chunk string) error {
 	if !s.hasMultiGigLayer2() {
 		return ErrUnsupportedProfile

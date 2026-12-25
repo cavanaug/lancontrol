@@ -16,14 +16,15 @@ type SyslogConfig struct {
 
 type SyslogDestination struct {
 	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Transport string `json:"transport"`
+	Port      int    `json:"port,omitempty"`      // Zero means the device did not report it.
+	Transport string `json:"transport,omitempty"` // Empty means the device did not report it.
 	Severity  *int   `json:"severity,omitempty"`
 	Enabled   *bool  `json:"enabled,omitempty"`
 }
 
 type SyslogIntent struct {
 	Host          string        `json:"host"`
+	Port          *int          `json:"port,omitempty"`
 	Expected      *SyslogConfig `json:"-"`
 	ExpectedAfter *SyslogConfig `json:"-"`
 }
@@ -69,6 +70,9 @@ func (i *SyslogIntent) Validate(action string) error {
 	if action == "create" && strings.HasSuffix(i.Host, ".") {
 		return fmt.Errorf("%w: use a syslog DNS name without a trailing dot", ErrInvalidRequest)
 	}
+	if i.Port != nil && (action != "create" || *i.Port < 1 || *i.Port > 65535) {
+		return fmt.Errorf("%w: a syslog destination UDP port must be between 1 and 65535 and is only accepted on create", ErrInvalidRequest)
+	}
 	return nil
 }
 
@@ -90,13 +94,22 @@ func (i SyslogIntent) Plan(action string, before SyslogConfig, defaults SyslogDe
 	case "create":
 		after.Enabled = new(true)
 		if len(before.Destinations) == 0 {
+			if i.Port != nil && (defaults.Port != *i.Port || defaults.Transport != "udp") {
+				return Result{}, fmt.Errorf("%w: this profile cannot create a syslog destination on the requested UDP port", ErrUnsupported)
+			}
 			defaults.Host = i.Host
 			after.Destinations = []SyslogDestination{defaults}
 		} else if !sameHost {
 			return Result{}, fmt.Errorf("%w: remove the existing syslog destination before adding a different host", ErrConflict)
-		} else if dest := before.Destinations[0]; dest.Enabled != nil && !*dest.Enabled {
-			dest.Enabled = new(true)
-			after.Destinations = []SyslogDestination{dest}
+		} else {
+			dest := before.Destinations[0]
+			if i.Port != nil && (dest.Port != *i.Port || dest.Transport != "udp") {
+				return Result{}, fmt.Errorf("%w: the existing syslog destination uses different port or transport settings", ErrConflict)
+			}
+			if dest.Enabled != nil && !*dest.Enabled {
+				dest.Enabled = new(true)
+				after.Destinations = []SyslogDestination{dest}
+			}
 		}
 	case "delete":
 		if sameHost {

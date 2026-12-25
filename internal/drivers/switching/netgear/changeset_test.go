@@ -24,26 +24,36 @@ import (
 )
 
 type vlanBatchFixture struct {
-	mu                    sync.Mutex
-	serial, name          string
-	tagged, lagMember     bool
-	homeReads, maxVLANs   int
-	posts                 []string
-	skipMembershipWrite   bool
-	loseTokenAfterCreate  bool
-	addLAGAfterCreate     bool
-	loseSerialAfterCreate bool
-	changePVIDAfterTag    bool
+	mu                                        sync.Mutex
+	serial, name                              string
+	defaultVLANName                           string
+	defaultVLANKind                           int
+	tagged, lagMember                         bool
+	homeReads, maxVLANs                       int
+	posts                                     []string
+	skipMembershipWrite                       bool
+	loseTokenAfterCreate                      bool
+	addLAGAfterCreate                         bool
+	loseSerialAfterCreate                     bool
+	changePVIDAfterTag                        bool
+	loopEnabled, loopFault, loopPolicyChanged int
+	loopQuiescent, loopIgnore, loopDiverge    bool
+	loopLivePort, loopLogOnly                 bool
+	mirrorSession                             switches.MirrorSession
+	mirrorFailAt                              int
+	mirrorReset                               bool
+	cableWrongPort                            bool
 }
 
 func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connection, *vlanBatchFixture) {
 	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := base64.StdEncoding.EncodeToString([]byte("0123456789abcdefghijklmnopqrstuv10001" + key.N.Text(16)))
-	f := &vlanBatchFixture{serial: t.Name(), maxVLANs: 64}
+	f := &vlanBatchFixture{serial: t.Name(), maxVLANs: 64, defaultVLANName: "Default", defaultVLANKind: 1}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -72,9 +82,68 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 					return
 				}
 				switch cmd {
+				case "diag_copper":
+					if len(form) != 4 || form.Get("selEntry") != "6" {
+						t.Errorf("unexpected cable trigger: %v", form)
+					}
+					index := 6
+					if f.cableWrongPort {
+						index++
+					}
+					fmt.Fprintf(w, `{"status":"ok","ports":[{"port":%d,"result":"txtOpenCable","failloc":"yes","failloc_min":0,"failloc_max":4}]}`, index)
+					return
+				case "mirror_port":
+					if len(f.posts) == f.mirrorFailAt {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					if f.mirrorReset {
+						switch len(f.posts) {
+						case 1:
+							if form.Get("sessionMode") != "1" || form.Get("dstPort") != "g8" ||
+								form.Get("mirrorDirect") != "0" || !slices.Equal(form["selEntry"], []string{"4", "6"}) {
+								t.Errorf("unexpected mirror source clear: %v", form)
+							}
+							f.mirrorSession.RXSourcePorts, f.mirrorSession.TXSourcePorts = nil, nil
+						case 2:
+							if form.Get("sessionMode") != "0" || form.Get("dstPort") != "0" || form.Get("mirrorDirect") != "-1" ||
+								form.Get("selEntry") != "" {
+								t.Errorf("unexpected mirror reset: %v", form)
+							}
+							f.mirrorSession = switches.MirrorSession{}
+						default:
+							t.Error("unexpected extra mirror write")
+						}
+						break
+					}
+					expectedRows := []string{"6", "5", "4"}
+					step := len(f.posts) - 1
+					if step >= len(expectedRows) || form.Get("selEntry") != expectedRows[step] ||
+						form.Get("sessionMode") != "1" || form.Get("dstPort") != "g8" ||
+						form.Get("mirrorDirect") != strconv.Itoa(step+1) {
+						t.Errorf("unexpected mirror delta: %v", form)
+					}
+					f.mirrorSession.Enabled, f.mirrorSession.DestinationPort = true, "g8"
+					if step == 0 || step == 1 {
+						f.mirrorSession.RXSourcePorts = append(f.mirrorSession.RXSourcePorts, fmt.Sprintf("g%d", 7-step))
+					}
+					if step == 0 || step == 2 {
+						f.mirrorSession.TXSourcePorts = append(f.mirrorSession.TXSourcePorts, fmt.Sprintf("g%d", 7-step))
+					}
 				case "home_logout":
 					if form.Get("empty") != "1" {
 						t.Error("logout did not use the stock empty form")
+					}
+				case "loop_protect":
+					if len(form) != 7 || (form.Get("admin") != "0" && form.Get("admin") != "1") ||
+						form.Get("txInterval") != "5" || form.Get("rxPdu") != "2" || form.Get("disableTimer") != "120" {
+						t.Errorf("unexpected global loop form: %v", form)
+					}
+					if !f.loopIgnore {
+						f.loopEnabled, _ = strconv.Atoi(form.Get("admin"))
+					}
+					if f.loopDiverge {
+						f.loopPolicyChanged = 1
 					}
 				case "vlan_confAdd":
 					if form.Get("vlan") != "120" || form.Get("name") != "Lab" || f.name != "" {
@@ -133,13 +202,13 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 				{"port":"l1"},{"port":"l2"},{"port":"l3"},{"port":"l4"},{"port":"l5"},{"port":"l6"},{"port":"l7"},{"port":"l8"},{"port":"All"}]}}`,
 				f.serial, wantToken)
 		case cmd == "vlan_conf":
-			fmt.Fprintf(w, `{"data":{"mgmtVid":1,"videoVid":0,"voiceVid":0,"maxlen":32,"maxvlans":%d,"vlans":[{"vlan":1,"name":"Default","type":1}`, f.maxVLANs)
+			fmt.Fprintf(w, `{"data":{"mgmtVid":1,"videoVid":0,"voiceVid":0,"maxlen":32,"maxvlans":%d,"vlans":[{"vlan":1,"name":%q,"type":%d}`, f.maxVLANs, f.defaultVLANName, f.defaultVLANKind)
 			if f.name != "" {
 				fmt.Fprintf(w, `,{"vlan":120,"name":%q,"type":2}`, f.name)
 			}
 			io.WriteString(w, `]}}`)
 		case cmd == "vlan_status":
-			io.WriteString(w, `{"data":{"vlans":[{"vlan":1,"name":"Default","mbrs":"g1 - g8, l1 - l8"}`)
+			fmt.Fprintf(w, `{"data":{"vlans":[{"vlan":1,"name":%q,"mbrs":"g1 - g8, l1 - l8"}`, f.defaultVLANName)
 			if f.name != "" {
 				members := ""
 				if f.tagged {
@@ -170,7 +239,14 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 				if i > 1 {
 					io.WriteString(w, ",")
 				}
-				fmt.Fprintf(w, `{"ifindex":%d,"admin":1,"link":1,"speed":"Auto","flowCtrl":0,"duplex":2}`, i)
+				link := 1
+				if f.loopQuiescent {
+					link = 0
+				}
+				if f.loopLivePort && i == 1 {
+					link = 1
+				}
+				fmt.Fprintf(w, `{"ifindex":%d,"admin":1,"link":%d,"speed":"Auto","flowCtrl":0,"duplex":2}`, i, link)
 			}
 			io.WriteString(w, `]}}`)
 		case cmd == "lag_mbr":
@@ -180,6 +256,65 @@ func openVLANBatchFixture(t *testing.T, ctx context.Context) (*switches.Connecti
 				g7State = 1
 			}
 			fmt.Fprintf(w, `{"data":{"selLag":%s,"ports":[{"state":0},{"state":0},{"state":0},{"state":0},{"state":0},{"state":0},{"state":%d},{"state":0}]}}`, slot, g7State)
+		case cmd == "lag_cfg":
+			io.WriteString(w, `{"data":{"ports":[`)
+			for i := 1; i <= 8; i++ {
+				if i > 1 {
+					io.WriteString(w, ",")
+				}
+				fmt.Fprintf(w, `{"id":"l%d","admin":1,"lagType":0,"actPort":""}`, i)
+			}
+			io.WriteString(w, `]}}`)
+		case cmd == "diag_copper":
+			io.WriteString(w, `{"data":{"ports":[`)
+			for i := range 8 {
+				if i > 0 {
+					io.WriteString(w, ",")
+				}
+				io.WriteString(w, `{"result":"txtUntested"}`)
+			}
+			io.WriteString(w, `]}}`)
+		case cmd == "loop_protect":
+			fmt.Fprintf(w, `{"data":{"admin":%d,"txInterval":5,"rxPdu":2,"disableTimer":120,"ports":[`, f.loopEnabled)
+			for i := range 16 {
+				if i != 0 {
+					io.WriteString(w, ",")
+				}
+				flag, action := 0, 1
+				if i == 0 {
+					flag, action = f.loopFault, 1+f.loopPolicyChanged
+					if f.loopLogOnly {
+						action = 0
+					}
+				}
+				fmt.Fprintf(w, `{"state":0,"status":1,"act":%d,"loop":%d,"loopCnt":0,"lastTime":0}`, action, flag)
+			}
+			io.WriteString(w, `]}}`)
+		case cmd == "mirror_port":
+			mode, dest := 0, "0"
+			if f.mirrorSession.Enabled {
+				mode, dest = 1, f.mirrorSession.DestinationPort
+			}
+			fmt.Fprintf(w, `{"data":{"sessionMode":%d,"dstPort":%q,"dsts":["g1","g2","g3","g4","g5","g6","g7","g8"],"ports":[`, mode, dest)
+			for i := range 17 {
+				if i > 0 {
+					io.WriteString(w, ",")
+				}
+				label := fmt.Sprintf("g%d", i+1)
+				direction := 0
+				switch rx, tx := slices.Contains(f.mirrorSession.RXSourcePorts, label), slices.Contains(f.mirrorSession.TXSourcePorts, label); {
+				case rx && tx:
+					direction = 1
+				case rx:
+					direction = 2
+				case tx:
+					direction = 3
+				}
+				fmt.Fprintf(w, `{"mirrorDirect":%d}`, direction)
+			}
+			io.WriteString(w, `]}}`)
+		case cmd == "": // Public fingerprint probes for other families.
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected native read %q", cmd)
 			http.NotFound(w, r)
@@ -209,6 +344,132 @@ func requireVLANBatch(t *testing.T, conn *switches.Connection) changeset.Service
 		t.Fatal("GS308T VLAN change-set service is unavailable")
 	}
 	return conn.ChangeSet
+}
+
+func TestGS308TVLANChangeSetComparesExportedDefaultVLAN(t *testing.T) {
+	ctx := t.Context()
+	conn, fixture := openVLANBatchFixture(t, ctx)
+	service := requireVLANBatch(t, conn)
+	vlans, err := conn.VLAN.VLANs(ctx)
+	if err != nil || len(vlans) != 1 || vlans[0].ID != 1 || vlans[0].Name != "Default" {
+		t.Fatalf("native VLAN inventory: %+v, %v", vlans, err)
+	}
+	// This is the resolved copy operation for the exported "vlan 1 / name Default" stanza.
+	ops := []changeset.Operation[switches.Mutation]{{Step: 2, Mutation: switches.Mutation{
+		Resource: "vlan", Action: "update", VLAN: &switches.VLANIntent{ID: 1, Name: &vlans[0].Name},
+	}}}
+	preview, err := service.PreviewChangeSet(ctx, ops)
+	if err != nil || len(preview.Steps) != 1 {
+		t.Fatalf("default VLAN preview: %+v, %v", preview, err)
+	}
+	if step := preview.Steps[0]; step.Step != 2 || step.Status != "unchanged" || step.Persistence != nil {
+		t.Fatalf("default VLAN did not preview as unchanged: %+v", step)
+	}
+	result, err := service.CommitChangeSet(ctx, ops, &preview)
+	if err != nil || result.Attempted || len(result.Steps) != 1 ||
+		result.Steps[0].Status != "unchanged" || result.Steps[0].Persistence != nil {
+		t.Fatalf("default VLAN commit: %+v, %v", result, err)
+	}
+	if _, err := conn.VLANWrite.Mutate(ctx, ops[0].Mutation, true); !errors.Is(err, switches.ErrConflict) {
+		t.Fatalf("standalone default VLAN update: %v", err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if len(fixture.posts) != 0 {
+		t.Fatalf("default VLAN comparison wrote %v", fixture.posts)
+	}
+}
+
+func TestGS308TVLANChangeSetRejectsProtectedVLANMismatches(t *testing.T) {
+	for _, test := range []struct {
+		name, action string
+		intent       switches.VLANIntent
+		unknownKind  bool
+	}{
+		{name: "name", action: "update", intent: switches.VLANIntent{Name: new("Renamed")}},
+		{name: "tagged", action: "update", intent: switches.VLANIntent{Tagged: new([]string{"g1"})}},
+		{name: "explicit empty untagged", action: "update", intent: switches.VLANIntent{Untagged: new([]string{})}},
+		{name: "no comparison fields", action: "update"},
+		{name: "delete", action: "delete"},
+		{name: "create", action: "create", intent: switches.VLANIntent{Name: new("Default")}},
+		{name: "unknown kind", action: "update", intent: switches.VLANIntent{Name: new("Default")}, unknownKind: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			conn, fixture := openVLANBatchFixture(t, ctx)
+			service := requireVLANBatch(t, conn)
+			if test.unknownKind {
+				fixture.mu.Lock()
+				fixture.defaultVLANKind = 99
+				fixture.mu.Unlock()
+			}
+			intent := test.intent
+			intent.ID = 1
+			ops := append(vlanBatchOperations()[:1:1], changeset.Operation[switches.Mutation]{Step: 2, Mutation: switches.Mutation{
+				Resource: "vlan", Action: test.action, VLAN: &intent,
+			}})
+			if _, err := service.PreviewChangeSet(ctx, ops); !errors.Is(err, switches.ErrConflict) {
+				t.Fatalf("protected VLAN preview: %v", err)
+			}
+			result, err := service.CommitChangeSet(ctx, ops, nil)
+			if !errors.Is(err, switches.ErrConflict) || result.Attempted || len(result.Steps) != 2 ||
+				result.Steps[0].Status != "not_attempted" || result.Steps[1].Status != "failed_before_write" {
+				t.Fatalf("protected VLAN commit: %+v, %v", result, err)
+			}
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if len(fixture.posts) != 0 {
+				t.Fatalf("rejected batch wrote %v", fixture.posts)
+			}
+		})
+	}
+}
+
+func TestGS308TVLANChangeSetRechecksDefaultVLANInMixedApply(t *testing.T) {
+	ctx := t.Context()
+	conn, fixture := openVLANBatchFixture(t, ctx)
+	service := requireVLANBatch(t, conn)
+	vlans, err := conn.VLAN.VLANs(ctx)
+	if err != nil || len(vlans) != 1 {
+		t.Fatalf("native VLAN inventory: %+v, %v", vlans, err)
+	}
+	before := vlans[0]
+	untagged := slices.Clone(before.Untagged)
+	slices.Reverse(untagged)
+	// A bare existing declaration carries Expected and unchanged tagged membership.
+	// Also supply the known untagged membership in reverse order to test set equality.
+	intent := switches.VLANIntent{ID: 1, Expected: &before, Tagged: new([]string{}), Untagged: &untagged}
+	ops := []changeset.Operation[switches.Mutation]{vlanBatchOperations()[0], {Step: 2, Mutation: switches.Mutation{
+		Resource: "vlan", Action: "update", VLAN: &intent,
+	}}}
+	preview, err := service.PreviewChangeSet(ctx, ops)
+	if err != nil || len(preview.Steps) != 2 || preview.Steps[0].Status != "planned" || preview.Steps[1].Status != "unchanged" {
+		t.Fatalf("mixed preview: %+v, %v", preview, err)
+	}
+	fixture.mu.Lock()
+	fixture.defaultVLANName = "Changed"
+	fixture.mu.Unlock()
+	result, err := service.CommitChangeSet(ctx, ops, &preview)
+	if !errors.Is(err, switches.ErrConflict) || result.Attempted {
+		t.Fatalf("stale protected VLAN in mixed commit: %+v, %v", result, err)
+	}
+	fixture.mu.Lock()
+	posts := slices.Clone(fixture.posts)
+	fixture.defaultVLANName = "Default"
+	fixture.mu.Unlock()
+	if len(posts) != 0 {
+		t.Fatalf("mixed preview or stale commit wrote %v", posts)
+	}
+	result, err = service.CommitChangeSet(ctx, ops, &preview)
+	if err != nil || !result.Attempted || len(result.Steps) != 2 || result.Steps[0].Status != "verified" ||
+		result.Steps[1].Status != "unchanged" || result.Steps[1].Persistence != nil {
+		t.Fatalf("mixed commit: %+v, %v", result, err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if !slices.Equal(fixture.posts, []string{"vlan_confAdd"}) {
+		t.Fatalf("mixed commit wrote %v", fixture.posts)
+	}
 }
 
 func TestGS308TVLANChangeSetUsesProjectedStateAndRotatesToken(t *testing.T) {

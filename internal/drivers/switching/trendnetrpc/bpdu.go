@@ -111,7 +111,7 @@ func (c *Client) MutateBPDUPassthrough(ctx context.Context, intent switches.BPDU
 		if err != nil {
 			return err
 		}
-		management, err := s.readBPDUManagement(ctx, inventory)
+		management, err := s.readManagementBinding(ctx, inventory)
 		if err != nil {
 			return err
 		}
@@ -166,11 +166,11 @@ type bpduWriteRow struct {
 	Function string          `json:"FuncName,omitempty"`
 }
 
-func (s *session) checkBPDUState(ctx context.Context, bridge rstpBridge, ports []rstpPortSettings, management bpduManagement, expected State, live *[]string) error {
+func (s *session) checkBPDUState(ctx context.Context, bridge rstpBridge, ports []rstpPortSettings, management managementBinding, expected State, live *[]string) error {
 	if err := s.checkSpanningTreeState(ctx, bridge, ports); err != nil {
 		return err
 	}
-	actualManagement, err := s.readBPDUManagement(ctx, expected)
+	actualManagement, err := s.readManagementBinding(ctx, expected)
 	if err != nil {
 		return err
 	}
@@ -187,22 +187,22 @@ func (s *session) checkBPDUState(ctx context.Context, bridge rstpBridge, ports [
 	return checkTopologyConfig(expected, current)
 }
 
-type bpduManagement struct {
+type managementBinding struct {
 	iface managementInterface
 	vlan  number
 }
 
-func (s *session) readBPDUManagement(ctx context.Context, inventory State) (bpduManagement, error) {
+func (s *session) readManagementBinding(ctx context.Context, inventory State) (managementBinding, error) {
 	iface, err := s.managementInterface(ctx)
 	if err != nil {
-		return bpduManagement{}, fmt.Errorf("%w: cannot confirm the TRENDnet management interface: %w", ErrConflict, err)
+		return managementBinding{}, fmt.Errorf("%w: cannot confirm the TRENDnet management interface: %w", ErrConflict, err)
 	}
 	var links []struct {
 		Index number `json:"multiIfMainIndex"`
 		VLAN  number `json:"multiIfIpBindVlanId"`
 	}
 	if err := s.get(ctx, "multiIfMainEntry", &links); err != nil {
-		return bpduManagement{}, err
+		return managementBinding{}, err
 	}
 	var binding number
 	for _, row := range links {
@@ -210,12 +210,12 @@ func (s *session) readBPDUManagement(ctx context.Context, inventory State) (bpdu
 			continue
 		}
 		if _, exists := inventory.VLANs[int(row.VLAN)]; !exists || binding != 0 {
-			return bpduManagement{}, fmt.Errorf("%w: invalid TRENDnet management VLAN binding", ErrConflict)
+			return managementBinding{}, fmt.Errorf("%w: invalid TRENDnet management VLAN binding", ErrConflict)
 		}
 		binding = row.VLAN
 	}
 	if binding == 0 {
-		return bpduManagement{}, fmt.Errorf("%w: missing TRENDnet management VLAN binding", ErrConflict)
+		return managementBinding{}, fmt.Errorf("%w: missing TRENDnet management VLAN binding", ErrConflict)
 	}
-	return bpduManagement{iface: iface, vlan: binding}, nil
+	return managementBinding{iface: iface, vlan: binding}, nil
 }

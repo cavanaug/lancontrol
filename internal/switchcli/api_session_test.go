@@ -15,8 +15,9 @@ func TestAPISessionCommitAndExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := (&url.URL{Scheme: "jetstream-fixture", Path: dir}).String()
-	in := strings.NewReader(`{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"guest","untagged_ports":["1/0/7"]}}
-{"op":"stage","method":"patch","path":"/interfaces/1%2F0%2F7","body":{"pvid":42}}
+	in := strings.NewReader(`{"op":"stage","method":"patch","path":"/vlans/30","body":{"name":"unexpected","untagged_ports":[]}}
+{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"guest"}}
+{"op":"stage","method":"patch","path":"/vlans/42","body":{"tagged_ports":["1/0/7"]}}
 {"op":"commit"}
 {"op":"stage","method":"patch","path":"/vlans/42","body":{"name":"guests"}}
 {"op":"commit"}
@@ -27,9 +28,13 @@ func TestAPISessionCommitAndExit(t *testing.T) {
 		t.Fatalf("session: %v\n%s", err, &out)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("expected six responses: %s", &out)
+	if len(lines) != 7 {
+		t.Fatalf("expected seven responses: %s", &out)
 	}
+	if !strings.Contains(lines[0], `"code":"invalid_request"`) {
+		t.Errorf("session accepted a write to untagged membership: %s", lines[0])
+	}
+	lines = lines[1:]
 	for i, line := range lines {
 		var reply struct {
 			Version int             `json:"api_version"`
@@ -39,8 +44,8 @@ func TestAPISessionCommitAndExit(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &reply); err != nil || reply.Version != 1 || reply.Data == nil || reply.Error != nil {
 			t.Fatalf("response %d: %s", i+1, line)
 		}
-		if i == 2 && !bytes.Contains(reply.Data, []byte(`"pvid":42`)) {
-			t.Fatalf("commit did not verify the dependent PVID: %s", line)
+		if i == 2 && !bytes.Contains(reply.Data, []byte(`"tagged_ports":["1/0/7"]`)) {
+			t.Fatalf("commit did not verify the dependent tagged membership: %s", line)
 		}
 		if i == 2 && (!bytes.Contains(reply.Data, []byte(`"persistence":{"save_mode":"unknown"}`)) ||
 			bytes.Contains(reply.Data, []byte(`"startup_verification"`))) {

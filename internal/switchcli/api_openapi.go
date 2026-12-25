@@ -242,7 +242,7 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 			break
 		}
 		if op.ApplyOnly {
-			if op.Method != "POST" || op.BodyRequired || op.PreviewOnly || op.WriteResource != "" || hasID {
+			if op.Method != "POST" || op.BodyRequired || op.PreviewOnly || op.WriteResource != "" {
 				return nil, fmt.Errorf("invalid standalone apply operation")
 			}
 			var err error
@@ -312,7 +312,7 @@ var apiMutationResultShapes = map[string][]string{
 	"lacp_ports":       {"lacp_port"},
 	"lag_config":       {"lag_slot"},
 	"lldp":             {"lldp"},
-	"loop_detection":   {"cli_access"},
+	"loop_detection":   {"loop_detection"},
 	"management_ipv4":  {"management_ipv4"},
 	"mirror_sessions":  {"mirror_session"},
 	"mld_config":       {"multicast_global", "multicast_vlan"},

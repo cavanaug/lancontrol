@@ -22,6 +22,10 @@ func (d *device) beginTopology(ctx context.Context, apply bool) (func(), error) 
 	if !d.stockTopology() || !d.layer2DraftWrites || d.mac == "" {
 		return nil, switches.ErrUnsupported
 	}
+	return d.lockTopologyApply(ctx, apply)
+}
+
+func (d *device) lockTopologyApply(ctx context.Context, apply bool) (func(), error) {
 	if !apply {
 		return func() {}, nil
 	}

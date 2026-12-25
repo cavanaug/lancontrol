@@ -36,3 +36,10 @@ type Service[T any] interface {
 	PreviewChangeSet(context.Context, []Operation[T]) (Preview, error)
 	CommitChangeSet(context.Context, []Operation[T], *Preview) (Result, error)
 }
+
+// GuardedService can revalidate additional read-only conditions while holding
+// the same device lock as the write. The guard must only perform reads.
+type GuardedService[T any] interface {
+	Service[T]
+	CommitGuardedChangeSet(context.Context, []Operation[T], *Preview, func(context.Context) error) (Result, error)
+}

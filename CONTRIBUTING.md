@@ -95,6 +95,11 @@ Enable a write service only after qualifying the exact profile, supported
 fields, native write behavior, and verification rules. An explicit write
 command cannot enable a service a profile does not expose.
 
+For configuration changes, a stateful exact-profile fixture that verifies
+the native write and independent readback meets the minimum testing bar.
+Record live configuration checks and hardware behavior tests separately
+as additional evidence.
+
 - **Console:** `VLANEdit` and `PortEdit` create local, typed candidates.
   [`configure.go`](internal/switchcli/configure.go) controls staging, `commit --dry-run`, and
   `commit`. Follow the HRUI [write](internal/drivers/switching/hrui/write.go) and

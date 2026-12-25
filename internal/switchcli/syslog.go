@@ -13,6 +13,7 @@ import (
 )
 
 func parseSyslogCommand(words []string) (switches.Mutation, bool, error) {
+	const usage = "use logging host HOST [add PORT protocol udp] or no logging host HOST"
 	action := "create"
 	if len(words) > 0 && strings.EqualFold(words[0], "no") {
 		action, words = "delete", words[1:]
@@ -20,10 +21,33 @@ func parseSyslogCommand(words []string) (switches.Mutation, bool, error) {
 	if len(words) == 0 || !strings.EqualFold(words[0], "logging") {
 		return switches.Mutation{}, false, nil
 	}
-	if len(words) != 3 || !strings.EqualFold(words[1], "host") {
-		return switches.Mutation{}, true, errors.New("use logging host HOST or no logging host HOST")
+	if len(words) < 3 || !strings.EqualFold(words[1], "host") {
+		return switches.Mutation{}, true, errors.New(usage)
 	}
 	intent := &switches.SyslogIntent{Host: words[2]}
+	if len(words) != 3 {
+		if action != "create" {
+			return switches.Mutation{}, true, errors.New(usage)
+		}
+		switch {
+		case len(words) == 5 && strings.EqualFold(words[3], "port"):
+			// Retain the existing port alias.
+		case len(words) == 7 && strings.EqualFold(words[3], "add") && strings.EqualFold(words[5], "protocol"):
+			if strings.EqualFold(words[6], "tcp") {
+				return switches.Mutation{}, true, fmt.Errorf("%w: explicit TCP remote syslog configuration", switches.ErrUnsupported)
+			}
+			if !strings.EqualFold(words[6], "udp") {
+				return switches.Mutation{}, true, errors.New(usage)
+			}
+		default:
+			return switches.Mutation{}, true, errors.New(usage)
+		}
+		port, err := strconv.Atoi(words[4])
+		if err != nil {
+			return switches.Mutation{}, true, errors.New(usage)
+		}
+		intent.Port = &port
+	}
 	return switches.Mutation{Resource: "syslog", Action: action, Syslog: intent}, true, intent.Validate(action)
 }
 
@@ -66,9 +90,27 @@ func syslogSettingsLines(config switches.SyslogConfig) []string {
 		lines = append(lines, "! Remote syslog forwarding: "+syslogEnabled(config.Enabled))
 	}
 	for _, dest := range config.Destinations {
-		lines = append(lines, "logging host "+dest.Host)
+		line := syslogHostLine(dest)
+		if line == "" || len(config.Destinations) != 1 || config.Enabled == nil || !*config.Enabled {
+			line = "! Remote syslog destination " + sessionDisplayValue(dest.Host)
+			if dest.Port != 0 {
+				line += " port " + strconv.Itoa(dest.Port)
+			}
+			if dest.Transport != "" {
+				line += " transport " + sessionDisplayValue(dest.Transport)
+			}
+		}
+		lines = append(lines, line)
 	}
 	return lines
+}
+
+func syslogHostLine(dest switches.SyslogDestination) string {
+	intent := switches.SyslogIntent{Host: dest.Host, Port: &dest.Port}
+	if dest.Transport != "udp" || (dest.Enabled != nil && !*dest.Enabled) || intent.Validate("create") != nil {
+		return ""
+	}
+	return fmt.Sprintf("logging host %s add %d protocol udp", dest.Host, dest.Port)
 }
 
 func syslogEnabled(enabled *bool) string {
@@ -99,7 +141,14 @@ func showSyslog(out io.Writer, config switches.SyslogConfig) error {
 		if dest.Severity != nil && *dest.Severity >= 0 && *dest.Severity < len(syslogSeverities) {
 			severity = syslogSeverities[*dest.Severity]
 		}
-		table.Row(dest.Host, strconv.Itoa(dest.Port), dest.Transport, severity, syslogEnabled(dest.Enabled))
+		port, transport := "not reported", dest.Transport
+		if dest.Port > 0 {
+			port = strconv.Itoa(dest.Port)
+		}
+		if transport == "" {
+			transport = "not reported"
+		}
+		table.Row(dest.Host, port, transport, severity, syslogEnabled(dest.Enabled))
 	}
 	return table.Flush()
 }

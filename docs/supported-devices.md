@@ -43,9 +43,11 @@
 | [TRENDnet](#trendnet) | TPE-3524SF | Draft |
 | [TRENDnet](#trendnet) | TPE-7124SBF | Draft |
 
-**Tested** means the listed build was checked on hardware. **Draft** means
-live testing is pending. Check the exact build, connection, and features in
-the tables below. Missing a model? See the [device wishlist](candidate-devices.md).
+**Tested** means the listed build was checked on hardware for documented
+operations. It does not imply coverage of every feature in the vendor UI.
+**Draft** means live testing is pending. Check the exact build, connection,
+and features in the tables below. Missing a model? See the
+[device wishlist](candidate-devices.md).
 
 ## Firmware policy
 
@@ -123,10 +125,21 @@ protected-port isolation reads. The GS308T `1.0.5.12` stock web bundle
 reads separate `name` and `descp` fields from `lag_cfg`. The web driver
 shows these native values in `show port-channel dense` and
 `show interfaces description`, respectively. The reads are fixture-tested.
+The GS308T web table exposes only Static versus LACP. The
+[NETGEAR Lite CLI reference](https://www.downloads.netgear.com/files/GDC/GS108Tv3/Smart_Switches_CLI_Manual_EN.pdf)
+documents active and passive selection, and
+[NETGEAR lists Lite CLI support](https://www.netgear.com/hub/business/enterprise-it/smart-switch-lite-cli/)
+for the GS308T from `1.0.5.5`. Its web driver therefore leaves the role unknown.
 GS324T has fixture-tested DHCP/BOOTP
 readback and reports IGMP groups by multicast MAC. GS324T uses `g1`–`g24`
 for copper, `g25`–`g26` for SFP, and `l1`–`l8` for logical interfaces.
 Configured and active LAG member reads were verified on GS324T hardware.
+On `1.0.0.43` / boot `B1.0.0.5`, incoming LACPDUs captured on both members
+of `l2` verified the switch's Actor Activity bit on `g23` and `g24`.
+The operator approved using EOS `mode active` for the other LACP slots on
+that exact profile, including `l1`. The stock web UI reports LACP versus
+static mode and configured membership, but does not display the activity
+role. The export uses the native slot number; this qualifies readback only.
 Tagged VLAN writes on existing, inactive LAGs and native LAG description
 updates are fixture-tested. The description change uses the request observed
 on the stock `1.0.0.43` UI. These LAG capabilities are currently excluded
@@ -139,18 +152,23 @@ excluded by `--verified-only`. The GS324T web profile reports the chassis
 serial from its authenticated system page.
 
 GS308T remote syslog is fixture-tested against the stock `1.0.5.12` web
-handlers. A new IPv4 or DNS destination uses UDP 514 and the firmware's
-default Critical severity (2). Enable Server Log in the web UI before adding
-a destination; the driver verifies each change against the native list.
-This capability is excluded by `--verified-only`. The GS324T user guide documents Server
-Log configuration, but its exact authenticated exchange and readback have
-not been qualified for `switchctl`.
+handlers. By default, a new IPv4 or DNS destination uses UDP 514 and the
+firmware's Critical severity (2). Enable Server Log in the web UI before
+adding a destination. GS324T `1.0.0.43` / boot `B1.0.0.5` reads Server Log
+settings under `--verified-only`; its fixture-tested writes preserve the local
+source port and default to UDP 514 and Alert (1) for a new destination. Both
+writers can set an explicit UDP destination port and verify the native list
+after changes. Writes and the GS308T reader are excluded by `--verified-only`.
 
 ## SODOLA
 
 | Model | Hardware | Firmware | Connection | Features |
 | --- | --- | --- | --- | --- |
 | SL-SWTGW218AS | `V1.1` | `V1.9` | Web, username and password | [VLAN, PVID, and frame-admission changes](automation.md#sodola-vlan-and-interface-writes); IPv4 reads, diagnostics, and native `.bin` backup |
+
+LLDP is `FW_Unsupported` on this exact stock profile: the complete
+authenticated management menu and [model manual](https://cdn.shoplazza.com/ddc9abb500454904851d627e4939e687.pdf)
+do not expose LLDP. This designation applies to the stock management interface.
 
 Diagnostics cover link and administrative state, link aggregation, counters,
 MACs, spanning tree, IGMP configuration and groups, and global and per-port
@@ -278,6 +296,8 @@ EdgeSmart diagnostics on the TEG-S50ES and TEG-S80ES include packet
 counters, MAC learning, operational STP, configured static trunks,
 loop detection, IGMP configuration and groups, and the physical mirror
 session. These are stock-firmware, fixture-qualified draft profiles.
+Remote syslog is `FW_Unsupported` on both exact EdgeSmart `1.01.020`
+images: they expose SNMP trap hosts but no remote syslog collector.
 
 TEG-3102WS and TEG-3284WS diagnostics include link state, counters, LLDP,
 spanning tree, IGMP snooping, and loop protection. On the TEG-3102WS, ports
@@ -285,6 +305,13 @@ spanning tree, IGMP snooping, and loop protection. On the TEG-3102WS, ports
 table and IGMP groups. With the matched v1.00.16 stock bundle, it also reads
 configured and active LAG members, local LLDP identity, global LLDP settings,
 storm control, port isolation, switch-wide jumbo-frame limits, and per-port CoS.
+The [REST family guide](https://download.trendnet.com/TEG-3102WS/UG/Multi-Gig_Web_Smart_Switch_Series_Users_Guide_060723.pdf)
+and the [TEG-7124WS v2 guide](https://downloads.trendnet.com/TEG-7124WS_v2/UG/Multi-Gig_Web_Smart_Switch_Series_Users_Guide_072425.pdf)
+document that their single LACP mode both sends and responds to LACPDUs.
+On the matched 3102, 3524, and 7124 stock REST profiles with LAG reads,
+native mode `2` exports as EOS `mode active` using the native slot number.
+PoE is `FW_Unsupported` on the exact non-PoE TEG-3102WS and TEG-3284WS
+profiles; their stock firmware hides those controls.
 Its description view includes logical ports `t1`–`t8`. The API
 [set and cleared the description on a disabled, memberless `t8`](automation.md#trendnet-teg-3102ws-vlan-and-interface-writes)
 on stock hardware. Logical description writes are excluded by `--verified-only`.
@@ -294,7 +321,14 @@ and excluded by `--verified-only`. The matched TEG-3284WS and draft
 TEG-3182WS `1.00.003` additionally read frame admission, LAG modes and active
 LACP members, the learned MAC table (`show mac address-table`), local and
 configured LLDP, MSTP mappings, loop port state, IGMP and MLD groups,
-and learned IPv4 DHCP bindings. Frame-admission writes and the 3284WS global
+and learned IPv4 DHCP bindings. The exact
+[TEG-3182WS](https://downloads.trendnet.com/TEG-3182WS_v1/MIB/MIB_TEG-3182WS_v1%281.00.003%29.zip)
+and [TEG-3284WS](https://downloads.trendnet.com/TEG-3284WS_v1/MIB/MIB_TEG-3284WS_v1%281.00.003%29.zip)
+MIBs identify `laPortChannelMode` values `1` as active and `2` as passive.
+The export preserves that role. The legacy `3.01.015` family's
+[manual](https://downloads.trendnet.com/TEG-082WS_%28v2.5R%29/UG/Web_Smart_Switch_Series_User_Guide_11122020.pdf)
+also lists both choices, but exact-stock role decoding remains unqualified.
+Frame-admission writes and the 3284WS global
 loop-detection write are fixture-qualified and excluded by `--verified-only`.
 Both profiles derive logical descriptions from the unanimous `lag.desc-`
 suffix of the configured member ports. Suffix updates are fixture-tested
@@ -336,13 +370,30 @@ Provisioning is excluded by `--verified-only`. The [live SNMP qualification
 results](snmpd.md#reference-results) record core passes for both NETGEAR
 models and the TEG-3284WS, plus the TEG-3102WS direct-GET results.
 
+On the matching stock TRENDnet REST profiles, remote syslog reads include
+whether forwarding is enabled and the configured destinations. Fixture-tested
+writes on TEG-3102WS and TPE-3102WS `v1.00.16`, the 3524S/SF `v1.00.08`
+profiles, and TEG-7124WS `v2.00.12` preserve global forwarding state and
+accept an explicit UDP destination port. Those writes are excluded by
+`--verified-only`. On TEG-3102WS `v1.00.16`, a live add and remove of a
+non-default UDP port passed independent readback and restored the original
+forwarding state and empty collector list. The writer uses Emergency severity;
+ordinary event delivery from this profile has not been verified. The exact
+TEG-3284WS RPC profile reads the configured collector and whether forwarding
+is enabled. Its destination port and transport are unreported, and writes
+remain open.
+
 [Firmware and emulator references](adr/0002-trendnet-rest-and-rpc-families.md)
 
 ## Checking support on your device
 
-Use `show capabilities` in the shell for what's available and
-`show capabilities all` to include unavailable features. For scripts,
-use `switchctl api get /capabilities --host HOST`, or check `data.device`
+Use `show capabilities` in the shell for what's available.
+`show capabilities all` compares the connected profile against operations
+implemented by at least one driver. See the [CLI status definitions](cli.md).
+For example, the exact TL-SG108E v4 build reports NTP as **Unavailable**
+and QoS configuration as **Not-Implemented**. The SODOLA profile above reports
+LLDP as **Unavailable**.
+For scripts, use `switchctl api get /capabilities --host HOST`, or check `data.device`
 and `data.capabilities` in `switchctl api get /snapshot --host HOST`.
 `--dry-run` checks an intended change against the connected device. See the
 [Automation API guide](automation.md) for `--verified-only`, write
@@ -353,6 +404,87 @@ and API offer separate [startup save and reboot actions](automation.md#save-star
 on qualified profiles. Use native backups for the device's file format or
 `switchctl api get /snapshot --host HOST` for portable inventory.
 
+Remote syslog is `FW_Unsupported` on the examined stock TP-Link Easy
+Smart/Easy Managed/Agile and HRUI profiles: their management interfaces
+expose no remote collector. TP-Link JetStream replays can read collector
+settings from a captured store where present.
+
+The pfSense syslog-ng collector on UDP 5140 received messages attributed to
+the owned GS324T `1.0.0.43` / `B1.0.0.5` and GS308T `1.0.5.12` /
+`1.0.0.1` switches. Both switches' existing collectors were left in place.
+
+## Port mirroring
+
+`show monitor session` and `api get /mirror-sessions` read the switch's
+configured sessions. The following exact profiles passed readback on hardware
+under `--verified-only`. Disabled sessions were checked on every profile;
+configured fields were also exercised in local fixtures.
+
+| Profile | Write coverage |
+| --- | --- |
+| NETGEAR GS308T `1.0.5.12` / boot `1.0.0.1` | Physical source and destination edits are fixture-tested. A live test verified both source directions and restored the original empty session. |
+| NETGEAR GS324T `1.0.0.43` / boot `B1.0.0.5` | A live physical-port test verified both source directions and restored the original empty session. The driver accounts for the active destination's omitted untagged PVID row and rejects unrelated or tagged membership differences. |
+| SODOLA SL-SWTGW218AS `V1.1` / `V1.9` | Fixture-tested edits for one source and one destination in RX, TX, or both directions. A live test verified both directions and restored the original empty session. |
+| TP-Link TL-SG108E v4 `1.0.0 Build 20211021 Rel.58928` | Global and per-source writes require native readback. A live DHCP-mode test on idle ports verified both directions and restored the original empty session. |
+| TRENDnet TEG-3102WS `v1.0R` / `v1.00.16` / `v3.01.347` | A live typed change configured an unused link-down destination and an administratively disabled source in both directions. Independent readback confirmed both directions and unchanged sibling sessions. Disabling the test session restored the original empty table. The writer remains excluded by `--verified-only`. |
+| TRENDnet TEG-3284WS `1.00.003` / boot `2.00.001` | Fixture-tested edits on an enabled session, activation from an empty session, and enable/disable of unchanged settings. Native disable retains configuration. The driver rejects edits that would leave mirroring disabled or activate retained settings before replacing them. Draft TEG-3182WS `1.00.003` uses the same guarded write path. |
+
+TPE-3102WS stock `v1.00.16`, the three TRENDnet REST 3524S/SF stock
+`v1.00.08` profiles, and TEG-7124WS stock `v2.00.12` have fixture-tested
+mirror reads and writes, including preservation of sibling sessions. Both
+EdgeSmart `1.01.020` profiles support the native shared RX/TX mask and
+reject nonrepresentable settings. Fixture-tested disable verifies the retained
+destination and shared mask; disabled reads report the destination without
+assigning RX/TX directions to that mask. EOS clear is unavailable because
+no native clear is qualified. These writes are excluded by
+`--verified-only`. All eight Easy Managed/Agile stock profiles have
+fixture-tested mirror writes. The three HRUI drafts have fixture-tested
+single-source writes. JetStream replays read captured mirror data when
+present. Older REST and legacy RPC coverage remains open.
+
+## Copper cable diagnostics
+
+The standalone [cable test action](automation.md#test-a-copper-cable)
+is fixture-qualified for the exact GS308T `1.0.5.12` / boot `1.0.0.1`,
+TL-SG108E v4, all eight TP-Link Easy Managed/Agile stock profiles, both
+EdgeSmart `1.01.020` profiles, the TEG/TPE-3102WS `v1.00.16`, the three
+3524S/SF `v1.00.08` profiles, and the TEG-7124WS `v2.00.12`. The driver
+reports the firmware's measurements. A live test on an idle TEG-3102WS
+copper port returned all four pair results. Two consecutive tests on an idle
+GS308T port also completed, confirming that a prior result did not block a
+new test on the exact firmware. A live test on idle port 7 of the exact
+TEG-3284WS returned all four pair results. The GS324T stock firmware returned
+a port-specific result on an idle copper port; that result was verified
+after correcting the result parser. The draft TEG-3182WS and the three HRUI
+draft profiles have fixture coverage. The action is excluded by `--verified-only`.
+
+Legacy TRENDnet RPC and the older REST demo profiles still need exact
+native-action evidence. The owned TL-SG108E v4 has Loop Prevention enabled;
+the cable action stops before running in that configuration. SODOLA
+SL-SWTGW218AS `V1.1` / `V1.9` is
+`FW_Unsupported` for cable testing through the stock management interface.
+JetStream replays lack qualified diagnostics.
+
+## Loop detection and prevention
+
+The typed `/loop-detection` resource covers vendor loop probes. It is separate
+from STP/RSTP/MSTP and BPDU passthrough. Fixture-qualified global enable/disable
+is excluded by `--verified-only`.
+
+| Profiles | Global control and limitations |
+| --- | --- |
+| TP-Link TL-SG108E v4 `1.0.0 Build 20211021 Rel.58928` | Global Loop Prevention read/write. Writes require all links down and no LAGs. Stock firmware has no per-port loop controls or status. |
+| NETGEAR GS308T `1.0.5.12` / boot `1.0.0.1` | Global read/write preserves timers, receive threshold, Keep Alive, and RX actions. A single live management port is allowed only in Log-only RX mode. |
+| NETGEAR GS324T `1.0.0.43` / boot `B1.0.0.5` | Global and per-port Keep Alive reads and fixture-tested global writes. Edits preserve timers and RX policy. |
+| Eight TP-Link Easy Managed and Agile stock profiles | Global read/write with STP disabled before enabling proprietary prevention. ES v2 readback preserves native per-port policy; per-port writes remain open. |
+| TRENDnet TEG-S50ES and TEG-S80ES `1.01.020` | Global read/write. Enabling requires STP disabled. A single live management port is allowed only if excluded from loop detection. |
+| TRENDnet 3102WS, 3524S/SF, and TEG-7124WS exact stock REST builds | Global read/write. The stock per-port rows report operational state. |
+| TRENDnet TEG-3284WS `1.00.003` / boot `2.00.001` | Global read and fixture-tested writes. A live enable attempt returned an uncertain outcome. A fresh read showed the original disabled state and normal status on all ports. Live write qualification remains open. |
+| SODOLA SL-SWTGW218AS `V1.1` / `V1.9` and three HRUI drafts | Fixture-tested explicit `disabled`, `detection`, and `prevention` modes, with STP preserved. Horaco ZX-SWTGW218AS V1.9.1 exposes Detection only. |
+
+Per-port changes and coverage on legacy TRENDnet RPC and offline
+profiles remain open unless a profile already documents a qualified binding.
+
 ## API configuration sessions
 
 `change_set_write: true` means the selected profile supports at least one
@@ -361,6 +493,8 @@ Network sessions below are fixture-qualified. The SODOLA change-set service
 is still advertised under `--verified-only`; see the [open policy item](../TODO.md#eos-cli-and-configuration).
 The other network sessions are excluded by `--verified-only`. Unsupported
 combinations are rejected before writes.
+VLAN requests can change tagged membership; untagged membership is
+inventory-only in the public API.
 Other profiles and operations remain open unless the firmware limitation
 has been verified.
 
@@ -371,13 +505,25 @@ has been verified.
 | TP-Link TL-SG108E | VLAN changes and physical port PVID and admin state. |
 | TP-Link Easy Managed and Omada Agile | VLAN changes and physical port PVID and admin state on the eight listed draft profiles. |
 | TRENDnet EdgeSmart S50ES/S80ES | VLAN changes and physical port PVID and admin state. |
-| TRENDnet REST | VLAN and physical interface changes on profiles with a matched stock write bundle. Logical interface changes and force overrides are outside session coverage. |
-| TRENDnet RPC TEG-3284WS `1.00.003` / boot `2.00.001` | Distinct VLAN creates, updates and deletes. New untagged memberships and interface changes are outside session coverage. |
+| TRENDnet REST | VLAN and physical interface changes on profiles with a matched stock write bundle. Exact TEG-3102WS stock firmware also supports access VLAN moves and LLDP configuration in CLI file copy; only access VLAN moves are admitted to CLI copy under `--verified-only`. Logical interface changes and force overrides are outside session coverage. |
+| TRENDnet RPC TEG-3284WS `1.00.003` / boot `2.00.001` | Distinct VLAN creates, updates and deletes. Interface changes are outside session coverage. |
 | NETGEAR GS308T `1.0.5.12` | VLAN creates, renames, membership changes and deletes. Startup is unverified even though the firmware saves on VLAN Apply. |
 | NETGEAR GS324T `1.0.0.43` | Membership additions on existing static VLANs and standalone physical PVID changes. VLAN creation, LAG edits, and membership removal are outside session coverage. |
-| SODOLA SL-SWTGW218AS V1.1/V1.9 | VLAN and physical port VLAN changes; draft HRUI profiles remain open. |
+| SODOLA SL-SWTGW218AS V1.1/V1.9 | VLAN and physical port VLAN changes. `--verified-only` excludes this batch but retains independently qualified single writes. Draft HRUI profiles remain open. |
 
 For AP profiles see [wireless device qualification](wifictl/supported-devices.md).
+
+### EOS configuration round trips
+
+The [local copy command](cli.md#merging-a-local-configuration-file) uses the
+native change-set scope above. A qualified batch writer alone does not
+establish that a profile's running configuration can be exported and restored.
+
+| Profile | Round-trip evidence |
+| --- | --- |
+| TP-Link SG2008 v4.30, `4.30.0 Build 20251111 Rel.67974` / boot `1.0.0` | **Replay only.** Exported VLAN names, physical interface descriptions, port administrative state, and EOS trunk stanzas for representable physical ports. Replaced a changed allowed list with the same native VLAN, verified both added and removed tags and unrelated state, and reapplied without writes. Independently changed native-format fixtures produced the expected EOS diff. Native VLAN moves, live CLI trunk edits, and stock hardware remain unqualified. |
+| OpenWrt DSA GL-MT6000 `25.12.6 r33311-981c978eff` | **Native fixture.** An explicit UDP port is checked against the preconfigured native port and bound to the preview. Destination create, running and saved readback, and no-op reapply are verified at the driver boundary. Full CLI export and restore remain open. |
+| TRENDnet REST TEG-3102WS `v1.0R` / `v1.00.16` / protocol `v3.01.347` | **Native fixture:** an ordinary access VLAN move verified destination membership, PVID change, source removal, and preservation of admission settings. LLDP enable and timer edits verified native batch readback and no-op reapply. **Operator-attested:** `switchport access vlan` is admitted under `--verified-only`. **Live preview:** complete exports previewed with no changes in default and verified-only modes; fields outside batch scope were checked for equality. **Hardware ingress learning:** admission `all` learned untagged and own-VLAN-tagged probes; `untagged-only` learned only the untagged probe. Neither learned an other-VLAN-tagged probe. Original admission and membership were verified afterward. Actual forwarding and live move execution are additional hardening. |
 
 ## Boot selection qualification
 
@@ -461,6 +607,13 @@ evidence or implementation is incomplete. `FW_Unsupported` is reserved
 for capabilities verified absent on the exact firmware and reported as
 `unsupported` at runtime. No profile below has that designation for save or
 reboot. Power-loss recovery remains open for all network profiles.
+
+[`show startup-config`](cli.md#inspecting-the-saved-startup-configuration) reuses
+the independently verified saved VLAN decoders on the GS308T and TEG-3284WS
+profiles below. It reads a partial saved view: VLAN IDs and names on GS308T,
+VLAN IDs and the next boot slot on TEG-3284WS, and warnings based on each
+profile's saved physical memberships. Reading the TRENDnet requires matching
+current and next configuration slots.
 
 | Driver and profiles | Save and next-boot state | Normal reboot and fresh-boot evidence |
 | --- | --- | --- |

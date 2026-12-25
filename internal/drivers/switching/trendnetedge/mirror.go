@@ -20,8 +20,13 @@ type nativeMirror struct {
 
 func (m nativeMirror) resource() switches.MirrorSession {
 	session := switches.MirrorSession{ID: 1, Enabled: m.direction != 0, RXSourcePorts: []string{}, TXSourcePorts: []string{}}
-	if session.Enabled {
+	if m.destination != 0 {
 		session.DestinationPort = strconv.Itoa(m.destination)
+	}
+	if !session.Enabled {
+		// The native mask is undirected when disabled. Verify it as raw
+		// state, but do not project it as RX or TX sources.
+		return session
 	}
 	for i, bit := range m.sources {
 		if bit != '1' {
@@ -44,17 +49,20 @@ func (d *device) readMirror(ctx context.Context) (nativeMirror, error) {
 		return nativeMirror{}, err
 	}
 	mode, err := data.number("ds_MirrorEn", 0, 3)
-	if err != nil || mode == 0 {
-		// A disabled mirror has no direction; ignore any retained settings.
+	if err != nil {
 		return nativeMirror{}, err
 	}
-	destination, err := data.number("ds_MirrTag", 1, d.ports)
+	minDestination := 0
+	if mode != 0 {
+		minDestination = 1
+	}
+	destination, err := data.number("ds_MirrTag", minDestination, d.ports)
 	if err != nil {
 		return nativeMirror{}, err
 	}
 	var mask string
 	if data.decode("ds_MirrSrc", &mask) != nil || !validBitmap(mask, d.ports, "01") ||
-		!strings.Contains(mask, "1") || mask[destination-1] != '0' {
+		(mode != 0 && (!strings.Contains(mask, "1") || mask[destination-1] != '0')) {
 		return nativeMirror{}, invalidData("mirror source ports")
 	}
 	return nativeMirror{direction: mode, destination: destination, sources: mask}, nil
@@ -100,7 +108,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 	if intent.Expected != nil && !row.Equal(*intent.Expected) {
 		return switches.Result{}, fmt.Errorf("%w: EdgeSmart mirror settings changed", switches.ErrConflict)
 	}
-	after, err := d.overlayMirror(row, intent)
+	after, err := d.overlayMirror(before, intent)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -173,10 +181,14 @@ func (m nativeMirror) references(index int) bool {
 	return m.direction != 0 && (m.destination == index+1 || m.sources[index] == '1')
 }
 
-func (d *device) overlayMirror(row switches.MirrorSession, intent switches.MirrorIntent) (nativeMirror, error) {
+func (d *device) overlayMirror(before nativeMirror, intent switches.MirrorIntent) (nativeMirror, error) {
+	row := before.resource()
 	if intent.Enabled != nil {
 		if !*intent.Enabled {
-			return nativeMirror{}, nil
+			// The stock disable request is not a reset. Verify the raw
+			// destination and mask remain unchanged on independent readback.
+			before.direction = 0
+			return before, nil
 		}
 		row.Enabled = true
 	}
@@ -190,8 +202,8 @@ func (d *device) overlayMirror(row switches.MirrorSession, intent switches.Mirro
 		row.TXSourcePorts = *intent.TXSourcePorts
 	}
 	sourceCount := len(row.RXSourcePorts) + len(row.TXSourcePorts)
-	if !row.Enabled && row.DestinationPort == "" && sourceCount == 0 {
-		return nativeMirror{}, nil
+	if !row.Enabled && intent.DestinationPort == nil && sourceCount == 0 {
+		return before, nil
 	}
 	destination := d.portIndex(row.DestinationPort)
 	if !row.Enabled || destination < 0 || sourceCount == 0 {

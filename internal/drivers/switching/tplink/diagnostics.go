@@ -81,6 +81,9 @@ func (data managementIPv4Data) managementIPv4() (switches.ManagementIPv4, error)
 		return switches.ManagementIPv4{}, fmt.Errorf("invalid TP-Link management IPv4 layout")
 	}
 	result := switches.ManagementIPv4{Interface: "management", Mode: switches.IPv4DHCP, NameServers: []string{}}
+	if data.VLAN != nil && *data.VLAN >= 1 && *data.VLAN <= 4094 {
+		result.VLAN = *data.VLAN
+	}
 	if *data.State == 1 {
 		// The settings page doesn't distinguish DHCP lease fields from fallback settings.
 		return result, nil

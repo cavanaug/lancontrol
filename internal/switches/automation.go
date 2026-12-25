@@ -116,7 +116,7 @@ type VLANIntent struct {
 	ID       int       `json:"vlan_id"`
 	Name     *string   `json:"name"`
 	Tagged   *[]string `json:"tagged_ports"`
-	Untagged *[]string `json:"untagged_ports"`
+	Untagged *[]string `json:"untagged_ports"` // Internal change-set serialization; public API routes reject it.
 	// Expected is the console's staged baseline. ID zero means absent.
 	Expected *VLAN `json:"-"`
 }
@@ -192,12 +192,41 @@ type CLIAccess struct {
 	Enabled bool `json:"enabled"`
 }
 
+// AccessVLAN identifies the untagged VLAN and matching PVID of a physical port.
+// It does not change tagged memberships or the port's native admission policy.
+type AccessVLAN struct {
+	Port string `json:"port"`
+	VLAN int    `json:"vlan_id"`
+}
+
+type AccessVLANReader interface {
+	AccessVLANs(context.Context) ([]AccessVLAN, error)
+}
+
+// TrunkVLAN is a qualified 802.1Q trunk with one untagged native VLAN.
+// Allowed includes Native and every tagged VLAN, in ascending order.
+type TrunkVLAN struct {
+	Port    string `json:"port"`
+	Native  int    `json:"native_vlan"`
+	Allowed []int  `json:"allowed_vlans"`
+}
+
+func (t TrunkVLAN) Equal(other TrunkVLAN) bool {
+	return t.Port == other.Port && t.Native == other.Native && slices.Equal(t.Allowed, other.Allowed)
+}
+
+type TrunkVLANReader interface {
+	TrunkVLANs(context.Context) ([]TrunkVLAN, error)
+}
+
 type Mutation struct {
 	Resource        string                    `json:"resource"`
 	Action          string                    `json:"action"`
 	VLAN            *VLANIntent               `json:"vlan"`
 	VLANMode        *VLANModeIntent           `json:"vlan_mode,omitempty"`
 	Interface       *InterfaceIntent          `json:"interface"`
+	AccessVLAN      *AccessVLAN               `json:"-"` // EOS CLI change-set intent.
+	TrunkVLAN       *TrunkVLAN                `json:"-"` // EOS CLI change-set intent.
 	TelnetCLI       *CLIAccessIntent          `json:"telnet_cli,omitempty"`
 	SSHCLI          *CLIAccessIntent          `json:"ssh_cli,omitempty"`
 	ManagementIPv4  *ManagementIPv4Intent     `json:"management_ipv4,omitempty"`
@@ -312,6 +341,9 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "rstp_ports":
 		return mutateResource(ctx, c.RSTPPortWrite, request.RSTPPort, apply, RSTPPortWriter.MutateRSTPPort)
 	case "loop_detection":
+		if request.LoopDetection != nil && request.LoopDetection.Mode != nil && !c.LoopModeWrite {
+			return Result{}, ErrUnsupported
+		}
 		return mutateResource(ctx, c.LoopConfigWrite, request.LoopDetection, apply, LoopDetectionWriter.MutateLoopDetection)
 	case "lag_config":
 		return mutateResource(ctx, c.LAGConfigWrite, request.LAG, apply, LAGWriter.MutateLAG)

@@ -81,6 +81,14 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 }
 
 func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+	return d.lagMembership(ctx, false)
+}
+
+func (d *device) ConfiguredLAGs(ctx context.Context) ([]switches.LAG, error) {
+	return d.lagMembership(ctx, true)
+}
+
+func (d *device) lagMembership(ctx context.Context, configured bool) ([]switches.LAG, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	data, err := d.script(ctx, portScript)
@@ -92,6 +100,10 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		return nil, err
 	}
 	masks := trunks.enabledMasks()
+	mode := switches.LAGModeStatic
+	if configured && !trunks.enabled {
+		masks, mode = trunks.masks, switches.LAGModeDisabled
+	}
 	groups := make([]switches.LAG, 0, len(masks))
 	for index, mask := range masks {
 		var members []string
@@ -103,7 +115,7 @@ func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
 		if len(members) != 0 {
 			// Both stock profiles support only static trunks. The trunk page
 			// reports configured members, without operational membership.
-			groups = append(groups, switches.LAG{ID: trunkID(index), Members: members, Mode: string(switches.LAGModeStatic)})
+			groups = append(groups, switches.LAG{ID: trunkID(index), Members: members, Mode: string(mode)})
 		}
 	}
 	return groups, nil

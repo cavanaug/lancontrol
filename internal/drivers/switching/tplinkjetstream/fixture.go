@@ -63,7 +63,15 @@ func OpenFixture(ctx context.Context, directory string) (*switches.Connection, e
 	if err != nil {
 		return nil, err
 	}
-	d := &fixtureSession{identity: state.profile.identity(state.boot), responses: data, diagnostics: diagnostics}
+	syslog, err := loadFixtureSyslog(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := loadFixtureMirroring(ctx, root, state.profile)
+	if err != nil {
+		return nil, err
+	}
+	d := &fixtureSession{identity: state.profile.identity(state.boot), responses: data, diagnostics: diagnostics, syslog: syslog, mirror: mirror}
 	d.replay.read = d.read
 	d.replay.send = d.write
 	conn := &switches.Connection{
@@ -73,8 +81,18 @@ func OpenFixture(ctx context.Context, directory string) (*switches.Connection, e
 		Services: switches.Services{Inventory: d, VLAN: d, PortVLAN: d, Status: d, SystemInfoRead: d},
 	}
 	d.bindDiagnostics(conn)
+	if syslog != nil {
+		conn.SyslogRead = d
+	}
+	if mirror != nil {
+		conn.MirroringRead = d
+	}
 	conn.VLANWrite, conn.InterfaceWrite = &d.replay, &d.replay
 	conn.ChangeSet = &d.replay
+	conn.ConfigCopyWrites = switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortAdmission | switches.CopyPortAdmin | switches.CopyPortDescription
+	if state.profile.eosTrunkQualified() {
+		conn.TrunkVLANRead, conn.TrunkVLANChangeSet = d, true
+	}
 	conn.PortEdit = fixturePortEditor{session: d}
 	conn.BindStagedEdits()
 	return conn, nil
@@ -133,6 +151,8 @@ type fixtureSession struct {
 	identity    switches.Identity
 	replay      replayMutator
 	diagnostics fixtureDiagnostics
+	syslog      *switches.SyslogConfig
+	mirror      []switches.MirrorSession
 
 	// The replay lock guards responses and closed, including for typed reads.
 	responses Responses

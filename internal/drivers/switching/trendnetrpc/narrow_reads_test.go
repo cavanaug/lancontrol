@@ -137,10 +137,15 @@ func TestRPCStaticVLANReadQualifiesNativeTable(t *testing.T) {
 
 func openNarrowReadClient(t *testing.T, f *rstpFixture) *switchclient.Client {
 	t.Helper()
+	return openRPCFixtureClient(t, f, true)
+}
+
+func openRPCFixtureClient(t *testing.T, f *rstpFixture, verifiedOnly bool) *switchclient.Client {
+	t.Helper()
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	client, err := switchclient.Connect(t.Context(), switchclient.Config{
-		Host: server.URL, Username: "fixture-user", Password: "fixture-password", AllowHTTP: true, VerifiedOnly: true,
+		Host: server.URL, Username: "fixture-user", Password: "fixture-password", AllowHTTP: true, VerifiedOnly: verifiedOnly,
 	})
 	if err != nil {
 		t.Fatal(err)

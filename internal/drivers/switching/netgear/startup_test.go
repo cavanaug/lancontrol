@@ -28,6 +28,7 @@ func TestGS308TStartupSave(t *testing.T) {
 		rejectSave   bool
 		genericAck   bool
 		badPath      bool
+		readOnly     bool
 		wantSaves    int
 		wantExports  int
 		wantScope    []string
@@ -55,6 +56,11 @@ func TestGS308TStartupSave(t *testing.T) {
 		{name: "verified-only", verifiedOnly: true, wantSaves: 1, wantExports: 2,
 			wantScope: []string{"vlan_names", "physical_vlan_membership", "physical_port_pvids"}},
 		{name: "verified-only requires physical VLAN scope", verifiedOnly: true,
+			exportBefore: "dhcp", wantExports: 1, wantErr: switches.ErrUnsupported},
+		{name: "reads saved VLANs without saving", readOnly: true, verifiedOnly: true, wantExports: 1},
+		{name: "refuses malformed saved VLANs", readOnly: true,
+			exportBefore: "malformed", wantExports: 1, wantErr: errInvalidStartupConfig},
+		{name: "refuses unqualified saved VLAN grammar", readOnly: true,
 			exportBefore: "dhcp", wantExports: 1, wantErr: switches.ErrUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,20 +170,36 @@ func TestGS308TStartupSave(t *testing.T) {
 			}
 			defer conn.Close()
 			if tc.boot != "" {
-				if conn.StartupSave != nil {
-					t.Fatal("unqualified device exposes startup save")
+				if conn.StartupSave != nil || conn.StartupConfigRead != nil {
+					t.Fatal("unqualified device exposes startup configuration operations")
 				}
 				return
 			}
 			if conn.StartupSave == nil {
 				t.Fatal("missing native startup save")
 			}
-			result, err := conn.StartupSave.SaveStartup(ctx)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("startup save returned %v; want %v", err, tc.wantErr)
-			}
-			if !slices.Equal(result.VerifiedResources, tc.wantScope) {
-				t.Errorf("verified scope = %v, want %v", result.VerifiedResources, tc.wantScope)
+			if tc.readOnly {
+				if conn.StartupConfigRead == nil {
+					t.Fatal("missing saved configuration reader")
+				}
+				result, err := conn.StartupConfigRead.StartupConfig(ctx)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("startup read returned %v; want %v", err, tc.wantErr)
+				}
+				if err == nil && !slices.ContainsFunc(result.VLANs, func(vlan switches.VLAN) bool {
+					return vlan.ID == 120 && vlan.Name == "Previous name" &&
+						slices.Equal(vlan.Tagged, []string{"g2"}) && slices.Equal(vlan.Untagged, []string{"g1"})
+				}) {
+					t.Errorf("did not return saved VLAN state: %+v", result)
+				}
+			} else {
+				result, err := conn.StartupSave.SaveStartup(ctx)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("startup save returned %v; want %v", err, tc.wantErr)
+				}
+				if !slices.Equal(result.VerifiedResources, tc.wantScope) {
+					t.Errorf("verified scope = %v, want %v", result.VerifiedResources, tc.wantScope)
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()

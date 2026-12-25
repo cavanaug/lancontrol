@@ -36,6 +36,7 @@ define the behavior to preserve.
 | Public documentation or demo assets only | Catalog the candidate and its gaps. For a tested simulation, use an explicit local replay target; do not use the demo login or canned JSON as a network driver. |
 | Stock native protocol evidence plus fixtures for an exact, hardware-unverified profile | Mark the connection `Draft: true`. Bind only the evidenced and fixture-tested services. `--verified-only` excludes the draft. |
 | Exact revision checked on authorized hardware | Document each operation actually verified. Promote only the scope that passed; an inventory read does not qualify a write or save. |
+| Operator attestation for an exact profile and operation | Record the attestation separately from measured evidence. Where admitted by policy, bind only the attested scope under `--verified-only`. |
 
 ## 2. Add discovery and typed reads
 
@@ -89,6 +90,24 @@ define the behavior to preserve.
 
 ## 3. Qualify mutations without changing the public contract
 
+The minimum bar for any configuration capability, on every driver, is an
+exact-profile test of the typed edit through the native management operation
+and independent configuration readback. A stateful fixture based on the
+exact stock management surface can meet that bar. Verify the intended and
+affected settings, preservation of unrelated state, and a no-op reapply where
+the operation is idempotent. An accepted request alone is insufficient.
+
+Distinguish fixture readback, live configuration readback, operator attestation,
+and hardware behavior such as packet forwarding, log delivery, or loop
+blocking. Hardware tests harden the evidence; they are not a prerequisite for
+qualifying the configuration translation. Do not infer hardware behavior
+from a verified configuration change.
+
+Apply the same distinction to every capability: test that reads decode the
+native surface and that actions invoke the correct native operation and
+interpret its reported result. Independent measurement of the device's
+physical or network behavior is additional evidence.
+
 1. Map one typed intent to the minimum native operation the exact firmware
    supports. Expose only the evidenced fields. Where the console supports
    staging, keep `configure session`, `show session-config diffs`, `commit`,
@@ -101,6 +120,10 @@ define the behavior to preserve.
    staged baselines under its apply lock and supports the staged operation.
    Leave unsupported services nil. Use `WriteCapabilityError` when a probe
    failed to determine write support, not for a known read-only profile.
+   Bind `ConfigCopyWrites` with the native `ChangeSet` for the exact VLAN and
+   interface fields it accepts; single-operation writers do not establish
+   batch support. A mixed apply with comparison-only settings requires a
+   guarded batch that can recheck those settings under the write lock.
 3. Use the same validation for plan and apply. Plan and no-op apply send
    no native writes. On apply, lock by device identity using the family’s
    established scheme. Inside the lock, refresh identity, the staged

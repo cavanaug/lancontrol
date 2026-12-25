@@ -356,7 +356,7 @@ func (d *Device) igmpGroups(page *goquery.Document) ([]switches.MulticastGroup, 
 }
 
 func (d *Device) LoopDetectionConfig(ctx context.Context) (switches.LoopDetectionConfig, error) {
-	page, err := d.readPage(ctx, "/loop.cgi")
+	page, err := d.readPage(ctx, loopPath)
 	if err != nil {
 		return switches.LoopDetectionConfig{}, err
 	}
@@ -364,11 +364,17 @@ func (d *Device) LoopDetectionConfig(ctx context.Context) (switches.LoopDetectio
 	if err != nil {
 		return switches.LoopDetectionConfig{}, err
 	}
+	return loopDetectionConfig(status)
+}
+
+func loopDetectionConfig(status switches.LoopStatus) (switches.LoopDetectionConfig, error) {
 	switch strings.ToLower(status.Mode) {
-	case "loop detection", "loop prevention":
-		return switches.LoopDetectionConfig{Enabled: true}, nil
+	case "loop detection":
+		return switches.LoopDetectionConfig{Enabled: true, Mode: switches.LoopDetectionDetect}, nil
+	case "loop prevention":
+		return switches.LoopDetectionConfig{Enabled: true, Mode: switches.LoopDetectionPrevent}, nil
 	case "off", "spanning tree":
-		return switches.LoopDetectionConfig{}, nil
+		return switches.LoopDetectionConfig{Mode: switches.LoopDetectionDisabled}, nil
 	default:
 		return switches.LoopDetectionConfig{}, errors.New("unrecognized loop-protection mode")
 	}
@@ -390,10 +396,14 @@ func (d *Device) LoopDetectionPorts(ctx context.Context) ([]switches.LoopDetecti
 }
 
 func (d *Device) LoopProtection(ctx context.Context) (switches.LoopStatus, error) {
-	page, err := d.readPage(ctx, "/loop.cgi")
+	page, err := d.readPage(ctx, loopPath)
 	if err != nil {
 		return switches.LoopStatus{}, err
 	}
+	return d.parseLoopProtection(page)
+}
+
+func (d *Device) parseLoopProtection(page *goquery.Document) (switches.LoopStatus, error) {
 	status, err := readLoopSettings(page)
 	if err != nil {
 		return switches.LoopStatus{}, err

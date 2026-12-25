@@ -2,6 +2,8 @@ package hrui
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/cavanaug/switchctl/internal/changeset"
 	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 func vlanAndPVIDChanges() []changeset.Operation[switches.Mutation] {
@@ -19,6 +22,55 @@ func vlanAndPVIDChanges() []changeset.Operation[switches.Mutation] {
 			VLAN: &switches.VLANIntent{ID: 120, Name: &name, Untagged: &ports}}},
 		{Step: 7, Mutation: switches.Mutation{Resource: "interface", Action: "update",
 			Interface: &switches.InterfaceIntent{Port: "3", PVID: &pvid}}},
+	}
+}
+
+func TestStockSODOLAChangeSetBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		verifiedOnly bool
+	}{
+		{name: "default"},
+		{name: "verified-only", verifiedOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &writeSwitch{profile: sodolaWriteFixture, pvid: 1, admission: "All"}
+			server := httptest.NewServer(http.HandlerFunc(fixture.serve))
+			t.Cleanup(server.Close)
+			ctx := t.Context()
+			if tc.verifiedOnly {
+				ctx = webmgmt.WithVerifiedOnly(ctx)
+			}
+			conn, err := Connect(ctx, server.URL, true, func(bool) (string, string, error) {
+				return "lab-admin", "demo", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(conn.Close)
+			want := switches.Identity{Brand: "SODOLA", Model: "SL-SWTGW218AS", Hardware: "V1.1", Firmware: "V1.9"}
+			if conn.Draft || conn.Session.Identity() != want {
+				t.Fatalf("stock identity = %+v, draft = %t; want %+v, not draft", conn.Session.Identity(), conn.Draft, want)
+			}
+			if conn.VLAN == nil || conn.PortVLAN == nil || conn.VLANEdit == nil || conn.PortEdit == nil ||
+				conn.VLANWrite == nil || conn.InterfaceWrite == nil || conn.ManagementIPv4Read == nil ||
+				conn.ManagementIPv4Plan == nil || conn.ManagementIPv4Write == nil || conn.Backup == nil {
+				t.Fatal("stock profile lost an independent reader, writer, or backup binding")
+			}
+			if tc.verifiedOnly {
+				if conn.ChangeSet != nil || conn.AccessVLANChangeSet != nil {
+					t.Error("verified-only exposes a batch writer on stock SODOLA")
+				}
+			} else if conn.ChangeSet == nil {
+				t.Error("default policy did not bind the fixture-qualified change set")
+			} else if preview, err := conn.ChangeSet.PreviewChangeSet(ctx, vlanAndPVIDChanges()); err != nil ||
+				len(preview.Steps) != 2 || preview.Steps[0].Status != "planned" || preview.Steps[1].Status != "planned" {
+				t.Errorf("default change-set preview = %+v, %v", preview, err)
+			}
+			if posts, _ := fixture.inspect(); posts != 0 {
+				t.Errorf("policy check sent %d native writes", posts)
+			}
+		})
 	}
 }
 

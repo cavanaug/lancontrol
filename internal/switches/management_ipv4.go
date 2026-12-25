@@ -107,6 +107,7 @@ type ManagementIPv4 struct {
 	Effective   *IPv4Network `json:"effective,omitempty"`
 	NameServers []string     `json:"name_servers"`
 	DNSEnabled  bool         `json:"dns_enabled"`
+	VLAN        int          `json:"-"` // Native VLAN binding when reported separately from Interface.
 }
 
 type ManagementIPv4Reader interface {
