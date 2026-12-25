@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 const (
@@ -64,7 +63,7 @@ func (c *Client) ManagementWeb(ctx context.Context) (switches.ManagementWeb, err
 }
 
 func (c *Client) MutateManagementWeb(ctx context.Context, intent switches.ManagementWebIntent, apply bool) (switches.Result, error) {
-	if c.verifiedOnly || c.managementWebMAC == "" || webmgmt.VerifiedOnly(ctx) {
+	if c.managementWebMAC == "" {
 		return switches.Result{}, ErrUnsupportedProfile
 	}
 	if err := intent.Validate(); err != nil {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 const (
@@ -58,7 +57,7 @@ func (d *device) ManagementWeb(ctx context.Context) (switches.ManagementWeb, err
 }
 
 func (d *device) MutateManagementWeb(ctx context.Context, intent switches.ManagementWebIntent, apply bool) (switches.Result, error) {
-	if !d.systemSettingsWrite || webmgmt.VerifiedOnly(ctx) {
+	if !d.hasStockSystemReads() || d.mac == "" {
 		return switches.Result{}, switches.ErrUnsupported
 	}
 	if err := intent.Validate(); err != nil {

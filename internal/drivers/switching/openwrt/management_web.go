@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
 )
 
 const (
@@ -100,8 +99,8 @@ func (d *device) ManagementWeb(ctx context.Context) (switches.ManagementWeb, err
 	return decodeLuCISessionTimeout(text)
 }
 
-func (d *device) supportsManagementWebWrite(ctx context.Context) bool {
-	return d.supportsGLMT6000() && !d.verifiedOnly && !webmgmt.VerifiedOnly(ctx)
+func (d *device) supportsManagementWebWrite(_ context.Context) bool {
+	return d.supportsGLMT6000()
 }
 
 func (d *device) readLuCIState(ctx context.Context) (luciTimeoutState, error) {

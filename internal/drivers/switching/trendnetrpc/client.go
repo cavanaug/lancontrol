@@ -175,7 +175,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 			systemSettingsWrite = !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil
 			if bytes.Contains(page, []byte(webTimeoutChunk)) {
 				info.ManagementWebRead = true
-				managementWebWrite = !c.verifiedOnly && s.checkManagementWebUI(ctx, page) == nil
+				managementWebWrite = s.checkManagementWebUI(ctx, page) == nil
 			}
 		}
 		if startupSave || managementIPv4Write || vlanChangeSet || systemSettingsWrite || managementWebWrite {

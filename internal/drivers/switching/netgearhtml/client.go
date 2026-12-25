@@ -105,11 +105,11 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		if d.identity.Boot == ntpWriteBootloader {
 			conn.NTPWrite = d
 		}
-		if d.serial != "" {
-			conn.ManagementWebWrite = d
-		}
 	}
 	conn.ManagementWebRead = d
+	if d.serial != "" {
+		conn.ManagementWebWrite = d
+	}
 	if d.serial != "" && d.serial != "0" && d.rebootStatus.mac != "" && d.rebootStatus.hasUptime {
 		d.credentials = credentials
 		d.rebootEnabled = true

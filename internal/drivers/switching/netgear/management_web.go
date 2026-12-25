@@ -103,7 +103,7 @@ func (d *device) ManagementWeb(ctx context.Context) (switches.ManagementWeb, err
 }
 
 func (d *device) MutateManagementWeb(ctx context.Context, intent switches.ManagementWebIntent, apply bool) (switches.Result, error) {
-	if d.verifiedOnly || d.serial == "" {
+	if d.serial == "" {
 		return switches.Result{}, switches.ErrUnsupported
 	}
 	if err := intent.Validate(); err != nil {

@@ -125,10 +125,12 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 			if d.hasStockSystemReads() {
 				services.SystemInfoRead, services.ManagementIPv6Read = d, d
 				services.ManagementWebRead = d
+				if d.mac != "" {
+					services.ManagementWebWrite = d
+				}
 				d.systemSettingsWrite = d.mac != "" && !webmgmt.VerifiedOnly(ctx)
 				if d.systemSettingsWrite {
 					services.SystemSettingsWrite = d
-					services.ManagementWebWrite = d
 				}
 				d.rebootAvailable = d.canReboot(info)
 				if d.rebootAvailable {
