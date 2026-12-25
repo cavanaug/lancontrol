@@ -36,6 +36,25 @@ func (s httpConfigState) toModel() switches.ManagementWeb {
 	}
 }
 
+func (s httpConfigState) sameConfig(other httpConfigState) bool {
+	return s.admin == other.admin &&
+		s.softTimeout == other.softTimeout &&
+		s.hardTimeout == other.hardTimeout &&
+		s.maxSessions == other.maxSessions
+}
+
+func validateManagementWebIntent(intent switches.ManagementWebIntent) error {
+	if err := intent.Validate(); err != nil {
+		return err
+	}
+	want := *intent.IdleTimeoutMinutes
+	if want < 0 || want > maxGS324TSoftToMin {
+		return fmt.Errorf("%w: NETGEAR HTTP idle timeout must be 0-%d minutes",
+			switches.ErrInvalidRequest, maxGS324TSoftToMin)
+	}
+	return nil
+}
+
 func parseHTTPConfigPage(page *goquery.Document) (httpConfigState, error) {
 	form := page.Find(`form[action="/httpConfiguration_rw.html"]`)
 	if form.Length() != 1 {
@@ -107,13 +126,8 @@ func (d *device) MutateManagementWeb(ctx context.Context, intent switches.Manage
 	if d.serial == "" {
 		return switches.Result{}, switches.ErrUnsupported
 	}
-	if err := intent.Validate(); err != nil {
+	if err := validateManagementWebIntent(intent); err != nil {
 		return switches.Result{}, err
-	}
-	want := *intent.IdleTimeoutMinutes
-	if want < 0 || want > maxGS324TSoftToMin {
-		return switches.Result{}, fmt.Errorf("%w: NETGEAR HTTP idle timeout must be 0-%d minutes",
-			switches.ErrInvalidRequest, maxGS324TSoftToMin)
 	}
 	serial, err := d.writeIdentity(ctx)
 	if err != nil {
@@ -150,13 +164,54 @@ func (d *device) MutateManagementWeb(ctx context.Context, intent switches.Manage
 	if !apply || !result.Changed {
 		return result, nil
 	}
-	if err := ctx.Err(); err != nil {
+	if err := d.writeHTTPConfig(ctx, before, afterModel); err != nil {
 		return switches.Result{}, err
+	}
+	return result, nil
+}
+
+// applyManagementWebLocked revalidates the live HTTP configuration and writes
+// one management_web step while the caller already holds lockWrite(serial).
+func (d *device) applyManagementWebLocked(ctx context.Context, expected *httpConfigState, intent switches.ManagementWebIntent) (switches.Result, error) {
+	if d.serial == "" {
+		return switches.Result{}, switches.ErrUnsupported
+	}
+	if err := validateManagementWebIntent(intent); err != nil {
+		return switches.Result{}, err
+	}
+	before, err := d.readHTTPConfig(ctx)
+	if err != nil {
+		return switches.Result{}, err
+	}
+	if expected != nil && !before.sameConfig(*expected) {
+		return switches.Result{}, fmt.Errorf("%w: NETGEAR HTTP configuration changed before apply", switches.ErrConflict)
+	}
+	beforeModel := before.toModel()
+	if intent.Expected != nil && beforeModel != *intent.Expected {
+		return switches.Result{}, fmt.Errorf("%w: NETGEAR HTTP configuration changed", switches.ErrConflict)
+	}
+	afterModel := intent.Overlay(beforeModel)
+	if beforeModel == afterModel {
+		return switches.Result{}, fmt.Errorf("%w: NETGEAR HTTP configuration changed before apply", switches.ErrConflict)
+	}
+	if err := d.writeHTTPConfig(ctx, before, afterModel); err != nil {
+		return switches.Result{}, err
+	}
+	return switches.Result{
+		Changed: true,
+		Before:  beforeModel,
+		After:   afterModel,
+	}, nil
+}
+
+func (d *device) writeHTTPConfig(ctx context.Context, before httpConfigState, after switches.ManagementWeb) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	form := url.Values{
 		"CSRFToken":       {before.token},
 		"httpAdmin":       {before.admin},
-		"httpSoftTimeout": {strconv.Itoa(afterModel.IdleTimeoutMinutes)},
+		"httpSoftTimeout": {strconv.Itoa(after.IdleTimeoutMinutes)},
 		"httpHardTimeout": {strconv.Itoa(before.hardTimeout)},
 		"httpMaxSessions": {strconv.Itoa(before.maxSessions)},
 		"submt":           {"16"},
@@ -167,11 +222,11 @@ func (d *device) MutateManagementWeb(ctx context.Context, intent switches.Manage
 	_, writeErr := d.page(ctx, httpConfigWritePath, httpConfigPath, form)
 	actual, readErr := d.readHTTPConfig(ctx)
 	if writeErr != nil || readErr != nil ||
-		actual.softTimeout != afterModel.IdleTimeoutMinutes ||
+		actual.softTimeout != after.IdleTimeoutMinutes ||
 		actual.hardTimeout != before.hardTimeout ||
 		actual.maxSessions != before.maxSessions ||
 		actual.admin != before.admin {
-		return switches.Result{}, fmt.Errorf("%w: could not verify NETGEAR HTTP configuration after apply", switches.ErrApplyUncertain)
+		return fmt.Errorf("%w: could not verify NETGEAR HTTP configuration after apply", switches.ErrApplyUncertain)
 	}
-	return result, nil
+	return nil
 }

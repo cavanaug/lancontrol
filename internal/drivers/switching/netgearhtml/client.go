@@ -109,6 +109,9 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	conn.ManagementWebRead = d
 	if d.serial != "" {
 		conn.ManagementWebWrite = d
+		if conn.ChangeSet != nil {
+			conn.ManagementWebChangeSet = true
+		}
 	}
 	if d.serial != "" && d.serial != "0" && d.rebootStatus.mac != "" && d.rebootStatus.hasUptime {
 		d.credentials = credentials

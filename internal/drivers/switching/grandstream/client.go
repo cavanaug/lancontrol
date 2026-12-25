@@ -195,6 +195,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		services.StartupConfigRead = d
 	}
 	if d.mac != "" {
+		services.ChangeSet = d
+		services.ConfigCopyWrites = switches.CopyVLAN | switches.CopyPortPVID | switches.CopyPortDescription | switches.CopyPortAdmin
 		services.VLANWrite = d
 		services.VLANModeWrite = d
 		services.InterfaceWrite = d

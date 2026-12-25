@@ -297,7 +297,7 @@ func TestGS324TChangeSetNameAssertionPreservesMembershipScope(t *testing.T) {
 			op := changeset.Operation[switches.Mutation]{
 				Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "update", VLAN: &tc.intent},
 			}
-			change, err := state.planChangeSetStep(op, map[int]bool{}, map[int]changeSetPortFields{})
+			change, err := state.planChangeSetStep(op, map[int]bool{}, map[int]changeSetPortFields{}, nil)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("plan = %+v, %v; want %v", change.preview, err, tc.want)
 			}

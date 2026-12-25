@@ -22,16 +22,20 @@ type changeSetBaseline struct {
 }
 
 type changeSetState struct {
+	hasLayer2 bool
 	writeState
-	logical []lagSlot
+	logical    []lagSlot
+	httpConfig *httpConfigState
 }
 
 type changeSetStep struct {
-	preview    changeset.Step
-	after      writeState
-	membership *switches.VLANIntent
-	xui        *xuiStep
-	port       int
+	preview       changeset.Step
+	after         writeState
+	afterHTTP     *httpConfigState
+	membership    *switches.VLANIntent
+	xui           *xuiStep
+	managementWeb *switches.ManagementWebIntent
+	port          int
 }
 
 func (d *device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeset.Preview, error) {
@@ -112,7 +116,9 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 
 	// Verify an unchanged batch against one fresh native read rather than
 	// rereading the same state for every exported line.
-	if !slices.ContainsFunc(plan, func(step changeSetStep) bool { return step.membership != nil || step.xui != nil }) {
+	if !slices.ContainsFunc(plan, func(step changeSetStep) bool {
+		return step.membership != nil || step.xui != nil || step.managementWeb != nil
+	}) {
 		if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
 			return result, err
 		}
@@ -140,6 +146,9 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 			return result, fmt.Errorf("step %d: %w", step.Step, err)
 		}
 		expected.writeState = change.after
+		if change.afterHTTP != nil {
+			expected.httpConfig = change.afterHTTP
+		}
 	}
 	return result, nil
 }
@@ -155,24 +164,67 @@ func (d *device) checkChangeSetIdentity(ctx context.Context, serial string) erro
 	return nil
 }
 
+func changeSetNeedsLayer2(ops []changeset.Operation[switches.Mutation]) bool {
+	return len(ops) == 0 || slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		return op.Mutation.Resource != "management_web"
+	})
+}
+
+func changeSetIncludesManagementWeb(ops []changeset.Operation[switches.Mutation]) bool {
+	return slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		return op.Mutation.Resource == "management_web"
+	})
+}
+
 func (d *device) readChangeSetState(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeSetState, error) {
-	before, err := d.readWriteState(ctx)
-	if err != nil {
-		return changeSetState{}, err
+	var state changeSetState
+	if changeSetNeedsLayer2(ops) {
+		before, err := d.readWriteState(ctx)
+		if err != nil {
+			return changeSetState{}, err
+		}
+		state.hasLayer2 = true
+		state.writeState = before
+		if d.lagDraft && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+			intent := op.Mutation.Interface
+			return op.Mutation.Resource == "interface" && intent != nil &&
+				interfaceNumber(intent.Port) > physicalPorts && (intent.Description != nil || intent.Enabled != nil)
+		}) {
+			state.logical, err = d.lagSlots(ctx)
+			if err != nil {
+				return changeSetState{}, err
+			}
+		}
 	}
-	state := changeSetState{writeState: before}
-	if d.lagDraft && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
-		intent := op.Mutation.Interface
-		return op.Mutation.Resource == "interface" && intent != nil &&
-			interfaceNumber(intent.Port) > physicalPorts && (intent.Description != nil || intent.Enabled != nil)
-	}) {
-		state.logical, err = d.lagSlots(ctx)
+	if changeSetIncludesManagementWeb(ops) {
+		if d.serial == "" {
+			return changeSetState{}, switches.ErrUnsupported
+		}
+		httpCfg, err := d.readHTTPConfig(ctx)
+		if err != nil {
+			return changeSetState{}, err
+		}
+		state.httpConfig = &httpCfg
 	}
-	return state, err
+	return state, nil
 }
 
 func (s changeSetState) sameBaseline(other changeSetState) bool {
-	return s.sameConfig(other.writeState) && sameChangeSetLogical(s.logical, other.logical)
+	if s.hasLayer2 != other.hasLayer2 {
+		return false
+	}
+	if s.hasLayer2 && !s.sameConfig(other.writeState) {
+		return false
+	}
+	return sameChangeSetLogical(s.logical, other.logical) &&
+		sameChangeSetHTTPConfig(s.httpConfig, other.httpConfig)
+}
+
+func sameChangeSetHTTPConfig(before, after *httpConfigState) bool {
+	if before == nil || after == nil {
+		return before == after
+	}
+	return before.sameConfig(*after)
 }
 
 func sameChangeSetLogical(before, after []lagSlot) bool {
@@ -206,10 +258,11 @@ const (
 
 func (d *device) planChangeSet(ctx context.Context, live changeSetState, ops []changeset.Operation[switches.Mutation]) ([]changeSetStep, error) {
 	seenVLANs, seenPorts := map[int]bool{}, map[int]changeSetPortFields{}
+	seenManagementWeb := false
 	plan := make([]changeSetStep, 0, len(ops))
 	projected := live
 	for _, op := range ops {
-		change, err := projected.planChangeSetStep(op, seenVLANs, seenPorts)
+		change, err := projected.planChangeSetStep(op, seenVLANs, seenPorts, &seenManagementWeb)
 		if err == nil {
 			err = d.preflightChangeSetStep(ctx, live.writeState, change)
 		}
@@ -218,15 +271,18 @@ func (d *device) planChangeSet(ctx context.Context, live changeSetState, ops []c
 		}
 		plan = append(plan, change)
 		projected.writeState = change.after
+		if change.afterHTTP != nil {
+			projected.httpConfig = change.afterHTTP
+		}
 	}
 	return plan, nil
 }
 
-func (s changeSetState) planChangeSetStep(op changeset.Operation[switches.Mutation], vlanSeen map[int]bool, portSeen map[int]changeSetPortFields) (changeSetStep, error) {
-	change := changeSetStep{preview: changeset.Step{Step: op.Step, Status: "unchanged"}, after: s.writeState}
+func (s changeSetState) planChangeSetStep(op changeset.Operation[switches.Mutation], vlanSeen map[int]bool, portSeen map[int]changeSetPortFields, managementWebSeen *bool) (changeSetStep, error) {
+	change := changeSetStep{preview: changeset.Step{Step: op.Step, Status: "unchanged"}, after: s.writeState, afterHTTP: s.httpConfig}
 	m := op.Mutation
 	if op.Force || m.Action != "update" {
-		return change, fmt.Errorf("%w: NETGEAR change sets support only membership additions and physical PVID updates", switches.ErrUnsupported)
+		return change, fmt.Errorf("%w: NETGEAR change sets support only membership additions, physical PVID updates, and management web updates", switches.ErrUnsupported)
 	}
 	switch m.Resource {
 	case "vlan":
@@ -246,9 +302,47 @@ func (s changeSetState) planChangeSetStep(op changeset.Operation[switches.Mutati
 		}
 		port := interfaceNumber(intent.Port) - 1
 		return s.planChangeSetInterface(change, port, *intent, portSeen)
+	case "management_web":
+		intent := m.ManagementWeb
+		if intent == nil {
+			return change, switches.ErrInvalidRequest
+		}
+		if managementWebSeen != nil {
+			if *managementWebSeen {
+				return change, fmt.Errorf("%w: NETGEAR change sets support one management web update", switches.ErrUnsupported)
+			}
+			*managementWebSeen = true
+		}
+		return s.planChangeSetManagementWeb(change, *intent)
 	default:
 		return change, switches.ErrUnsupported
 	}
+}
+
+func (s changeSetState) planChangeSetManagementWeb(change changeSetStep, intent switches.ManagementWebIntent) (changeSetStep, error) {
+	if err := validateManagementWebIntent(intent); err != nil {
+		return change, err
+	}
+	if s.httpConfig == nil {
+		return change, switches.ErrUnsupported
+	}
+	beforeModel := s.httpConfig.toModel()
+	if intent.Expected != nil && beforeModel != *intent.Expected {
+		return change, fmt.Errorf("%w: NETGEAR HTTP configuration changed", switches.ErrConflict)
+	}
+	afterModel := intent.Overlay(beforeModel)
+	change.preview.Before, change.preview.After = beforeModel, afterModel
+	afterHTTP := *s.httpConfig
+	afterHTTP.softTimeout = afterModel.IdleTimeoutMinutes
+	change.afterHTTP = &afterHTTP
+	if beforeModel == afterModel {
+		return change, nil
+	}
+	planned := intent
+	change.managementWeb = &planned
+	change.preview.Status = "planned"
+	change.preview.Warnings = []string{changeSetPersistenceWarning}
+	return change, nil
 }
 
 func (s writeState) planChangeSetMembership(change changeSetStep, intent switches.VLANIntent) (changeSetStep, error) {
@@ -450,13 +544,30 @@ func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected
 		if err == nil {
 			after = actual.changeSetInterface(change.port)
 		}
-	default:
-		current, err := d.readWriteState(ctx)
-		if err != nil {
-			return err
+	case change.managementWeb != nil:
+		var result switches.Result
+		result, err = d.applyManagementWebLocked(ctx, expected.httpConfig, *change.managementWeb)
+		if err == nil {
+			after = result.After
 		}
-		if !expected.sameConfig(current) {
-			return fmt.Errorf("%w: NETGEAR configuration changed after preflight", switches.ErrConflict)
+	default:
+		if expected.hasLayer2 {
+			current, err := d.readWriteState(ctx)
+			if err != nil {
+				return err
+			}
+			if !expected.sameConfig(current) {
+				return fmt.Errorf("%w: NETGEAR configuration changed after preflight", switches.ErrConflict)
+			}
+		}
+		if expected.httpConfig != nil {
+			currentHTTP, err := d.readHTTPConfig(ctx)
+			if err != nil {
+				return err
+			}
+			if !expected.httpConfig.sameConfig(currentHTTP) {
+				return fmt.Errorf("%w: NETGEAR HTTP configuration changed after preflight", switches.ErrConflict)
+			}
 		}
 		step.Status, step.After = "unchanged", change.preview.After
 		return nil

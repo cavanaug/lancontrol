@@ -178,7 +178,7 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 			plan.native = target // Preserve the exact one-shot PPSK and VLAN guards.
 			continue
 		}
-		if target.nativeWLAN {
+		if target.nativeWLAN || target.current[qualified5GHzRadio].section == existing5GHzBSS {
 			err := wireless.Unsupported("native OpenWrt WLAN edits require a one-step change set")
 			return wlanChangeSetPlan{}, i, wlanChangeSetStepError(op.Step, err)
 		}
@@ -211,6 +211,10 @@ func (d *Device) checkWLANChangeSetOperation(operation changeset.Operation[wirel
 		return "", wireless.Unsupported("OpenWrt WLAN change sets do not accept force")
 	case req.Operation == wireless.UpdateRadio:
 		return "", wireless.Unsupported("radio changes are not qualified for OpenWrt change sets")
+	case req.Operation == wireless.UpdateRegulatory:
+		return "", wireless.Unsupported("regulatory changes are not qualified for OpenWrt change sets")
+	case req.Operation == wireless.DisconnectClient:
+		return "", wireless.Unsupported("client disconnects are not qualified for OpenWrt change sets")
 	}
 	if err := d.checkMutation(req); err != nil {
 		return "", err

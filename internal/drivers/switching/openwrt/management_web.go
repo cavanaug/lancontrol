@@ -111,6 +111,41 @@ func (d *device) readLuCIState(ctx context.Context) (luciTimeoutState, error) {
 	return parseLuCIState(text)
 }
 
+func (d *device) readCleanLuCIState(ctx context.Context) (luciTimeoutState, error) {
+	state, err := d.readLuCIState(ctx)
+	if err == nil && !state.clean {
+		err = fmt.Errorf("%w: OpenWrt has uncommitted LuCI settings", switches.ErrConflict)
+	}
+	return state, err
+}
+
+func validateManagementWebIntent(intent switches.ManagementWebIntent) error {
+	if err := intent.Validate(); err != nil {
+		return err
+	}
+	want := *intent.IdleTimeoutMinutes
+	if want == 0 {
+		return fmt.Errorf("%w: OpenWrt LuCI session timeout cannot be disabled (range %d-%d minutes)",
+			switches.ErrUnsupported, minOpenWrtTimeoutMin, maxOpenWrtTimeoutMin)
+	}
+	if want < minOpenWrtTimeoutMin || want > maxOpenWrtTimeoutMin {
+		return fmt.Errorf("%w: OpenWrt LuCI session timeout must be %d-%d minutes",
+			switches.ErrInvalidRequest, minOpenWrtTimeoutMin, maxOpenWrtTimeoutMin)
+	}
+	return nil
+}
+
+func (s luciTimeoutState) plan(intent switches.ManagementWebIntent) (switches.Result, error) {
+	if err := validateManagementWebIntent(intent); err != nil {
+		return switches.Result{}, err
+	}
+	if intent.Expected != nil && s.config != *intent.Expected {
+		return switches.Result{}, fmt.Errorf("%w: OpenWrt LuCI session timeout changed", switches.ErrConflict)
+	}
+	after := intent.Overlay(s.config)
+	return switches.Result{Changed: s.config != after, Before: s.config, After: after}, nil
+}
+
 func luciConfigWriteScript(baseline [sha256.Size]byte, seconds int) string {
 	return fmt.Sprintf(`set +x
 umask 077
@@ -137,38 +172,30 @@ func (d *device) MutateManagementWeb(ctx context.Context, intent switches.Manage
 	if !d.supportsManagementWebWrite(ctx) {
 		return switches.Result{}, switches.ErrUnsupported
 	}
-	if err := intent.Validate(); err != nil {
+	if err := validateManagementWebIntent(intent); err != nil {
 		return switches.Result{}, err
-	}
-	want := *intent.IdleTimeoutMinutes
-	if want == 0 {
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt LuCI session timeout cannot be disabled (range %d-%d minutes)",
-			switches.ErrUnsupported, minOpenWrtTimeoutMin, maxOpenWrtTimeoutMin)
-	}
-	if want < minOpenWrtTimeoutMin || want > maxOpenWrtTimeoutMin {
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt LuCI session timeout must be %d-%d minutes",
-			switches.ErrInvalidRequest, minOpenWrtTimeoutMin, maxOpenWrtTimeoutMin)
 	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state, err := d.readLuCIState(ctx)
+	state, err := d.readCleanLuCIState(ctx)
 	if err != nil {
 		return switches.Result{}, err
 	}
-	if !state.clean {
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt has uncommitted LuCI settings", switches.ErrConflict)
+	result, err := state.plan(intent)
+	if err != nil || !result.Changed || !apply {
+		return result, err
 	}
-	if intent.Expected != nil && state.config != *intent.Expected {
-		return switches.Result{}, fmt.Errorf("%w: OpenWrt LuCI session timeout changed", switches.ErrConflict)
-	}
-	after := intent.Overlay(state.config)
-	result := switches.Result{Changed: state.config != after, Before: state.config, After: after}
-	if !apply || !result.Changed {
-		return result, nil
-	}
-	if err := ctx.Err(); err != nil {
+	if err := d.applyManagementWeb(ctx, state, result.After.(switches.ManagementWeb)); err != nil {
 		return switches.Result{}, err
+	}
+	return result, nil
+}
+
+// applyManagementWeb runs one native LuCI transaction. The caller holds d.mu.
+func (d *device) applyManagementWeb(ctx context.Context, state luciTimeoutState, after switches.ManagementWeb) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	verified := false
 	status, err := d.session.RunTransaction(ctx, "LuCI session timeout apply", state.boot,
@@ -182,14 +209,14 @@ func (d *device) MutateManagementWeb(ctx context.Context, intent switches.Manage
 		})
 	switch status {
 	case "not_started":
-		return switches.Result{}, err
+		return err
 	case "busy":
-		return switches.Result{}, &switches.ConflictError{Reason: switches.ConflictApplyInProgress, Message: "OpenWrt LuCI configuration is locked"}
+		return &switches.ConflictError{Reason: switches.ConflictApplyInProgress, Message: "OpenWrt LuCI configuration is locked"}
 	case "stale":
-		return switches.Result{}, &switches.ConflictError{Reason: switches.ConflictStateChanged, Message: "OpenWrt LuCI settings changed before apply"}
+		return &switches.ConflictError{Reason: switches.ConflictStateChanged, Message: "OpenWrt LuCI settings changed before apply"}
 	}
 	if err != nil || !verified {
-		return switches.Result{}, fmt.Errorf("%w: could not verify OpenWrt LuCI session timeout", switches.ErrApplyUncertain)
+		return fmt.Errorf("%w: could not verify OpenWrt LuCI session timeout", switches.ErrApplyUncertain)
 	}
-	return result, nil
+	return nil
 }

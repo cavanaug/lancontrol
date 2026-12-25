@@ -413,7 +413,8 @@ func TestTwoLoopbackSwitchAgents(t *testing.T) {
 	}
 }
 
-func TestEndpointPublishesTypedTrafficCounters(t *testing.T) {
+func trafficCounterBackend(t *testing.T) (switchclient.Config, *atomic.Int32) {
+	t.Helper()
 	var statsReads atomic.Int32
 	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -467,10 +468,17 @@ func TestEndpointPublishesTypedTrafficCounters(t *testing.T) {
 		}
 	}))
 	t.Cleanup(device.Close)
+	return switchclient.Config{
+		Host: device.URL, Username: "fixture", Password: "fixture-only", AllowHTTP: true, VerifiedOnly: true,
+	}, &statsReads
+}
+
+func TestEndpointPublishesTypedTrafficCounters(t *testing.T) {
+	backend, statsReads := trafficCounterBackend(t)
 	user := monitorUser()
 	cfg := config.Config{StateDir: t.TempDir(), EngineEnterprise: 32473, Targets: []config.Target{{
 		ID: "traffic", Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Switch:  switchclient.Config{Host: device.URL, Username: "fixture", Password: "fixture-only", AllowHTTP: true, VerifiedOnly: true},
+		Switch:  backend,
 		Refresh: snmpadapter.DefaultRefreshOptions(), SNMP: config.SNMP{Users: []config.User{user}},
 	}}}
 	address := startFixtureDaemon(t, cfg)["traffic"]
@@ -511,6 +519,164 @@ func TestEndpointPublishesTypedTrafficCounters(t *testing.T) {
 	}
 	if statsReads.Load() != 1 {
 		t.Fatalf("expected one statistics poll, got %d", statsReads.Load())
+	}
+}
+
+func TestEndpointCounterRequestsDemandCounterGroup(t *testing.T) {
+	source := new(readObserver)
+	ep := fixtureEndpoint(t, t.TempDir(), "counters", "counters-read", monitorUser(), source)
+	client := &gosnmp.GoSNMP{Version: gosnmp.Version2c, Community: "counters-read"}
+	initClient(t, ep, client)
+
+	for _, tc := range []struct {
+		name string
+		run  func() (*gosnmp.SnmpPacket, error)
+	}{
+		{"GET ifInOctets.1", func() (*gosnmp.SnmpPacket, error) {
+			return client.Get([]string{".1.3.6.1.2.1.2.2.1.10.1"})
+		}},
+		{"GETNEXT ifInOctets", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetNext([]string{".1.3.6.1.2.1.2.2.1.10"})
+		}},
+		{"GETNEXT ifInUcastPkts", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetNext([]string{".1.3.6.1.2.1.2.2.1.11"})
+		}},
+		{"GETNEXT ifHCInOctets", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetNext([]string{".1.3.6.1.2.1.31.1.1.1.6"})
+		}},
+		{"GETBULK ifInOctets", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetBulk([]string{".1.3.6.1.2.1.2.2.1.10"}, 0, 5)
+		}},
+		{"GETBULK ifInUcastPkts", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetBulk([]string{".1.3.6.1.2.1.2.2.1.11"}, 0, 5)
+		}},
+		{"GETBULK ifHCInOctets", func() (*gosnmp.SnmpPacket, error) {
+			return client.GetBulk([]string{".1.3.6.1.2.1.31.1.1.1.6"}, 0, 5)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source.demand.Store(0)
+			reply, err := tc.run()
+			if err != nil || reply.Error != gosnmp.GenErr {
+				t.Fatalf("%s = %+v, %v; want genErr on cold view", tc.name, reply, err)
+			}
+			if got := snmpadapter.Group(source.demand.Load()); got != snmpadapter.CounterGroup {
+				t.Fatalf("%s demanded %d, want CounterGroup (%d)", tc.name, got, snmpadapter.CounterGroup)
+			}
+		})
+	}
+}
+
+func TestColdCounterWalkPopulatesTrafficCountersOnFirstAttempt(t *testing.T) {
+	backend, statsReads := trafficCounterBackend(t)
+	user := monitorUser()
+	cfg := config.Config{StateDir: t.TempDir(), EngineEnterprise: 32473, Targets: []config.Target{{
+		ID: "traffic-walk", Listen: netip.MustParseAddrPort("127.0.0.1:0"),
+		Switch:  backend,
+		Refresh: snmpadapter.DefaultRefreshOptions(), SNMP: config.SNMP{Users: []config.User{user}},
+	}}}
+	address := startFixtureDaemon(t, cfg)["traffic-walk"]
+	addr, err := net.ResolveUDPAddr("udp", strings.TrimPrefix(address, "udp:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := authPriv(user)
+	client.Target, client.Port, client.Timeout = "127.0.0.1", uint16(addr.Port), 2*time.Second
+	if err := client.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Conn.Close()
+
+	// Cold BulkWalkAll on ifInOctets must lazily demand PortGroup+CounterGroup and
+	// return all 10 port rows on the first attempt without pre-warming.
+	for _, tc := range []struct {
+		root  string
+		kind  gosnmp.Asn1BER
+		value any
+	}{
+		{".1.3.6.1.2.1.2.2.1.10", gosnmp.Counter32, uint(7)},
+		{".1.3.6.1.2.1.2.2.1.11", gosnmp.Counter32, uint(3)},
+		{".1.3.6.1.2.1.2.2.1.17", gosnmp.Counter32, uint(5)},
+		{".1.3.6.1.2.1.31.1.1.1.6", gosnmp.Counter64, uint64(4294967303)},
+	} {
+		rows, err := client.BulkWalkAll(tc.root)
+		if err != nil {
+			t.Fatalf("BulkWalkAll(%s): %v", tc.root, err)
+		}
+		if len(rows) != 10 {
+			t.Fatalf("BulkWalkAll(%s) returned %d rows, want 10", tc.root, len(rows))
+		}
+		for i, row := range rows {
+			wantOID := fmt.Sprintf("%s.%d", tc.root, i+1)
+			if row.Name != wantOID || row.Type != tc.kind || row.Value != tc.value {
+				t.Fatalf("row %d of %s = %+v, want %s (%v=%v)", i, tc.root, row, wantOID, tc.kind, tc.value)
+			}
+		}
+	}
+	// Unreported outbound octets stay absent even when outbound packet counters are present.
+	for _, omitted := range []string{".1.3.6.1.2.1.2.2.1.16", ".1.3.6.1.2.1.31.1.1.1.10"} {
+		rows, err := client.BulkWalkAll(omitted)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("BulkWalkAll(%s) = %d rows, %v; want 0 omitted rows", omitted, len(rows), err)
+		}
+	}
+	next, err := client.GetNext([]string{".1.3.6.1.2.1.2.2.1.10"})
+	if err != nil || next.Error != gosnmp.NoError || len(next.Variables) != 1 ||
+		next.Variables[0].Name != ".1.3.6.1.2.1.2.2.1.10.1" || next.Variables[0].Value != uint(7) {
+		t.Fatalf("GetNext(ifInOctets) = %+v, %v", next, err)
+	}
+	if statsReads.Load() != 1 {
+		t.Fatalf("expected one statistics poll across all counter walks, got %d", statsReads.Load())
+	}
+}
+
+func TestLegacyPacketOnlySwitchOmitsUnqualifiedCounterSubtrees(t *testing.T) {
+	dir := t.TempDir()
+	user := monitorUser()
+	worker, reads := switchFixture(t, dir, "sodola", "10GFull")
+	ep := fixtureEndpoint(t, dir, "sodola", "", user, worker)
+	client := authPriv(user)
+	initClient(t, ep, client)
+	client.Timeout = 2 * time.Second
+	// Limit repetitions to one so a walk past empty counter columns stops at
+	// dot3Duplex/ifHighSpeed instead of spilling into unmocked STP/FDB pages.
+	client.MaxRepetitions = 1
+
+	for _, root := range []string{
+		".1.3.6.1.2.1.2.2.1.10",
+		".1.3.6.1.2.1.2.2.1.11",
+		".1.3.6.1.2.1.31.1.1.1.6",
+	} {
+		rows, err := client.BulkWalkAll(root)
+		if err != nil {
+			t.Fatalf("BulkWalkAll(%s): %v", root, err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("BulkWalkAll(%s) on legacy packet-only switch returned %d rows (%+v), want 0", root, len(rows), rows)
+		}
+	}
+	// GetNext advances cleanly past empty counter columns to the next populated MIB object.
+	next, err := client.GetNext([]string{".1.3.6.1.2.1.2.2.1.10"})
+	if err != nil || next.Error != gosnmp.NoError || len(next.Variables) != 1 ||
+		next.Variables[0].Name != ".1.3.6.1.2.1.10.7.2.1.19.9" {
+		t.Fatalf("GetNext(ifInOctets) = %+v, %v; want dot3Duplex.9", next, err)
+	}
+	// Inventory and PVID subtrees still populate normally.
+	for _, tc := range []struct {
+		root string
+		want int
+	}{
+		{".1.3.6.1.2.1.2.2.1.2", 9},        // ifDescr
+		{".1.3.6.1.2.1.2.2.1.8", 9},        // ifOperStatus
+		{".1.3.6.1.2.1.17.7.1.4.5.1.1", 9}, // dot1qPvid
+	} {
+		rows, err := client.BulkWalkAll(tc.root)
+		if err != nil || len(rows) != tc.want {
+			t.Fatalf("BulkWalkAll(%s) = %d rows, %v; want %d", tc.root, len(rows), err, tc.want)
+		}
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("expected one backend port read, got %d", reads.Load())
 	}
 }
 

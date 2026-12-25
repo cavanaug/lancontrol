@@ -189,7 +189,7 @@ func (i identityData) qualify() error {
 
 func (i identityData) macAddress() net.HardwareAddr {
 	if len(i.MAC) == 1 {
-		if mac, err := net.ParseMAC(i.MAC[0]); err == nil && len(mac) == 6 {
+		if mac, err := net.ParseMAC(i.MAC[0]); err == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00" {
 			return mac
 		}
 	}
@@ -211,7 +211,7 @@ func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 	if len(summary.Description) == 1 {
 		info.Description = summary.Description[0]
 	}
-	if mac := summary.macAddress(); mac != nil && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00" {
+	if mac := summary.macAddress(); mac != nil {
 		info.BaseMAC = mac.String()
 	}
 	return info, nil

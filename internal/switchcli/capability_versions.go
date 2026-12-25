@@ -182,6 +182,7 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 			"Configure system contact", "Configure per-port PoE settings", "Configure mirror sessions",
 			"Enable/disable global loop detection", "Configure port channels",
 			"Preview management IPv4 changes", ipv4WriteCapability, rebootCapability, cableTestCapability, installCapability,
+			copyRunningConfigCommand,
 		}},
 	},
 	{Brand: "Grandstream", Model: "GWN7721P", Hardware: "V1.1A", Firmware: "1.0.7.128", Boot: "1.0.23"}: {
@@ -202,6 +203,7 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 			"Configure system contact", "Configure per-port PoE settings", "Configure mirror sessions",
 			"Enable/disable global loop detection", "Configure port channels",
 			"Preview management IPv4 changes", ipv4WriteCapability, rebootCapability, cableTestCapability, installCapability,
+			copyRunningConfigCommand,
 		}},
 	},
 }
