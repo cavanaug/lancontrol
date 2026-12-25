@@ -119,7 +119,11 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 			conn.ChangeSet = d
 			conn.ConfigCopyWrites = switches.CopyVLAN
 		}
+		if d.serial != "" {
+			conn.ManagementWebWrite = d
+		}
 	}
+	conn.ManagementWebRead = d
 	if d.serial != "" && (!d.verifiedOnly || d.verifiedNTPWriter()) {
 		conn.NTPWrite = d
 	}

@@ -28,7 +28,7 @@ var profiles = []modelProfile{{
 		switches.FirmwareJumboFrames | switches.FirmwareLAGConfig | switches.FirmwareIGMPConfig |
 		switches.FirmwareLoopConfig | switches.FirmwareStartupSave | switches.FirmwareReboot,
 	firmwareLimitations: switches.FirmwareLLDP | switches.FirmwareLLDPLocal | switches.FirmwareLLDPConfig |
-		switches.FirmwareCableTest | switches.FirmwareSyslog,
+		switches.FirmwareCableTest | switches.FirmwareSyslog | switches.FirmwareWebIdleTimeout,
 	services: func(d *Device) switches.Services {
 		return switches.Services{
 			VLAN: d, PortVLAN: d, VLANEdit: d, PortEdit: d,

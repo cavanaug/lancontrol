@@ -96,7 +96,7 @@ func newFixture() *gwnFixture {
 	f := &gwnFixture{
 		productName:    "GWN7721P",
 		hwVer:          "V1.1A",
-		sysVer:         "1.0.7.128",
+		sysVer:         "1.0.7.129",
 		bootVer:        "1.0.23",
 		mac:            "02:00:00:77:21:01",
 		serial:         "FIXTURE001",
@@ -1354,23 +1354,23 @@ func TestFirmwarePrepareAndDeploy(t *testing.T) {
 	ctx := t.Context()
 
 	// Same-version image returns nil plan (up_to_date) without uploading.
-	sameImg := makeFixtureGWNImage("1.0.7.128", []byte("payload-128"))
+	sameImg := makeFixtureGWNImage("1.0.7.129", []byte("payload-129"))
 	plan, err := conn.FirmwareUpgrade.PrepareFirmware(ctx, switches.FirmwareFile, true, &readWriteSeekerBuffer{bytes.NewReader(sameImg)})
 	if err != nil || plan != nil {
 		t.Fatalf("same-version PrepareFirmware = %+v, %v; want nil, nil", plan, err)
 	}
 
 	// Corrupt CRC32 rejected cleanly.
-	badImg := makeFixtureGWNImage("1.0.7.129", []byte("payload-129"))
+	badImg := makeFixtureGWNImage("1.0.7.130", []byte("payload-130"))
 	badImg[len(badImg)-1] ^= 0xff
 	if _, err := conn.FirmwareUpgrade.PrepareFirmware(ctx, switches.FirmwareFile, true, &readWriteSeekerBuffer{bytes.NewReader(badImg)}); !errors.Is(err, switches.ErrInvalidRequest) {
 		t.Fatalf("corrupt CRC PrepareFirmware = %v, want ErrInvalidRequest", err)
 	}
 
-	// Valid 1.0.7.129 image prepares cleanly without writing to the switch.
-	img129 := makeFixtureGWNImage("1.0.7.129", []byte("payload-129-valid"))
+	// Valid 1.0.7.130 image prepares cleanly without writing to the switch.
+	img129 := makeFixtureGWNImage("1.0.7.130", []byte("payload-130-valid"))
 	plan, err = conn.FirmwareUpgrade.PrepareFirmware(ctx, switches.FirmwareFile, true, &readWriteSeekerBuffer{bytes.NewReader(img129)})
-	if err != nil || plan == nil || plan.TargetBuild != "1.0.7.129" || plan.CurrentBuild != "1.0.7.128" || f.writes != 0 {
+	if err != nil || plan == nil || plan.TargetBuild != "1.0.7.130" || plan.CurrentBuild != "1.0.7.129" || f.writes != 0 {
 		t.Fatalf("valid PrepareFirmware = %+v, err=%v, writes=%d", plan, err, f.writes)
 	}
 

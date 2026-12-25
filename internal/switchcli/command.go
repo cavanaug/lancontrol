@@ -336,6 +336,9 @@ func parseCommandMutation(words []string) (switches.Mutation, error) {
 	if request, handled, err := parseSyslogCommand(words); handled {
 		return request, err
 	}
+	if request, handled, err := parseManagementWebCommand(words); handled {
+		return request, err
+	}
 	if request, handled, err := parseNTPCommand(words); handled {
 		return request, err
 	}

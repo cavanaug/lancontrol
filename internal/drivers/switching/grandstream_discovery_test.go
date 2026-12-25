@@ -37,7 +37,7 @@ func TestOpenDispatchesGrandstreamWhenOtherProbesReturn400(t *testing.T) {
 				}
 				write(map[string]any{
 					"devName": "GWN7721P", "macAddr": "02:00:00:77:21:99",
-					"hwVer": "V1.1A", "sysVer": "1.0.7.128", "bootVer": "1.0.23",
+					"hwVer": "V1.1A", "sysVer": "1.0.7.129", "bootVer": "1.0.23",
 					"sysObjID": "1.3.6.1.4.1.42397", "upTime": 42,
 				})
 				return
@@ -85,7 +85,7 @@ func TestOpenDispatchesGrandstreamWhenOtherProbesReturn400(t *testing.T) {
 		t.Fatalf("Open Grandstream fixture: %v", err)
 	}
 	id := conn.Identity()
-	if conn.Family != "Grandstream GWN772x" || id.Brand != "Grandstream" || id.Model != "GWN7721P" || id.Hardware != "V1.1A" || id.Firmware != "1.0.7.128" {
+	if conn.Family != "Grandstream GWN772x" || id.Brand != "Grandstream" || id.Model != "GWN7721P" || id.Hardware != "V1.1A" || id.Firmware != "1.0.7.129" {
 		t.Fatalf("unexpected connection family=%q id=%+v", conn.Family, id)
 	}
 	conn.Close()

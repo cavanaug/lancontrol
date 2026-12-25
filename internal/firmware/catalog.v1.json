@@ -165,11 +165,11 @@
       "vendor": "Grandstream",
       "model": "GWN7721P",
       "hardware": "V1.1A",
-      "qualified_firmware": "1.0.7.128",
+      "qualified_firmware": "1.0.7.129",
       "latest_vendor_release": {
         "version": "1.0.7.129",
         "source": "https://www.grandstream.com/support/firmware",
-        "checked_on": "2026-12-24"
+        "checked_on": "2026-12-25"
       }
     },
     {

@@ -1,6 +1,6 @@
 # 0020: Grandstream GWN772x Layer 2 Lite web family
 
-Status: Implemented for `GWN7721P` (`V1.1A`, firmware `1.0.7.128`; upgraded live from `1.0.7.105` via `switchctl`).
+Status: Implemented for `GWN7721P` (`V1.1A`, qualified on firmware `1.0.7.129` and `1.0.7.128`; upgraded live `1.0.7.105` → `1.0.7.128` → `1.0.7.129` via `switchctl`).
 
 ## Context
 
@@ -22,9 +22,11 @@ switch family:
 - **Authentication and session:** `POST /set.cgi?cmd=login` accepts
   `{"username": user, "password": sha256_hex(user + ":" + nonce + ":" + password)}`
   and returns a bearer token sent in the `Authorization` header. The switch
-  enforces a single concurrent admin session (`errorCode: 3`), so the driver
-  serializes local sessions per endpoint and calls `POST /set.cgi?cmd=logout`
-  on `Close()` and error paths.
+  enforces a single concurrent admin session (`errorCode: 3`, without kicking
+  the active session) with a fixed 60-second (1-minute) idle timeout. The
+  driver calls `POST /set.cgi?cmd=logout` on `Close()` and error paths,
+  implements `switches.SessionRenewal` for transparent shell re-authentication
+  after idle expiry, and takes a per-device `apply` flock only during writes.
 - **Identity and layout:** `get_sysinfo` reports `hwVer`, `sysVer`, `bootVer`,
   `devPN`, `devSN`, `macAddr`, and `sysObjID`; `get_port_basic` reports exact
   1-based port IDs and port media types (`1` = 2.5GE, `3` = 10G SFP+). Port

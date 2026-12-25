@@ -36,6 +36,21 @@ var profiles = []profile{
 		brand:           "Grandstream",
 		model:           "GWN7721P",
 		hardware:        "V1.1A",
+		firmware:        "1.0.7.129",
+		portCount:       10,
+		copperPorts:     8,
+		copperType:      1, // 2.5GE
+		sfpType:         3, // 10G SFP+
+		poePorts:        8,
+		poeBudgetWatts:  130,
+		maxPoEPortWatts: 30,
+		lagSlots:        5,
+		cfgFileIsSaved:  false, // 1.0.7.128+ changed get_cfgfile to export running config.
+	},
+	{
+		brand:           "Grandstream",
+		model:           "GWN7721P",
+		hardware:        "V1.1A",
 		firmware:        "1.0.7.128",
 		portCount:       10,
 		copperPorts:     8,

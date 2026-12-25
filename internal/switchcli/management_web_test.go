@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cavanaug/switchctl/internal/changeset"
 	"github.com/cavanaug/switchctl/internal/switches"
 )
 
@@ -136,5 +139,128 @@ func TestManagementWebShellRunningConfigAndSession(t *testing.T) {
 	if !strings.Contains(out.String(), "! Web management idle timeout is fixed at 1 minute") ||
 		strings.Contains(out.String(), "\nmanagement web idle-timeout") {
 		t.Fatalf("unexpected fixed-timeout running-config:\n%s", out.String())
+	}
+}
+
+type stubWebChangeSetDriver struct {
+	stubManagementWebDriver
+	writes int
+}
+
+func (s *stubWebChangeSetDriver) PreviewChangeSet(_ context.Context, ops []changeset.Operation[switches.Mutation]) (changeset.Preview, error) {
+	steps := make([]changeset.Step, len(ops))
+	for i, op := range ops {
+		if op.Mutation.Resource != "management_web" || op.Mutation.ManagementWeb == nil || op.Mutation.ManagementWeb.IdleTimeoutMinutes == nil {
+			return changeset.Preview{}, switches.ErrUnsupported
+		}
+		want := *op.Mutation.ManagementWeb.IdleTimeoutMinutes
+		if err := validateManagementWebTarget(s.cfg, want); err != nil {
+			return changeset.Preview{}, err
+		}
+		after := op.Mutation.ManagementWeb.Overlay(s.cfg)
+		status := "unchanged"
+		if after != s.cfg {
+			status = "planned"
+		}
+		steps[i] = changeset.Step{Step: op.Step, Status: status, Before: s.cfg, After: after}
+	}
+	return changeset.Preview{Baseline: s.cfg, Steps: steps}, nil
+}
+
+func (s *stubWebChangeSetDriver) CommitChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation], preview *changeset.Preview) (changeset.Result, error) {
+	if preview == nil || preview.Baseline != s.cfg {
+		return changeset.Result{}, switches.ErrConflict
+	}
+	steps := make([]changeset.Step, len(ops))
+	attempted := false
+	for i, op := range ops {
+		res, err := s.MutateManagementWeb(ctx, *op.Mutation.ManagementWeb, true)
+		if err != nil {
+			return changeset.Result{Attempted: attempted}, err
+		}
+		status := "unchanged"
+		if res.Changed {
+			s.writes++
+			attempted = true
+			status = "verified"
+		}
+		steps[i] = changeset.Step{Step: op.Step, Status: status, Before: res.Before, After: res.After}
+	}
+	return changeset.Result{Steps: steps, Attempted: attempted}, nil
+}
+
+func TestManagementWebConfigCopyRoundTrip(t *testing.T) {
+	ctx := t.Context()
+
+	// 1. Export show running-config from source baseline (timeout=20).
+	src := &stubWebChangeSetDriver{
+		stubManagementWebDriver: stubManagementWebDriver{
+			id:  switches.Identity{Brand: "TRENDnet", Model: "TEG-3102WS", Hardware: "v1.0R", Firmware: "v1.00.16"},
+			cfg: switches.ManagementWeb{IdleTimeoutMinutes: 20, MinIdleTimeoutMinutes: 1, MaxIdleTimeoutMinutes: 10000, DisableSupported: true},
+		},
+	}
+	var exported bytes.Buffer
+	srcConsole := console{
+		out: &exported,
+		device: &switches.Connection{
+			Session: src,
+			Services: switches.Services{
+				ManagementWebRead:      src,
+				ManagementWebWrite:     src,
+				ChangeSet:              src,
+				ManagementWebChangeSet: true,
+			},
+		},
+	}
+	if err := srcConsole.execute(ctx, strings.Fields("show running-config")); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(t.TempDir(), "running.cfg")
+	if err := os.WriteFile(cfgFile, exported.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Preview and apply against a DIFFERENT exact-profile baseline (timeout=5).
+	dst := &stubWebChangeSetDriver{
+		stubManagementWebDriver: stubManagementWebDriver{
+			id:  src.id,
+			cfg: switches.ManagementWeb{IdleTimeoutMinutes: 5, MinIdleTimeoutMinutes: 1, MaxIdleTimeoutMinutes: 10000, DisableSupported: true},
+		},
+	}
+	var out bytes.Buffer
+	dstConsole := console{
+		out: &out,
+		device: &switches.Connection{
+			Session: dst,
+			Services: switches.Services{
+				ManagementWebRead:      dst,
+				ManagementWebWrite:     dst,
+				ChangeSet:              dst,
+				ManagementWebChangeSet: true,
+			},
+		},
+	}
+	if err := dstConsole.execute(ctx, []string{"copy", "client:" + cfgFile, "running-config", "--dry-run"}); err != nil {
+		t.Fatalf("dry-run copy failed: %v\n%s", err, out.String())
+	}
+	if dst.cfg.IdleTimeoutMinutes != 5 || dst.writes != 0 {
+		t.Fatalf("dry-run mutated target: timeout=%d writes=%d", dst.cfg.IdleTimeoutMinutes, dst.writes)
+	}
+
+	out.Reset()
+	if err := dstConsole.execute(ctx, []string{"copy", "client:" + cfgFile, "running-config", "--apply"}); err != nil {
+		t.Fatalf("apply copy failed: %v\n%s", err, out.String())
+	}
+	if dst.cfg.IdleTimeoutMinutes != 20 || dst.writes != 1 {
+		t.Fatalf("after apply: timeout=%d writes=%d, want 20 / 1", dst.cfg.IdleTimeoutMinutes, dst.writes)
+	}
+
+	// 3. Reapply the exact same file: must be a clean no-op (zero additional writes).
+	out.Reset()
+	if err := dstConsole.execute(ctx, []string{"copy", "client:" + cfgFile, "running-config", "--apply"}); err != nil {
+		t.Fatalf("noop reapply failed: %v\n%s", err, out.String())
+	}
+	if dst.writes != 1 {
+		t.Fatalf("reapply wrote %d times, want 1 (no-op)", dst.writes)
 	}
 }

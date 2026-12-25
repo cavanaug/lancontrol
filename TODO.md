@@ -114,13 +114,16 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 - [ ] Complete management/web session inactivity timeout coverage across the
   remaining registered switch drivers (`show management web`,
   `management web idle-timeout MINUTES`, `GET`/`PATCH /management/web`).
-  Fixture-qualified on TRENDnet RPC (`TEG-3284WS`, 3–60 min), TRENDnet REST
-  (`TEG-3102WS`, 0–10000 min), and OpenWrt LuCI (`GL-MT6000`, `sauth.sessiontime`);
-  confirmed `FW_Unsupported` on Grandstream GWN7721P (`V1.1A` / `1.0.7.128`) and
-  TP-Link Easy Smart (`TL-SG108E`). Remaining work: live-verify TRENDnet RPC,
-  TRENDnet REST, and OpenWrt writes on authorized hardware, and survey/implement
-  HRUI, NETGEAR (`netgear` / `netgearhtml`), TP-Link Easy Managed, TP-Link
-  JetStream, and TRENDnet EdgeSmart.
+  Live-read verified and fixture-write qualified on NETGEAR GS308T (`netgear`,
+  0–60 min), NETGEAR GS324T (`netgearhtml`, 0–60 min), TRENDnet RPC
+  (`TEG-3284WS`, 3–60 min), TRENDnet REST (`TEG-3102WS`, 0–10000 min), and
+  OpenWrt LuCI (`GL-MT6000`, `sauth.sessiontime`, atomic UCI write); confirmed
+  `FW_Unsupported` on Grandstream GWN7721P (`V1.1A` / `1.0.7.129`, fixed 1 min
+  read-only via `show management web`), SODOLA (`SL-SWTGW218AS` `V1.9`), and
+  TP-Link Easy Smart (`TL-SG108E`). Remaining work: live-verify writes on
+  authorized hardware for GS308T, GS324T, TRENDnet RPC/REST, and OpenWrt, and
+  survey TP-Link Easy Managed, TP-Link JetStream, and TRENDnet EdgeSmart when
+  exact stock UI evidence is available.
 
 ## Switch diagnostics and operations
 
@@ -206,9 +209,8 @@ record exact firmware limitations, and leave profiles with missing evidence open
   exact-stock evidence before adding other advanced setters. LLDP is absent
   on the SL-SWTGW218AS V1.1 / V1.9 stock surface; revisit only for another
   exact build or new evidence.
-- [ ] Grandstream GWN7721P (`V1.1A` / `1.0.7.128`): qualify PoE delivery with
-  a real powered device, populated SFP+ transceiver telemetry, and the
-  `1.0.7.129` firmware release.
+- [ ] Grandstream GWN7721P (`V1.1A` / `1.0.7.129`): qualify PoE delivery with
+  a real powered device and populated SFP+ transceiver telemetry.
 
 ## Wireless qualification
 

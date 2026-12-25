@@ -24,11 +24,12 @@ const (
 )
 
 type configCopyScope struct {
-	writes switches.ConfigCopyWrites
-	access bool
-	lldp   bool
-	syslog bool
-	trunk  bool
+	writes        switches.ConfigCopyWrites
+	access        bool
+	lldp          bool
+	syslog        bool
+	managementWeb bool
+	trunk         bool
 }
 
 type configCopyAssertion struct {
@@ -268,6 +269,8 @@ func (s configCopyScope) writable(request switches.Mutation) bool {
 		return s.syslog
 	case "lldp":
 		return s.lldp
+	case "management_web":
+		return s.managementWeb
 	default:
 		return false
 	}
@@ -322,6 +325,7 @@ func (c *console) copyRunningConfig(ctx context.Context, args []string) error {
 		scope.writes = c.device.ConfigCopyWrites
 		scope.lldp = c.device.LLDPChangeSet
 		scope.syslog = c.device.SyslogChangeSet
+		scope.managementWeb = c.device.ManagementWebChangeSet
 		scope.trunk = c.device.TrunkVLANChangeSet
 	}
 	ops, assertions, issues := compileConfigCopy(string(data), scope)

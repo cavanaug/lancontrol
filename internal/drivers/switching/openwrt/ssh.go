@@ -144,6 +144,9 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 			services.SyslogChangeSet = true
 		}
 		services.ManagementWebRead = d
+		if d.supportsManagementWebWrite(ctx) {
+			services.ManagementWebWrite = d
+		}
 		if d.localIP.IsValid() {
 			services.ManagementIPv6Read = d
 		}

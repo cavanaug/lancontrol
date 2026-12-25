@@ -115,13 +115,14 @@ VLAN names use the first nonempty `alias` from the selected bridge's UCI
 
 | Model | Hardware / Firmware | Connection | Features |
 | --- | --- | --- | --- |
-| GWN7721P | `V1.1A` / `1.0.7.128` (boot `1.0.23`) | Web, username and password (`--allow-http` over plain HTTP) | Read system info, inventory, VLANs/PVID, port status/counters/SFP presence, DHCP/static management IPv4, LAGs, PoE, LLDP config/neighbors, STP/RSTP/BPDU passthrough, loop detection, mirroring, IGMP/DHCP snooping, storm control, port QoS, jumbo frames, SNMP metadata, visual front panel, and native backup; live-verified system settings, port description/admin, PoE enable/priority, copper cable diagnostics, 802.1Q mode and VLAN writes, port mirroring, global loop detection, static LAG config, management IPv4 preview/apply, local firmware upgrade, and normal reboot |
+| GWN7721P | `V1.1A` / `1.0.7.129` (boot `1.0.23`; also supports `1.0.7.128`) | Web, username and password (`--allow-http` over plain HTTP) | Read system info, inventory, VLANs/PVID, port status/counters/SFP presence, DHCP/static management IPv4, fixed 1-minute web idle timeout (`show management web`), LAGs, PoE, LLDP config/neighbors, STP/RSTP/BPDU passthrough, loop detection, mirroring, IGMP/DHCP snooping, storm control, port QoS, jumbo frames, SNMP metadata, visual front panel, and native backup; live-verified system settings, port description/admin, PoE enable/priority, copper cable diagnostics, 802.1Q mode and VLAN writes, port mirroring, global loop detection, static LAG config, management IPv4 preview/apply, local firmware upgrade, and normal reboot |
 
-Hardware-tested on `GWN7721P` (`V1.1A`, qualified on `1.0.7.128`, boot
-`1.0.23`; upgraded live from `1.0.7.105` via `POST /firmware/prepare` and
-`POST /firmware/deploy --apply`), 8 × 2.5G PoE+ copper ports (`1`–`8`) and
-2 × 10G SFP+ ports (`9`–`10`). See [ADR 0020](adr/0020-grandstream-gwn772x-family.md)
-for the family boundary and safety evidence.
+Hardware-tested on `GWN7721P` (`V1.1A`, qualified on `1.0.7.129`, boot
+`1.0.23`; upgraded live `1.0.7.105` → `1.0.7.128` → `1.0.7.129` via
+`POST /firmware/prepare` and `POST /firmware/deploy --apply`), 8 × 2.5G PoE+
+copper ports (`1`–`8`) and 2 × 10G SFP+ ports (`9`–`10`). See
+[ADR 0020](adr/0020-grandstream-gwn772x-family.md) for the family boundary and
+safety evidence.
 
 Out of the box the switch runs in port-based VLAN mode (`VLANs()` returns an
 empty list while `PortVLANs()` reads `get_8021q_pvid`). Live hardware tests on
@@ -138,11 +139,12 @@ verification, and local firmware upgrade (`1.0.7.105` → `1.0.7.128` with
 off-device backup, `GWNX` CRC32 validation, native `fwupgrade_verify`, and
 post-boot verification). Native PoE `mode=3` (`FORCED_ON`) applies
 unnegotiated passive 52 V output, so `poe limit W watts` returns `unsupported`.
-Because `1.0.7.128` changed `get_cfgfile` to export running configuration
-rather than only saved flash configuration, `StartupConfigRead` and
-`StartupSave` are left unbound on `1.0.7.128`. Confirmed `FW_Unsupported` on
-`1.0.7.128`: NTP, remote syslog, Dynamic ARP Inspection, LACP, and dual-image
-boot selection.
+Because `1.0.7.128` and `1.0.7.129` changed `get_cfgfile` to export running
+configuration rather than only saved flash configuration, `StartupConfigRead`
+and `StartupSave` are left unbound on `1.0.7.128` and `1.0.7.129`. Confirmed
+`FW_Unsupported` on `1.0.7.129`: NTP, remote syslog, Dynamic ARP Inspection,
+LACP, dual-image boot selection, and configurable web idle timeout (fixed at
+1 minute / 60 seconds; read-only via `show management web`).
 
 ## NETGEAR
 

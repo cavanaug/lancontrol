@@ -103,6 +103,7 @@ type Services struct {
 	ChangeSet              changeset.Service[Mutation]
 	ConfigCopyWrites       ConfigCopyWrites
 	SyslogChangeSet        bool
+	ManagementWebChangeSet bool
 	AccessVLANChangeSet    changeset.Service[Mutation]
 	AccessVLANRead         AccessVLANReader
 	TrunkVLANRead          TrunkVLANReader
