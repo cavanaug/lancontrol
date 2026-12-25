@@ -250,3 +250,84 @@ func startupFixtureText(version string) string {
 		return header + "ip dhcp\n!\n" + vlanConfig + defaultPorts + "\n"
 	}
 }
+
+func TestGS308TNativeBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		exportText   string
+		verifiedOnly bool
+		wantErr      bool
+	}{
+		{name: "verified-only valid startup export", exportText: startupFixtureText("valid"), verifiedOnly: true},
+		{name: "default mode valid startup export", exportText: startupFixtureText("valid"), verifiedOnly: false},
+		{name: "rejects foreign chassis header", exportText: startupFixtureText("foreign"), verifiedOnly: true, wantErr: true},
+		{name: "rejects malformed file", exportText: startupFixtureText("malformed"), verifiedOnly: true, wantErr: true},
+		{name: "rejects empty body", exportText: startupFixtureText("empty-body"), verifiedOnly: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, err := rsa.GenerateKey(rand.Reader, 1024)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := base64.StdEncoding.EncodeToString([]byte("0123456789abcdefghijklmnopqrstuv10001" + key.N.Text(16)))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path + " " + r.URL.Query().Get("cmd") {
+				case "GET /cgi/get.cgi home_login":
+					fmt.Fprint(w, `{"data":{"model":"GS308T","title":"NETGEAR GS308T"}}`)
+				case "POST /cgi/set.cgi home_loginAuth":
+					fmt.Fprint(w, `{"authId":42}`)
+				case "POST /cgi/set.cgi home_loginStatus":
+					fmt.Fprintf(w, `{"data":{"status":"ok","firstLogin":false,"sess":%q}}`, session)
+				case "GET /cgi/get.cgi home_home":
+					fmt.Fprint(w, `{"data":{"model":"GS308T","sysSN":"FixtureSwitch","xsrf":"fixture-token","ports":[`)
+					for _, prefix := range []string{"g", "l"} {
+						for i := 1; i <= 8; i++ {
+							fmt.Fprintf(w, `{"port":"%s%d"},`, prefix, i)
+						}
+					}
+					fmt.Fprint(w, `{"port":"All"}]}}`)
+				case "GET /cgi/get.cgi sys_info":
+					fmt.Fprint(w, `{"data":{"txtVerModelName":"GS308T","txtSwVer":"1.0.5.12","txtBootVer":"1.0.0.1","sysSN":"FixtureSwitch","macAddr":"02:00:00:00:00:08"}}`)
+				case "POST /cgi/set.cgi file_http_export":
+					checkStartupWireForm(t, r, `{"_ds=1&fileType=1&xsrf=fixture-token&_de=1":{}}`)
+					fmt.Fprint(w, `{"status":"ok","filename":"../tmp/startup-config.cfg"}`)
+				case "GET /tmp/startup-config.cfg ":
+					fmt.Fprint(w, tc.exportText)
+				case "GET /cgi/get.cgi home_logout":
+					fmt.Fprint(w, `{"status":"ok"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			ctx := t.Context()
+			if tc.verifiedOnly {
+				ctx = webmgmt.WithVerifiedOnly(ctx)
+			}
+			conn, err := Connect(ctx, server.URL, true, func(bool) (string, string, error) {
+				return "", "fixture-password", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if conn.Backup == nil {
+				t.Fatal("GS308T Backup service not bound")
+			}
+			got, err := conn.Backup.NativeBackup(ctx)
+			if tc.wantErr {
+				if err == nil || len(got) != 0 {
+					t.Fatalf("NativeBackup = %d bytes, %v; want error", len(got), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NativeBackup failed: %v", err)
+			}
+			if string(got) != tc.exportText {
+				t.Fatalf("NativeBackup bytes mismatch: got %d bytes, want %d", len(got), len(tc.exportText))
+			}
+		})
+	}
+}

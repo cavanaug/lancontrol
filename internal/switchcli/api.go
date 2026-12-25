@@ -568,6 +568,7 @@ func reportAPIError(err error) *apiFailure {
 	var failure *apiFailure
 	var outdated *firmware.Outdated
 	var conflict *switches.ConflictError
+	var invalid *switches.InvalidRequestError
 	var ntpGuard *switches.NTPGuard
 	var unavailableWriter *switches.WriteUnavailableError
 	switch {
@@ -585,6 +586,8 @@ func reportAPIError(err error) *apiFailure {
 			code = "unsupported"
 		}
 		return &apiFailure{Code: code, Reason: ntpGuard.Reason, Message: ntpGuard.Message}
+	case errors.As(err, &invalid):
+		return &apiFailure{Code: "invalid_request", Reason: invalid.Reason, Message: invalid.Message}
 	case errors.Is(err, switchclient.ErrInvalidRequest):
 		return invalidAPI("invalid host, credentials configuration, or resource fields")
 	case errors.Is(err, switchclient.ErrNotFound):

@@ -137,6 +137,9 @@ func (d *device) WritableSystemSettings() switches.SystemSetting {
 	if d.systemSettingsWrite {
 		return systemSettingsFields
 	}
+	if d.systemContactWrite {
+		return switches.SystemContact
+	}
 	return 0
 }
 
@@ -144,11 +147,18 @@ var systemNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,255}$`)
 var systemTextPattern = regexp.MustCompile(`^[A-Za-z0-9 _-]{0,255}$`)
 
 func (d *device) MutateSystemSettings(ctx context.Context, intent switches.SystemSettingsIntent, apply bool) (switches.Result, error) {
-	if !d.systemSettingsWrite || webmgmt.VerifiedOnly(ctx) {
+	allowed := d.WritableSystemSettings()
+	if webmgmt.VerifiedOnly(ctx) {
+		allowed &= switches.SystemContact
+	}
+	if allowed == 0 {
 		return switches.Result{}, switches.ErrUnsupported
 	}
 	if err := intent.Validate(); err != nil {
 		return switches.Result{}, err
+	}
+	if intent.Fields()&^allowed != 0 {
+		return switches.Result{}, switches.ErrUnsupported
 	}
 	if apply {
 		lock, err := lockApply(d.mac)
@@ -187,7 +197,14 @@ func (d *device) MutateSystemSettings(ctx context.Context, intent switches.Syste
 			continue
 		}
 		if !field.pattern.MatchString(*field.proposed) {
-			return switches.Result{}, fmt.Errorf("%w: invalid TRENDnet system %s", switches.ErrInvalidRequest, field.label)
+			msg := fmt.Sprintf("TRENDnet system %s must be 0-255 characters using only letters, digits, spaces, underscores, or hyphens.", field.label)
+			if field.label == "name" {
+				msg = "TRENDnet system name must be 1-255 characters using only letters, digits, or hyphens."
+			}
+			return switches.Result{}, &switches.InvalidRequestError{
+				Reason:  switches.InvalidSystemSettings,
+				Message: msg,
+			}
 		}
 		if *field.proposed == *field.current {
 			continue

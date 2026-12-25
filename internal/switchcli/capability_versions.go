@@ -76,7 +76,7 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 		{"v0.4.6", []string{"show boot-config", "boot system {image1:|image2:}"}},
 		{"v0.4.7", []string{ipv4WriteCapability}},
 		{"v0.4.9", []string{showNTPCommand, showNTPStatusCommand, ntpSessionCapability, saveCapability, rebootCapability}},
-		{"", []string{"show monitor session", "Configure mirror sessions", cableTestCapability, "Enable/disable global loop detection"}},
+		{"", []string{"export config PATH", "show monitor session", "Configure mirror sessions", cableTestCapability, "Enable/disable global loop detection"}},
 	},
 	{Brand: "NETGEAR", Model: "GS324T", Hardware: "not reported", Firmware: "1.0.0.43", Boot: "B1.0.0.5"}: {
 		{"v0.2.1", []string{

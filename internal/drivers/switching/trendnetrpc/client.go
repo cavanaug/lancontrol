@@ -172,7 +172,7 @@ func Discover(ctx context.Context, host string, allowHTTP bool, credentials func
 			info.MirroringWrite = s.supportsStockMaintenance() && !c.verifiedOnly && mirrorUI
 			info.CableTest = s.supportsStockMaintenance() && !c.verifiedOnly && bytes.Contains(page, []byte(s.cableTestUI()))
 			info.SyslogRead = s.dualBoot && bytes.Contains(page, []byte(syslogSettingsChunk))
-			systemSettingsWrite = !c.verifiedOnly && s.checkSystemSettingsUI(ctx, page) == nil
+			systemSettingsWrite = s.checkSystemSettingsUI(ctx, page) == nil
 			if bytes.Contains(page, []byte(webTimeoutChunk)) {
 				info.ManagementWebRead = true
 				managementWebWrite = s.checkManagementWebUI(ctx, page) == nil

@@ -181,45 +181,81 @@ func (d *device) confirmRunningDHCP(ctx context.Context) error {
 	return nil
 }
 
+// NativeBackup downloads and validates the switch's saved startup configuration
+// file (/tmp/startup-config.cfg via file_http_export fileType=1). It exports
+// saved startup state, not unsaved running changes.
+func (d *device) NativeBackup(ctx context.Context) ([]byte, error) {
+	if !d.startupSaveAvailable() {
+		return nil, switches.ErrUnsupported
+	}
+	token, unlock, err := d.beginConfigurationSession(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	identity, err := d.readStartupIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := d.downloadStartupConfigRaw(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := decodeStartupConfig(data, identity); err != nil {
+		clear(data)
+		return nil, err
+	}
+	return data, nil
+}
+
 func (d *device) readStartupConfig(ctx context.Context, token string, identity nativeSystemInfo) (startupConfig, error) {
+	data, err := d.downloadStartupConfigRaw(ctx, token)
+	if err != nil {
+		return startupConfig{}, err
+	}
+	defer clear(data)
+	return decodeStartupConfig(data, identity)
+}
+
+func (d *device) downloadStartupConfigRaw(ctx context.Context, token string) ([]byte, error) {
 	if !validFormToken(token) {
-		return startupConfig{}, errors.New("NETGEAR did not issue a startup export token")
+		return nil, errors.New("NETGEAR did not issue a startup export token")
 	}
 	var reply struct{ Status, Filename string }
 	if err := d.postForm(ctx, "file_http_export", "fileType=1", token, &reply); err != nil {
-		return startupConfig{}, err
+		return nil, err
 	}
 	if reply.Status != "ok" {
-		return startupConfig{}, errors.New("NETGEAR rejected the startup text export")
+		return nil, errors.New("NETGEAR rejected the startup text export")
 	}
 	filename, err := url.Parse(reply.Filename)
 	if err != nil || filename.IsAbs() || filename.Host != "" || filename.User != nil ||
 		filename.RawPath != "" || filename.RawQuery != "" || filename.ForceQuery || filename.Fragment != "" {
-		return startupConfig{}, errors.New("invalid NETGEAR startup export location")
+		return nil, errors.New("invalid NETGEAR startup export location")
 	}
 	// Resolve relative paths the same way as the stock HTTP File Export page.
 	page := d.origin.ResolveReference(&url.URL{Path: "/html/maintain_export_http.html"})
 	endpoint := page.ResolveReference(filename)
 	if endpoint.Path != "/tmp/startup-config.cfg" {
-		return startupConfig{}, errors.New("unexpected NETGEAR startup export location")
+		return nil, errors.New("unexpected NETGEAR startup export location")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return startupConfig{}, errors.New("could not create NETGEAR startup download request")
+		return nil, errors.New("could not create NETGEAR startup download request")
 	}
 	request.Header.Set("Cache-Control", "no-cache")
 	response, err := d.client.Do(request)
 	if err != nil {
-		return startupConfig{}, errors.New("NETGEAR startup download failed")
+		return nil, errors.New("NETGEAR startup download failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return startupConfig{}, errors.New("NETGEAR startup download did not return a configuration")
+		return nil, errors.New("NETGEAR startup download did not return a configuration")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBody+1))
-	defer clear(data)
 	if err != nil || len(data) > maxBody {
-		return startupConfig{}, errors.New("NETGEAR startup download was incomplete")
+		clear(data)
+		return nil, errors.New("NETGEAR startup download was incomplete")
 	}
-	return decodeStartupConfig(data, identity)
+	return data, nil
 }

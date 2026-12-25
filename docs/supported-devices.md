@@ -150,7 +150,7 @@ LACP, dual-image boot selection, and configurable web idle timeout (fixed at
 
 | Model | Firmware | Connection | Features |
 | --- | --- | --- | --- |
-| GS308T | `1.0.5.12` | Web, password only | [VLAN and port changes](automation.md#netgear-vlan-and-interface-writes), SSH/Telnet listener settings, qualified DHCP/static IPv4 transitions, and diagnostics |
+| GS308T | `1.0.5.12` | Web, password only | [VLAN and port changes](automation.md#netgear-vlan-and-interface-writes), SSH/Telnet listener settings, qualified DHCP/static IPv4 transitions, saved-startup native backup (`export config PATH`), and diagnostics |
 | GS324T | `1.0.0.43` | Web, password only | [VLAN and port changes](automation.md#netgear-gs324t-vlan-and-interface-writes), same-subnet static IPv4 changes, DNS reads, and diagnostics |
 
 Web diagnostics on both models include link state, negotiated speed, counters,

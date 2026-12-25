@@ -38,6 +38,7 @@ type device struct {
 	trafficCounters     bool
 	layer2DraftWrites   bool
 	systemSettingsWrite bool
+	systemContactWrite  bool
 	rebootAvailable     bool
 	mac                 string
 	serial              string
@@ -127,9 +128,8 @@ func (d *device) open(ctx context.Context, credentials switches.Credentials, can
 				services.ManagementWebRead = d
 				if d.mac != "" {
 					services.ManagementWebWrite = d
-				}
-				d.systemSettingsWrite = d.mac != "" && !webmgmt.VerifiedOnly(ctx)
-				if d.systemSettingsWrite {
+					d.systemSettingsWrite = !webmgmt.VerifiedOnly(ctx)
+					d.systemContactWrite = true
 					services.SystemSettingsWrite = d
 				}
 				d.rebootAvailable = d.canReboot(info)

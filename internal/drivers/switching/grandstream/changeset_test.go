@@ -339,8 +339,9 @@ func TestChangeSetStalePreviewAndBaselines(t *testing.T) {
 		conn := connectChangeSetFixture(t, f)
 
 		name := "Guest"
+		tagged := []string{"1"}
 		ops := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 		}
 		preview, err := conn.ChangeSet.PreviewChangeSet(ctx, ops)
 		if err != nil {
@@ -364,11 +365,12 @@ func TestChangeSetStalePreviewAndBaselines(t *testing.T) {
 		conn := connectChangeSetFixture(t, f)
 
 		nameA, nameB := "Guest", "IoT"
+		tagged := []string{"1"}
 		opsA := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &nameA}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &nameA, Tagged: &tagged}}},
 		}
 		opsB := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &nameB}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &nameB, Tagged: &tagged}}},
 		}
 		preview, err := conn.ChangeSet.PreviewChangeSet(ctx, opsA)
 		if err != nil {
@@ -389,8 +391,9 @@ func TestChangeSetStalePreviewAndBaselines(t *testing.T) {
 		conn2 := connectChangeSetFixture(t, f2)
 
 		name := "Guest"
+		tagged := []string{"1"}
 		ops := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 		}
 		preview, err := conn1.ChangeSet.PreviewChangeSet(ctx, ops)
 		if err != nil {
@@ -408,8 +411,9 @@ func TestChangeSetStalePreviewAndBaselines(t *testing.T) {
 		conn := connectChangeSetFixture(t, f)
 
 		name := "Guest"
+		tagged := []string{"1"}
 		ops := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 		}
 		preview, err := conn.ChangeSet.PreviewChangeSet(ctx, ops)
 		if err != nil {
@@ -529,9 +533,10 @@ func TestChangeSetGuards(t *testing.T) {
 			t.Fatalf("tag all ports in VLAN 1: err=%v, want ErrConflict", err)
 		}
 
-		// Remove sole active uplink port 8 from admin VLAN 10.
+		// Remove sole active uplink port 8 from admin VLAN 10 while leaving another member port.
+		otherPort := []string{"1"}
 		res, err = conn.ChangeSet.CommitChangeSet(ctx, []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "update", VLAN: &switches.VLANIntent{ID: 10, Tagged: &empty, Untagged: &empty}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "update", VLAN: &switches.VLANIntent{ID: 10, Tagged: &otherPort, Untagged: &empty}}},
 		}, nil)
 		ce = nil
 		if !errors.As(err, &ce) || ce.Reason != switches.ConflictProtectedPort || res.Attempted || f.writes != 0 {
@@ -673,8 +678,9 @@ func TestChangeSetGuardedCommit(t *testing.T) {
 	ctx := t.Context()
 
 	name := "Guest"
+	tagged := []string{"1"}
 	ops := []changeset.Operation[switches.Mutation]{
-		{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+		{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 	}
 	preview, err := guarded.PreviewChangeSet(ctx, ops)
 	if err != nil {
@@ -712,8 +718,9 @@ func TestChangeSetUncertainOutcomes(t *testing.T) {
 		f.mu.Unlock()
 
 		name := "Guest"
+		tagged := []string{"1"}
 		ops := []changeset.Operation[switches.Mutation]{
-			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+			{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 		}
 		res, err := conn.ChangeSet.CommitChangeSet(ctx, ops, nil)
 		if !errors.Is(err, switches.ErrApplyUncertain) || !res.Attempted || res.Steps[0].Status != "uncertain" {
@@ -794,11 +801,54 @@ func TestChangeSetApplyLockConflict(t *testing.T) {
 	defer lock.Close()
 
 	name := "Guest"
+	tagged := []string{"1"}
 	ops := []changeset.Operation[switches.Mutation]{
-		{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name}}},
+		{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 40, Name: &name, Tagged: &tagged}}},
 	}
 	res, err := conn.ChangeSet.CommitChangeSet(t.Context(), ops, nil)
 	if !errors.Is(err, switches.ErrConflict) || res.Attempted || f.writes != 0 {
 		t.Fatalf("locked commit = %+v, err=%v, writes=%d", res, err, f.writes)
+	}
+}
+
+func TestEmptyVLANRejectedBeforeApply(t *testing.T) {
+	f := newFixture()
+	f.enableDot1QWithDefaultVLAN()
+	conn := connectChangeSetFixture(t, f)
+	ctx := t.Context()
+
+	name := "MGMT"
+	empty := []string{}
+	intent := switches.VLANIntent{ID: 10, Name: &name, Tagged: &empty}
+
+	checkInvalid := func(label string, err error) {
+		t.Helper()
+		var invalid *switches.InvalidRequestError
+		if !errors.As(err, &invalid) || invalid.Reason != switches.InvalidVLANMemberRequired {
+			t.Fatalf("%s: got err=%v, want InvalidRequestError(%q)", label, err, switches.InvalidVLANMemberRequired)
+		}
+	}
+
+	// Single-resource preview and apply must both reject empty VLAN creation with zero writes.
+	_, err := conn.VLANWrite.Mutate(ctx, switches.Mutation{Resource: "vlan", Action: "create", VLAN: &intent}, false)
+	checkInvalid("Mutate preview create empty", err)
+	_, err = conn.VLANWrite.Mutate(ctx, switches.Mutation{Resource: "vlan", Action: "create", VLAN: &intent}, true)
+	checkInvalid("Mutate apply create empty", err)
+
+	// Editing an existing VLAN down to zero members must also be rejected before apply.
+	editIntent := switches.VLANIntent{ID: 1, Tagged: &empty, Untagged: &empty}
+	_, err = conn.VLANWrite.Mutate(ctx, switches.Mutation{Resource: "vlan", Action: "update", VLAN: &editIntent}, false)
+	checkInvalid("Mutate preview update empty", err)
+
+	// ChangeSet preview and commit must reject empty VLAN creation with zero writes.
+	ops := []changeset.Operation[switches.Mutation]{
+		{Step: 1, Mutation: switches.Mutation{Resource: "vlan", Action: "create", VLAN: &intent}},
+	}
+	_, err = conn.ChangeSet.PreviewChangeSet(ctx, ops)
+	checkInvalid("PreviewChangeSet create empty", err)
+	res, err := conn.ChangeSet.CommitChangeSet(ctx, ops, nil)
+	checkInvalid("CommitChangeSet create empty", err)
+	if res.Attempted || f.writes != 0 {
+		t.Fatalf("empty VLAN rejection wrote to switch: attempted=%v writes=%d", res.Attempted, f.writes)
 	}
 }

@@ -28,6 +28,23 @@ type ConflictError struct {
 func (e *ConflictError) Error() string { return fmt.Sprintf("%s: %s", ErrConflict, e.Message) }
 func (e *ConflictError) Unwrap() error { return ErrConflict }
 
+// InvalidRequestError carries a known validation reason and safe message
+// without exposing native device errors through the API.
+type InvalidRequestError struct {
+	Reason  string
+	Message string
+}
+
+func (e *InvalidRequestError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrInvalidRequest, e.Message)
+}
+func (e *InvalidRequestError) Unwrap() error { return ErrInvalidRequest }
+
+const (
+	InvalidVLANMemberRequired = "vlan_member_required"
+	InvalidSystemSettings     = "invalid_system_settings"
+)
+
 // WriteUnavailableError distinguishes an absent writer from a known writer
 // that cannot be used on the connected profile.
 type WriteUnavailableError struct {

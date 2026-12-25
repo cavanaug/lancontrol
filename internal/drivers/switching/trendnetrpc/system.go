@@ -93,21 +93,34 @@ func (s *session) checkSystemSettingsUI(ctx context.Context, page []byte) error 
 }
 
 func (c *Client) WritableSystemSettings() switches.SystemSetting {
-	if c.verifiedOnly || c.systemSettingsMAC == "" {
+	if c.systemSettingsMAC == "" {
 		return 0
+	}
+	if c.verifiedOnly {
+		return switches.SystemContact
 	}
 	return systemSettingsFields
 }
 
 func (c *Client) MutateSystemSettings(ctx context.Context, intent switches.SystemSettingsIntent, apply bool) (switches.Result, error) {
-	if c.WritableSystemSettings() == 0 || webmgmt.VerifiedOnly(ctx) {
+	allowed := c.WritableSystemSettings()
+	if webmgmt.VerifiedOnly(ctx) {
+		allowed &= switches.SystemContact
+	}
+	if allowed == 0 {
 		return switches.Result{}, ErrUnsupportedProfile
 	}
 	if err := intent.Validate(); err != nil {
 		return switches.Result{}, err
 	}
+	if intent.Fields()&^allowed != 0 {
+		return switches.Result{}, ErrUnsupportedProfile
+	}
 	if !validSystemSettings(intent.SystemSettings) {
-		return switches.Result{}, fmt.Errorf("%w: TRENDnet system name, location, and contact allow 15, 30, and 30 printable ASCII characters", ErrInvalidIntent)
+		return switches.Result{}, &switches.InvalidRequestError{
+			Reason:  switches.InvalidSystemSettings,
+			Message: "TRENDnet system name, location, and contact allow 15, 30, and 30 printable ASCII characters.",
+		}
 	}
 	var result switches.Result
 	err := c.withWriteSession(ctx, apply, func(s *session) error {

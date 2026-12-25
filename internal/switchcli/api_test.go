@@ -1605,3 +1605,19 @@ func (s *apiTRENDnet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+func TestAPIReportInvalidRequestReason(t *testing.T) {
+	typed := &switches.InvalidRequestError{
+		Reason:  switches.InvalidVLANMemberRequired,
+		Message: "Grandstream 802.1Q VLANs require at least one tagged or untagged member port.",
+	}
+	got := reportAPIError(typed)
+	if got.Code != "invalid_request" || got.Reason != switches.InvalidVLANMemberRequired || got.Message != typed.Message {
+		t.Fatalf("reportAPIError(InvalidRequestError) = %+v, want code=invalid_request reason=%q message=%q", got, typed.Reason, typed.Message)
+	}
+
+	generic := reportAPIError(switches.ErrInvalidRequest)
+	if generic.Code != "invalid_request" || generic.Reason != "" {
+		t.Fatalf("reportAPIError(ErrInvalidRequest) = %+v, want generic invalid_request without reason", generic)
+	}
+}

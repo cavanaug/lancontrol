@@ -263,7 +263,10 @@ func (s writeState) planVLAN(action string, intent switches.VLANIntent) ([]write
 			return nil, nil
 		}
 		if after.id != 1 && (after.tagged|after.untagged) == 0 {
-			return nil, fmt.Errorf("%w: a TP-Link VLAN must have at least one member port", switches.ErrInvalidRequest)
+			return nil, &switches.InvalidRequestError{
+				Reason:  switches.InvalidVLANMemberRequired,
+				Message: "TP-Link 802.1Q VLANs require at least one tagged or untagged member port.",
+			}
 		}
 		if after.name != "" && !vlanName.MatchString(after.name) {
 			return nil, fmt.Errorf("%w: existing TP-Link VLAN name cannot be preserved by the write form", switches.ErrConflict)

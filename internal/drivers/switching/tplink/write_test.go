@@ -531,3 +531,18 @@ func (f *writeFixture) mutate(t *testing.T, request switches.Mutation, changed b
 	}
 	return result
 }
+
+func TestEmptyVLANReturnsTypedInvalidRequestReason(t *testing.T) {
+	f := newWriteFixture(t)
+	name := "MGMT"
+	empty := []string{}
+	_, err := f.connection.VLANWrite.Mutate(context.Background(), switches.Mutation{
+		Resource: "vlan",
+		Action:   "create",
+		VLAN:     &switches.VLANIntent{ID: 10, Name: &name, Tagged: &empty},
+	}, false)
+	var invalid *switches.InvalidRequestError
+	if !errors.As(err, &invalid) || invalid.Reason != switches.InvalidVLANMemberRequired || f.writeCount() != 0 {
+		t.Fatalf("empty VLAN create preview = %v (writes=%d), want InvalidRequestError(%q)", err, f.writeCount(), switches.InvalidVLANMemberRequired)
+	}
+}

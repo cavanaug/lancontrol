@@ -102,6 +102,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	}
 	if d.startupSaveAvailable() {
 		conn.StartupConfigRead, conn.StartupSave = d, d
+		conn.Backup = d
 	}
 	if !d.verifiedOnly || verifiedManagementIPv4Profile(d.Identity()) {
 		conn.ManagementIPv4Plan = d

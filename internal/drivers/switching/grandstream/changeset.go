@@ -276,6 +276,12 @@ func (d *device) planChangeSetVLAN(before writeState, action string, intent *swi
 				return nil, nil, fmt.Errorf("%w: port %s cannot be both tagged and untagged in VLAN %d", switches.ErrInvalidRequest, port, intent.ID)
 			}
 		}
+		if len(desired.Tagged) == 0 && len(desired.Untagged) == 0 {
+			return nil, nil, &switches.InvalidRequestError{
+				Reason:  switches.InvalidVLANMemberRequired,
+				Message: "Grandstream 802.1Q VLANs require at least one tagged or untagged member port.",
+			}
+		}
 		if exists && desired.Name == current.Name && slices.Equal(desired.Tagged, current.Tagged) && slices.Equal(desired.Untagged, current.Untagged) {
 			return nil, value, nil
 		}

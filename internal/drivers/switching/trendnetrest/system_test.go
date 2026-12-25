@@ -149,8 +149,26 @@ func TestStockSystemServicesQualification(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer other.Close()
-			if (other.SystemInfoRead != nil) != tc.read || (other.ManagementIPv6Read != nil) != tc.read || other.SystemSettingsWrite != nil {
-				t.Fatalf("unexpected services: %+v", other.Services)
+			if (other.SystemInfoRead != nil) != tc.read || (other.ManagementIPv6Read != nil) != tc.read {
+				t.Fatalf("unexpected read services: %+v", other.Services)
+			}
+			if tc.verified {
+				if other.SystemSettingsWrite == nil || other.SystemSettingsWrite.WritableSystemSettings() != switches.SystemContact {
+					t.Fatalf("verified-only WritableSystemSettings = %v, want SystemContact only", other.SystemSettingsWrite)
+				}
+				if _, err := other.SystemSettingsWrite.MutateSystemSettings(ctx, switches.SystemSettingsIntent{
+					SystemSettings: switches.SystemSettings{Contact: stringPointer("Ops Team 202-555-0100")},
+				}, false); err != nil {
+					t.Fatalf("verified-only contact preview failed: %v", err)
+				}
+				var invalid *switches.InvalidRequestError
+				if _, err := other.SystemSettingsWrite.MutateSystemSettings(ctx, switches.SystemSettingsIntent{
+					SystemSettings: switches.SystemSettings{Contact: stringPointer("Ops / 202-555-0100")},
+				}, false); !errors.As(err, &invalid) || invalid.Reason != switches.InvalidSystemSettings {
+					t.Fatalf("invalid contact with slash = %v, want InvalidRequestError(%q)", err, switches.InvalidSystemSettings)
+				}
+			} else if other.SystemSettingsWrite != nil {
+				t.Fatalf("unexpected SystemSettingsWrite on unmatched bundle: %+v", other.Services)
 			}
 		})
 	}

@@ -308,6 +308,12 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 				return switches.Result{}, fmt.Errorf("%w: port %s cannot be both tagged and untagged in VLAN %d", switches.ErrInvalidRequest, port, intent.ID)
 			}
 		}
+		if len(desired.Tagged) == 0 && len(desired.Untagged) == 0 {
+			return switches.Result{}, &switches.InvalidRequestError{
+				Reason:  switches.InvalidVLANMemberRequired,
+				Message: "Grandstream 802.1Q VLANs require at least one tagged or untagged member port.",
+			}
+		}
 		if intent.ID == 1 && len(desired.Tagged) == d.profile.portCount {
 			return switches.Result{}, fmt.Errorf("%w: Grandstream VLAN 1 cannot tag all ports", switches.ErrConflict)
 		}
