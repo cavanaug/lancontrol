@@ -575,11 +575,29 @@ func TestNativeExportPreservesBytesAndRefusesToOverwrite(t *testing.T) {
 	if err != nil || !bytes.Equal(saved, data) {
 		t.Fatalf("backup content was not preserved: %v", err)
 	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("backup file permissions = %v (%v), want 0600", info, err)
+	}
 	if !strings.Contains(out.String(), "Exported 4 bytes") {
 		t.Fatal("missing export confirmation")
 	}
 	if err := c.execute(ctx, args); err == nil {
 		t.Fatal("export overwrote an existing file")
+	}
+	// A failed backup must not leave any destination or partial file behind.
+	failPath := filepath.Join(filepath.Dir(path), "failed.bin")
+	cFail := console{
+		out: &out,
+		device: &switches.Connection{
+			Session:  testReadOnlySwitch{},
+			Services: switches.Services{Backup: failingBackup{err: errors.New("incomplete download")}},
+		},
+	}
+	if err := cFail.execute(ctx, []string{"export", "config", failPath}); err == nil {
+		t.Fatal("expected failing backup export to return an error")
+	}
+	if _, err := os.Stat(failPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed backup left file behind: %v", err)
 	}
 	if err := os.Chmod(filepath.Dir(path), 0777); err != nil {
 		t.Fatal(err)
@@ -588,6 +606,10 @@ func TestNativeExportPreservesBytesAndRefusesToOverwrite(t *testing.T) {
 		t.Fatal("export into a shared writable directory succeeded")
 	}
 }
+
+type failingBackup struct{ err error }
+
+func (f failingBackup) NativeBackup(context.Context) ([]byte, error) { return nil, f.err }
 
 func TestConnectRejectsPasswordArgument(t *testing.T) {
 	var out bytes.Buffer

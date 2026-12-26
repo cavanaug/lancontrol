@@ -281,6 +281,12 @@ MAC addresses, and management addresses from reports.
   physical packet-counter rows under `--verified-only`; counter accuracy
   remains open. Loop prevention and IGMP diagnostics are fixture-qualified
   and excluded by `--verified-only`. Use one session per client source IP.
+  Native binary backup (`export config PATH` via `/config_back.cgi`, validated
+  for binary attachment headers, complete size, and `TL-SG108E` v4 header
+  markers) is live-verified under `--verified-only` without saving, rebooting,
+  or modifying settings; the stock UI describes this download as the current
+  configuration and recommends saving before backup, while startup save and
+  restore qualification remain separate.
 - **Other networked models:** Read management IPv4 and change VLANs, membership,
   PVID, and port state with 802.1Q already enabled. Exact stock builds add
   system name, base MAC and serial when reported, plus

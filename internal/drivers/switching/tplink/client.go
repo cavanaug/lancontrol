@@ -120,7 +120,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if err != nil {
 		return nil, err
 	}
-	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, Counters: d, ManagementIPv4Read: d, MirroringRead: d}
+	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, LAG: d, Counters: d, ManagementIPv4Read: d, MirroringRead: d, Backup: d}
 	if !webmgmt.VerifiedOnly(ctx) {
 		services.IGMP, services.IGMPConfigRead, services.IGMPGroupsRead = d, d, d
 		services.Loop, services.LoopConfigRead = d, d

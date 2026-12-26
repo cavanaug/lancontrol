@@ -33,7 +33,7 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 		}},
 		{"v0.4.3", []string{"show interfaces counters errors"}},
 		{"v0.4.7", []string{"Preview management IPv4 changes", ipv4WriteCapability}},
-		{"", []string{"show monitor session", "Configure mirror sessions", cableTestCapability, "Enable/disable global loop detection"}},
+		{"", []string{"export config PATH", "show monitor session", "Configure mirror sessions", cableTestCapability, "Enable/disable global loop detection"}},
 	},
 	{Brand: "SODOLA", Model: "SL-SWTGW218AS", Hardware: "V1.1", Firmware: "V1.9"}: {
 		{"v0.2.0", []string{
