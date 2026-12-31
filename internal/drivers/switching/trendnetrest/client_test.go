@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (

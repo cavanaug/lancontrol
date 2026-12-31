@@ -20,8 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type gwnFixture struct {
@@ -377,9 +378,18 @@ func (f *gwnFixture) handleGet(w http.ResponseWriter, r *http.Request, cmd strin
 			if p.PID <= index {
 				continue
 			}
+			role, state := "", ""
+			switch p.PID {
+			case 1:
+				role, state = "Designated Port", "Forwarding"
+			case 2:
+				role, state = "Disabled Port", "Disabled"
+			case 8:
+				role, state = "Root Port", "Forwarding"
+			}
 			items = append(items, map[string]any{
 				"id": p.PID, "enable": 1, "priority": 128, "pathCost": 0, "pathCostOper": 0,
-				"edge": 0, "edgeOper": 0, "p2p": 2, "p2pOper": 0, "role": "", "state": "",
+				"edge": 0, "edgeOper": 0, "p2p": 2, "p2pOper": 0, "role": role, "state": state,
 			})
 		}
 		remain := 0
@@ -824,6 +834,48 @@ func TestDiscoveryTerminalRejectionsAndLogout(t *testing.T) {
 	})
 }
 
+func TestSnapshotSharesLAGTableAndRefreshesAfterWriteAttempt(t *testing.T) {
+	f := newFixture()
+	var mu sync.Mutex
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cmd") == "get_lag_list" {
+			mu.Lock()
+			reads++
+			mu.Unlock()
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	conn, err := Connect(t.Context(), srv.URL, true, fixtureCreds("admin", "fixture-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	d := conn.Session.(*device)
+	ctx := readsnapshot.Scope(t.Context())
+	check := func(want int) {
+		t.Helper()
+		if _, err := d.ConfiguredLAGs(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.LinkAggregationConfig(ctx); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if reads != want {
+			t.Fatalf("native LAG reads = %d, want %d", reads, want)
+		}
+	}
+	check(1)
+	// An unsuccessful authenticated write still invalidates existing reads.
+	if err := d.postJSON(t.Context(), "fixture_unsupported_change", nil, nil, true); err == nil {
+		t.Fatal("fixture unexpectedly accepted unknown write")
+	}
+	check(2)
+}
+
 func TestReadOnlyInventoryPaginationAndVerifiedOnly(t *testing.T) {
 	f := newFixture()
 	f.pageSize = 3
@@ -875,6 +927,11 @@ func TestReadOnlyInventoryPaginationAndVerifiedOnly(t *testing.T) {
 	if err != nil || len(poe) != 8 || poe[0].Priority != 0 || poe[0].PowerLimitWatts != 30 {
 		t.Fatalf("PoE=%+v err=%v", poe, err)
 	}
+	for _, port := range poe {
+		if port.Standard != switches.PoE8023at {
+			t.Errorf("PoE port %s standard = %q, want 802.3at", port.Port, port.Standard)
+		}
+	}
 	ip, err := conn.ManagementIPv4Read.ManagementIPv4(ctx)
 	if err != nil || ip.Mode != switches.IPv4DHCP || ip.Effective.Address != "192.0.2.10/24" || !slices.Equal(ip.NameServers, []string{"192.0.2.1"}) {
 		t.Fatalf("ManagementIPv4=%+v err=%v", ip, err)
@@ -890,8 +947,20 @@ func TestReadOnlyInventoryPaginationAndVerifiedOnly(t *testing.T) {
 	if _, err := conn.Counters.PortCounters(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.STP.SpanningTree(ctx); err != nil {
-		t.Fatal(err)
+	tree, err := conn.STP.SpanningTree(ctx)
+	if err != nil || len(tree.Ports) != 10 {
+		t.Fatalf("SpanningTree=%+v err=%v", tree, err)
+	}
+	if port := tree.Ports[0]; port.Role != "Designated Port" || port.RoleKind != switches.STPPortRoleDesignated ||
+		port.State != "Forwarding" || port.StateKind != switches.STPPortStateForwarding {
+		t.Errorf("expected the native label and typed designated role for port 1, got %+v", port)
+	}
+	if port := tree.Ports[7]; port.Role != "Root Port" || port.RoleKind != switches.STPPortRoleRoot {
+		t.Errorf("expected the native label and typed root role for port 8, got %+v", port)
+	}
+	if port := tree.Ports[1]; port.Role != "Disabled Port" || port.RoleKind != switches.STPPortRoleDisabled ||
+		port.StateKind != switches.STPPortStateDisabled {
+		t.Errorf("expected the native label and typed disabled role for port 2, got %+v", port)
 	}
 	if _, err := conn.LLDP.LLDPNeighbors(ctx); err != nil {
 		t.Fatal(err)

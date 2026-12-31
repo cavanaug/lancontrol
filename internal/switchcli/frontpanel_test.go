@@ -12,7 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestFrontPanelOneShotReplay(t *testing.T) {
@@ -31,7 +31,7 @@ func TestFrontPanelOneShotReplay(t *testing.T) {
 			t.Errorf("front panel missing %q:\n%s", text, out.String())
 		}
 	}
-	assertPanelHeading(t, out.String(), "At-A-Glance")
+	assertPanelHeading(t, out.String(), "Visual-Ports")
 	if strings.Contains(out.String(), "\x1b") {
 		t.Errorf("redirected front panel contains terminal escapes: %q", out.String())
 	}
@@ -59,7 +59,7 @@ func TestFrontPanelVLANOneShotReplay(t *testing.T) {
 	if err := run(t.Context(), []string{"command", "--host", target, "show", "visual", "vlan"}, os.Stdin, &out, &stderr); err != nil {
 		t.Fatalf("show visual vlan: %v (%s)", err, stderr.String())
 	}
-	assertPanelHeading(t, out.String(), "VLAN untagged")
+	assertPanelHeading(t, out.String(), "Visual-VLAN")
 	// 1/0/07 has two untagged memberships and PVID 20; 1/0/08
 	// is untagged in 1 and tagged in 20.
 	top := strings.Repeat("██▀▀██ ", 7) + "██▀▀██"
@@ -115,7 +115,7 @@ func TestFrontPanelVLANAllOneShotReplay(t *testing.T) {
 		t.Fatalf("show visual vlan all: %v (%s)", err, stderr.String())
 	}
 	text := out.String()
-	assertPanelHeading(t, text, "VLAN all")
+	assertPanelHeading(t, text, "Visual-VLAN All")
 	for _, part := range []string{
 		"▌++++▐ ▌  1 ▐",
 		"▙▄▄▄▄▟ ├────┤",
@@ -171,10 +171,10 @@ func TestFrontPanelVLANAllPlacesLegendBesideOrCenteredBelowChassis(t *testing.T)
 	view.vlanNames[70] = "工房"
 	const vlanRows = " 1: default  20: lab  30: guest\n     40: storage  70: 工房\n"
 	const speedRow = "            [  ] 1G\n"
-	for _, viewName := range []string{"VLAN all", "VLAN untagged"} {
+	for _, viewName := range []string{"Visual-VLAN All", "Visual-VLAN"} {
 		t.Run(viewName, func(t *testing.T) {
 			want := vlanRows + speedRow
-			if viewName == "VLAN all" {
+			if viewName == "Visual-VLAN All" {
 				want = vlanRows + "      port-body: untagged\n  port-tail: tagged    [  ] 1G\n"
 			} else {
 				view.tagged = nil
@@ -255,8 +255,9 @@ func TestFrontPanelBoldHeadingLeavesBorderUnchanged(t *testing.T) {
 		view     panelView
 		subtitle string
 	}{
-		{panelView{}, "At-A-Glance"},
-		{panelView{untagged: map[string]string{"1": "20"}}, "VLAN untagged"},
+		{panelView{}, "Visual-Ports"},
+		{panelView{untagged: map[string]string{"1": "20"}}, "Visual-VLAN"},
+		{panelView{lagMembers: map[string]string{"1": "1"}}, "Visual-LAG"},
 	} {
 		var out bytes.Buffer
 		id := switches.Identity{Brand: "Fixture", Model: "Switch"}
@@ -340,9 +341,9 @@ func TestFrontPanelVLANJackUsesNegotiatedSpeedColor(t *testing.T) {
 		{"1G link", switches.PortStatus{LinkUp: &up, Negotiated: "1G"}, "90;140;99"},
 		{"10G link", switches.PortStatus{LinkUp: &up, Negotiated: "10G"}, "132;100;136"},
 		{"up without speed", switches.PortStatus{LinkUp: &up}, "30;36;44"},
-		{"down", switches.PortStatus{LinkUp: &down}, "16;22;30"},
-		{"unknown", switches.PortStatus{}, "16;22;30"},
-		{"disabled", switches.PortStatus{Enabled: &down, LinkUp: &up}, "16;22;30"},
+		{"down", switches.PortStatus{LinkUp: &down}, "0;0;0"},
+		{"unknown", switches.PortStatus{}, "30;36;44"},
+		{"disabled", switches.PortStatus{Enabled: &down, LinkUp: &up}, "30;36;44"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lines := drawPanelJack(jack, test.status, 6, true)
@@ -439,6 +440,203 @@ func (*frontPanelTreeFixture) Inventory(context.Context) (switches.Inventory, er
 	}, nil
 }
 
+type frontPanelPoEFixture struct {
+	rows []switches.PoEPort
+	err  error
+}
+
+func (f frontPanelPoEFixture) PoE(context.Context) ([]switches.PoEPort, error) {
+	return f.rows, f.err
+}
+
+func TestFrontPanelPoEUsesLiveDelivery(t *testing.T) {
+	status := testPortDescriptions{
+		{Port: "1", LinkUp: new(false), Description: new("uplink")},
+		{Port: "2", LinkUp: new(true), Description: new("downlink")},
+	}
+	powered := switches.PoEPort{
+		PoEConfig:          switches.PoEConfig{Port: "1", Enabled: true},
+		OperationalEnabled: true, Status: "Delivering", PowerDrawWatts: 9,
+	}
+	idle := switches.PoEPort{
+		PoEConfig:          switches.PoEConfig{Port: "2", Enabled: true},
+		OperationalEnabled: true, Status: "searching",
+	}
+	for _, tc := range []struct {
+		name        string
+		poe         switches.PoEReader
+		activeFirst bool
+		idleSecond  bool
+	}{
+		{"supplying with link down", frontPanelPoEFixture{rows: []switches.PoEPort{idle, powered}}, true, true},
+		{"enabled but idle", frontPanelPoEFixture{rows: []switches.PoEPort{idle}}, false, true},
+		{"unavailable", frontPanelPoEFixture{rows: []switches.PoEPort{powered}, err: errors.New("PoE read failed")}, false, false},
+		{"unsupported", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			c := console{out: &out, device: &switches.Connection{
+				Session: testReadOnlySwitch{}, Services: switches.Services{Status: status, PoERead: tc.poe},
+			}}
+			if err := c.frontPanelCommand().run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			text := out.String()
+			if !strings.Contains(text, "01 ▲") || !strings.Contains(text, "02 ▼") ||
+				strings.Contains(text, "▲ 01") || strings.Contains(text, "▼ 02") ||
+				strings.Contains(text, "󱐌 01") || strings.Contains(text, "󱐋 02") ||
+				strings.Contains(text, "󱐋 01") != tc.activeFirst || strings.Contains(text, "󱐌 02") != tc.idleSecond {
+				t.Fatalf("unexpected port labels:\n%s", text)
+			}
+			if strings.Contains(text, "󱐌 idle") != tc.idleSecond || strings.Contains(text, "󱐋 draw or limit unavailable") != tc.activeFirst ||
+				strings.Contains(text, "\x1b") {
+				t.Fatalf("unexpected plain-text PoE display:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestFrontPanelPoEColorsUseThePortPowerLimit(t *testing.T) {
+	cases := []struct {
+		port, mode, status string
+		standard           switches.PoEStandard
+		limit              int
+		watts              float64
+		bolt, badge, color string
+	}{
+		{"1", "manual", "delivering", switches.PoE8023at, 10, 7.99, "󱐋", "󰎩", "255;228;92"},
+		{"2", "manual", "delivering", switches.PoE8023at, 10, 8, "󱐋", "󰎩", "255;228;92"},
+		{"3", "manual", "delivering", switches.PoE8023at, 10, 8.01, "󱐋", "󰎩", "255;107;107"},
+		{"4", "auto", "delivering", switches.PoE8023at, 5, 24, "󱐋", "󰎩", "255;228;92"},
+		{"5", "class", "delivering", switches.PoE8023at, 7, 5.61, "󱐋", "󰎩", "255;107;107"},
+		{"6", "auto", "disabled", switches.PoE8023at, 0, 0, "󱐌", "󰎩", "166;166;166"},
+		{"7", "auto", "delivering", switches.PoE8023at, 0, 0, "󱐋", "󰎩", "255;255;255"},
+		{"8", "auto", "delivering", switches.PoE8023bt, 0, 20, "󱐋", "󱐋", "255;255;255"},
+		{"9", "auto", "delivering", switches.PoE8023af, 0, 12.33, "󱐋", "󰎦", "255;107;107"},
+	}
+	var ports []switches.PortStatus
+	var view panelView
+	for _, tc := range cases {
+		ports = append(ports, switches.PortStatus{Port: tc.port})
+		view.poe = append(view.poe, switches.PoEPort{
+			PoEConfig: switches.PoEConfig{Port: tc.port, PowerLimitMode: tc.mode, PowerLimitWatts: tc.limit},
+			Status:    tc.status, Standard: tc.standard, PowerDrawWatts: tc.watts,
+		})
+	}
+	for _, pane := range []string{"Visual-Ports", "Visual-PoE"} {
+		t.Run(pane, func(t *testing.T) {
+			view := view
+			view.poeView = pane == "Visual-PoE"
+			var out bytes.Buffer
+			if err := renderFrontPanel(&out, switches.Identity{Model: "Fixture"}, "", false, ports, 80, true, view); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range cases {
+				glyph, foreground, weight := tc.bolt, tc.color, ""
+				if view.poeView && tc.badge != tc.bolt {
+					glyph = tc.badge
+					weight = "\x1b[1m"
+					foreground = "255;228;92"
+				}
+				entry := weight + "\x1b[38;2;" + foreground + ";48;2;37;49;65m" + glyph + "\x1b[0m" +
+					"\x1b[1m\x1b[38;2;219;229;243;48;2;37;49;65m 0" + tc.port
+				if !strings.Contains(out.String(), entry) {
+					t.Errorf("port %s drawing %g W: missing style %q for %s", tc.port, tc.watts, weight+foreground, glyph)
+				}
+			}
+			labels := []string{"PoE:", "󱐌 idle", "󱐋 ≤80% of limit", "󱐋 >80% of limit", "󱐋 draw or limit unavailable"}
+			if view.poeView {
+				labels = []string{"󰎩 802.3at 30W PoE+"}
+			}
+			text := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
+			if view.poeView && (strings.Contains(text, "󱐌idle") || strings.Contains(text, "󱐋≤80%") ||
+				strings.Contains(text, "󱐋>80%") || strings.Contains(text, "󱐋n/a")) {
+				t.Error("the dedicated PoE legend should not explain bolt glyphs")
+			}
+			for _, legend := range labels {
+				if !strings.Contains(text, legend) {
+					t.Errorf("missing %q in legend", legend)
+				}
+			}
+		})
+	}
+}
+
+func TestFrontPanelPoEViewKeepsCapabilityAndDrawOnNarrowTerminals(t *testing.T) {
+	view := panelView{poeView: true, poe: []switches.PoEPort{
+		{
+			PoEConfig: switches.PoEConfig{Port: "1"}, Status: "delivering",
+			PowerDrawWatts: 0.4, Standard: switches.PoE8023btType3,
+		},
+		{PoEConfig: switches.PoEConfig{Port: "2"}, Status: "delivering", Standard: switches.PoE8023at},
+		{PoEConfig: switches.PoEConfig{Port: "3"}, Status: "disabled", Standard: switches.PoE8023btType4},
+	}}
+	id := switches.Identity{Brand: "Grandstream", Model: "GWN7721P"}
+	for _, tc := range []struct {
+		width int
+		color bool
+		wants []string
+	}{
+		{80, true, []string{"Visual-PoE", "\x1b[1m\x1b[38;2;255;228;92;48;2;37;49;65m󰎮\x1b[0m 802.3bt", "▌", "<1W", "?W"}},
+		{8, false, []string{"Visual-", "󰎬 01 <1W", "󰎩 02 ?W", "󰎮 03"}},
+	} {
+		var out bytes.Buffer
+		if err := renderFrontPanel(&out, id, "", false, nil, tc.width, tc.color, view); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("width %d missing %q:\n%s", tc.width, want, &out)
+			}
+		}
+		for line := range strings.SplitSeq(regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), ""), "\n") {
+			if utf8.RuneCountInString(line) > tc.width {
+				t.Errorf("width %d overflow: %q", tc.width, line)
+			}
+		}
+	}
+}
+
+func TestFrontPanelPoEUsesTheSameLinkColorsAsConnect(t *testing.T) {
+	ports := []switches.PortStatus{
+		{Port: "1", LinkUp: new(true), Negotiated: "2.5G"},
+		{Port: "2", LinkUp: new(false)},
+	}
+	view := panelView{poeView: true, poe: []switches.PoEPort{
+		{PoEConfig: switches.PoEConfig{Port: "1"}, PowerDrawWatts: 7, Standard: switches.PoE8023at},
+		{PoEConfig: switches.PoEConfig{Port: "2"}, Status: "disabled", Standard: switches.PoE8023at},
+	}}
+	id := switches.Identity{Brand: "Grandstream", Model: "GWN7721P"}
+	sideLegend := regexp.MustCompile(`[╗║╝] (.+)$`)
+	for _, width := range []int{112, 100, 80} {
+		var out bytes.Buffer
+		if err := renderFrontPanel(&out, id, "", false, ports, width, true, view); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"48;2;62;128;124m 7W ", "48;2;0;0;0m▌"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("PoE pane is missing the connect color matching %q", want)
+			}
+		}
+		plain := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(out.String(), "")
+		const typeEntry, speedEntry = "󰎦 802.3af 15W PoE", "[  ] 2.5G"
+		var typeBeside, speedBeside, paired bool
+		for line := range strings.SplitSeq(plain, "\n") {
+			if side := sideLegend.FindStringSubmatch(line); side != nil {
+				hasType := strings.Contains(side[1], typeEntry)
+				hasSpeed := strings.Contains(side[1], speedEntry)
+				typeBeside = typeBeside || hasType
+				speedBeside = speedBeside || hasSpeed
+				paired = paired || hasType && hasSpeed
+			}
+		}
+		if strings.Count(plain, typeEntry) != 1 || strings.Count(plain, speedEntry) != 1 ||
+			typeBeside != (width >= 100) || speedBeside != (width >= 100) || paired != (width == 112) {
+			t.Errorf("width %d: expected two columns at 112, one column at 100, and the legend below at 80:\n%s", width, plain)
+		}
+	}
+}
+
 func TestFrontPanelUsesCurrentRSTPUplink(t *testing.T) {
 	f := &frontPanelTreeFixture{
 		ports: []switches.PortStatus{
@@ -456,23 +654,23 @@ func TestFrontPanelUsesCurrentRSTPUplink(t *testing.T) {
 		err                    error
 	}{
 		{
-			name: "root role overrides management and stale description", uplink: "▲ 08 ▲",
-			tree: switches.STPStatus{Enabled: true, Version: " RSTP ", Ports: []switches.STPPort{{Port: "8", Role: "Root"}}},
+			name: "root role overrides management and stale description", uplink: "08 ▲",
+			tree: switches.STPStatus{Enabled: true, Version: " RSTP ", Ports: []switches.STPPort{{Port: "8", RoleKind: switches.STPPortRoleRoot}}},
 		},
 		{
-			name: "refresh uses new root port", uplink: "▲ 04 ▲", downlink: "▼ 08 ▼",
+			name: "refresh uses new root port", uplink: "04 ▲", downlink: "08 ▼",
 			tree: switches.STPStatus{Enabled: true, Version: "rstp", RootPort: "4"},
 		},
 		{
-			name: "local root has no automatic uplink", downlink: "▼ 08 ▼",
+			name: "local root has no automatic uplink", downlink: "08 ▼",
 			tree: switches.STPStatus{Enabled: true, Version: "rstp", BridgeID: "self", RootBridgeID: "self"},
 		},
 		{
-			name: "conflicting root ports are not guessed", downlink: "▼ 08 ▼",
-			tree: switches.STPStatus{Enabled: true, Version: "rstp", RootPort: "4", Ports: []switches.STPPort{{Port: "8", Role: "root"}}},
+			name: "conflicting root ports are not guessed", downlink: "08 ▼",
+			tree: switches.STPStatus{Enabled: true, Version: "rstp", RootPort: "4", Ports: []switches.STPPort{{Port: "8", RoleKind: switches.STPPortRoleRoot}}},
 		},
 		{
-			name: "unavailable spanning tree keeps management fallback", uplink: "▲ 04 ▲", downlink: "▼ 08 ▼",
+			name: "unavailable spanning tree keeps management fallback", uplink: "04 ▲", downlink: "08 ▼",
 			err: switches.ErrUnsupported,
 		},
 	} {
@@ -483,8 +681,9 @@ func TestFrontPanelUsesCurrentRSTPUplink(t *testing.T) {
 				if err := command.run(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				for _, arrow := range []string{"▲ 04 ▲", "▲ 08 ▲", "▼ 08 ▼"} {
-					if want := arrow == test.uplink || arrow == test.downlink; strings.Contains(out.String(), arrow) != want {
+				for _, arrow := range []string{"04 ▲", "08 ▲", "08 ▼"} {
+					want := arrow == test.uplink || arrow == test.downlink
+					if strings.Contains(out.String(), arrow) != want {
 						t.Errorf("%s: presence of %q should be %t:\n%s", command.name, arrow, want, out.String())
 					}
 				}
@@ -511,12 +710,12 @@ func TestFrontPanelInfersLLDPDownlinksFromRSTP(t *testing.T) {
 	base := switches.STPStatus{
 		Enabled: true, Version: "RSTP", BridgeID: "local", RootBridgeID: "core", RootPort: "4",
 		Ports: []switches.STPPort{
-			{Port: "6", Role: "Alternate", State: "Discarding"},
-			{Port: "7", Role: "Designated", State: "Forwarding"},
-			{Port: "8", Role: " Designated ", State: "Forwarding"},
-			{Port: "9", Role: "Designated", State: "Forwarding"},
-			{Port: "10", Role: "Designated", State: "Forwarding"},
-			{Port: "11", Role: "Designated", State: "Discarding"},
+			{Port: "6", RoleKind: switches.STPPortRoleAlternate, StateKind: switches.STPPortStateDiscarding},
+			{Port: "7", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding},
+			{Port: "8", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding},
+			{Port: "9", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding},
+			{Port: "10", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding},
+			{Port: "11", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateDiscarding},
 		},
 	}
 	var out bytes.Buffer
@@ -549,9 +748,9 @@ func TestFrontPanelInfersLLDPDownlinksFromRSTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				for arrow, want := range map[string]bool{
-					"▲ 04 ▲": test.uplink, "▲ 10 ▲": true, "▼ 08 ▼": test.downlink,
-					"▼ 04 ▼": false, "▼ 06 ▼": false, "▼ 07 ▼": false, "▼ 09 ▼": false,
-					"▼ 10 ▼": false, "▼ 11 ▼": false,
+					"04 ▲": test.uplink, "10 ▲": true, "08 ▼": test.downlink,
+					"04 ▼": false, "06 ▼": false, "07 ▼": false, "09 ▼": false,
+					"10 ▼": false, "11 ▼": false,
 				} {
 					if strings.Contains(out.String(), arrow) != want {
 						t.Errorf("%s: presence of %q should be %t", command.name, arrow, want)
@@ -559,6 +758,56 @@ func TestFrontPanelInfersLLDPDownlinksFromRSTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFrontPanelDecoratesPortsAcrossAllWiredViews(t *testing.T) {
+	f := &frontPanelNeighborFixture{
+		frontPanelTreeFixture: frontPanelTreeFixture{
+			ports: []switches.PortStatus{
+				{Port: "1", LinkUp: new(true)},
+				{Port: "2", LinkUp: new(false)},
+				{Port: "8", LinkUp: new(true)},
+			},
+			tree: switches.STPStatus{Enabled: true, Version: "rstp", Ports: []switches.STPPort{
+				{Port: "1", Role: "vendor role", State: "vendor state", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding},
+				{Port: "8", Role: "vendor role", State: "vendor state", RoleKind: switches.STPPortRoleRoot, StateKind: switches.STPPortStateForwarding},
+			}},
+		},
+		neighbors: []switches.Neighbor{{LocalPort: "1"}, {LocalPort: "8"}},
+	}
+	var out bytes.Buffer
+	c := console{out: &out, device: &switches.Connection{Session: f, Services: switches.Services{
+		Status: f, STP: f, LLDP: f, Inventory: f, LAG: testPanelLAGs{},
+		PoERead: frontPanelPoEFixture{rows: []switches.PoEPort{
+			{PoEConfig: switches.PoEConfig{Port: "1", PowerLimitMode: "auto"}, Standard: switches.PoE8023at, PowerDrawWatts: 7},
+			{PoEConfig: switches.PoEConfig{Port: "8"}, Standard: switches.PoE8023at, Status: "searching"},
+		}},
+	}}}
+	for _, command := range []liveCommand{
+		c.frontPanelCommand(), c.frontPanelPoECommand(), c.frontPanelVLANCommand(false),
+		c.frontPanelVLANCommand(true), c.frontPanelLAGCommand(),
+	} {
+		out.Reset()
+		if err := command.run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		wants := []string{"󱐋 01 ▼", "󱐌 08 ▲"}
+		if command.name == "show visual poe" {
+			wants = []string{"󰎩 01 ▼", "󰎩 08 ▲", "󰎩 802.3at 30W PoE+"}
+		} else {
+			wants = append(wants, "󱐋 ≤80% of limit", "󱐌 idle")
+		}
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: missing %q", command.name, want)
+			}
+		}
+		if strings.Count(text, "▲") != 1 || strings.Count(text, "▼") != 1 ||
+			strings.Contains(text, "󱐌 02") || strings.Contains(text, "󱐋 02") {
+			t.Errorf("%s: unexpected port decorations:\n%s", command.name, text)
+		}
 	}
 }
 
@@ -577,9 +826,9 @@ func TestFrontPanelGS324TPhysicalRowsAndSpeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"▲ 01 ▲",
-		"▼ 04 ▼",
-		"▲ 25F ▲",
+		"01 ▲",
+		"04 ▼",
+		"25F ▲",
 		"Bootloader: B1.0.0.6",
 		"2.5G", "1G", "▌ up ▐", "▌ ○○ ▐",
 	}
@@ -640,11 +889,12 @@ func TestFrontPanelBoldPortLabelsKeepDirectionArrowsAmber(t *testing.T) {
 	const amber = "\x1b[38;2;245;194;107;48;2;37;49;65m"
 	const neutralNumber = "\x1b[1m\x1b[38;2;219;229;243;48;2;37;49;65m 09 \x1b[0m"
 	for _, arrow := range []string{"▲", "▼"} {
-		label := arrow + " 09 " + arrow
-		jack := panelJack{id: "9", label: label}
+		label := "󱐋 09 " + arrow
+		jack := panelJack{id: "9", label: label, poe: panelPoEWithinThreshold, poeGlyph: panelPoESolid}
 		colored := drawPanelJack(jack, switches.PortStatus{}, 6, true)[0]
+		bolt := "\x1b[38;2;255;228;92;48;2;37;49;65m󱐋\x1b[0m"
 		accent := amber + arrow + "\x1b[0m"
-		if want := accent + neutralNumber + accent; colored != want {
+		if want := bolt + neutralNumber + accent; colored != want {
 			t.Errorf("colored %s label = %q, want %q", arrow, colored, want)
 		}
 		if plain := drawPanelJack(jack, switches.PortStatus{}, 6, false)[0]; plain != label {
@@ -670,6 +920,34 @@ func TestFrontPanelBoldsJackContentsWithoutBoldingRim(t *testing.T) {
 		if !strings.Contains(middle, want) || strings.Count(middle, "\x1b[1m") != 1 ||
 			strings.Contains(lines[1]+lines[3], "\x1b[1m") {
 			t.Errorf("expected bold %q inside a regular-weight rim: %q", test.value, lines)
+		}
+	}
+}
+
+func TestArubaAP515PhysicalPortPanel(t *testing.T) {
+	id := switches.Identity{Brand: "Aruba", Model: "AP-515"}
+	status := []switches.PortStatus{
+		{Port: "eth1", LinkUp: new(false)},
+		{Port: "eth0", LinkUp: new(true), Negotiated: "2500 Mbps Full"},
+	}
+	for _, color := range []bool{false, true} {
+		for _, width := range []int{32, 90} {
+			var out bytes.Buffer
+			if err := renderFrontPanel(&out, id, "", false, status, width, color, panelView{}); err != nil {
+				t.Fatal(err)
+			}
+			text := out.String()
+			sameRow := false
+			for line := range strings.SplitSeq(text, "\n") {
+				e0, e1 := strings.Index(line, "E0"), strings.Index(line, "E1")
+				if e0 >= 0 && e1 > e0 {
+					sameRow = true
+					break
+				}
+			}
+			if !sameRow || strings.Contains(text, "Generic port map") || strings.Contains(text, "USB") {
+				t.Fatalf("expected E0 and E1 side by side, got:\n%s", text)
+			}
 		}
 	}
 }

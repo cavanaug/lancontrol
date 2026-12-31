@@ -8,13 +8,102 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/netgearhtml"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
+
+func TestGS324TRunningConfigReadsEachLAGSlotOnce(t *testing.T) {
+	fixture := &gs324tDescriptionFixture{description: "Gateway uplink"}
+	var mu sync.Mutex
+	var requests []string
+	member := "g24"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/lagConfiguration.html":
+			requests = append(requests, "slots")
+			var page strings.Builder
+			fixture.lagPage(&page)
+			io.WriteString(w, strings.Replace(page.String(), `value="g23, g24"`, `value="g23"`, 1))
+		case "/switching/lag/trunk_cfg.html":
+			slot := r.URL.Query().Get("p")
+			requests = append(requests, slot)
+			members := ""
+			if slot == "2" {
+				members = "g23 " + member
+			}
+			fmt.Fprintf(w, `<form><select aid=lag name=lag><option selected>LAG %s</option></select>
+<input type=hidden id=hiddenPortMem name=hiddenPortMem value=%q></form>`, slot, members)
+		case "/portPvidConfiguration.html":
+			io.WriteString(w, `<form method=post action="/portPvidConfiguration.html/a1"><input type=hidden name=CSRFToken value=fixture></form>`)
+		case "/portPvidConfiguration.html/a1":
+			io.WriteString(w, `<table id=tbl1><tr><td id=1_2_1>Interface</td></tr>`)
+			for i := 1; i <= 34; i++ {
+				port := "g" + strconv.Itoa(i)
+				untagged := "1"
+				if i > 26 {
+					port = "l" + strconv.Itoa(i-26)
+					untagged = ""
+				}
+				fmt.Fprintf(w, `<tr><td id=1_2_1><input type=hidden value=%q></td><td id=1_2_4><input type=hidden value=1></td>
+<td id=1_2_5><input type=hidden value="Admit All"></td><td id=1_2_11><input type=hidden value=%q></td><td id=1_2_12><input type=hidden value=""></td></tr>`, port, untagged)
+			}
+			io.WriteString(w, `</table>`)
+		case "/portsConfiguration.html":
+			io.WriteString(w, `<table id=tbl1><tr><td id=1_2_1>Port</td></tr>`)
+			for i := 1; i <= 26; i++ {
+				fmt.Fprintf(w, `<tr><td id=1_2_1><input type=hidden value=g%d></td>`, i)
+				for field, value := range map[int]string{2: "", 4: "Normal", 6: "Enable", 17: "Auto", 18: "Auto", 9: "Unknown", 10: "Link Down", 20: "Disable"} {
+					fmt.Fprintf(w, `<td id=1_2_%d><input type=hidden value=%q></td>`, field, value)
+				}
+				io.WriteString(w, `</tr>`)
+			}
+			io.WriteString(w, `</table>`)
+		case "/vlanStatus.html":
+			io.WriteString(w, `<table id=tbl1><tr><td id=1_2_1>VLAN ID</td></tr><tr><td id=1_2_1><input type=hidden value=1></td>
+<td id=1_2_2><input type=hidden value=Default></td><td id=1_2_4><input type=hidden value="g1-g26"></td></tr></table>`)
+		default:
+			fixture.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	conn, err := netgearhtml.Connect(t.Context(), server.URL, true, func(bool) (string, string, error) {
+		return "", "fixture-password", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Exercise the real LAG, inventory, and description services through the
+	// console projection; unrelated native settings aren't part of this budget.
+	conn.Services = switches.Services{LAG: conn.LAG, Inventory: conn.Inventory, InterfaceDescRead: conn.InterfaceDescRead}
+	var out bytes.Buffer
+	console := NewLanConsole(conn, "fixture", nil, &out, nil)
+	for pass := 0; pass < 2; pass++ {
+		out.Reset()
+		if err := console.Execute(t.Context(), []string{"show", "running-config"}); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := strings.Join(requests, ",")
+		requests, member = nil, "g22"
+		mu.Unlock()
+		if want := "slots,1,2,3,4,5,6,7,8"; got != want {
+			t.Fatalf("display %d: native LAG reads = %s; want %s", pass+1, got, want)
+		}
+		config := out.String()
+		if !strings.Contains(config, "description Gateway uplink") ||
+			!strings.Contains(config, "configured members "+[]string{"g23, g24", "g22, g23"}[pass]+";") {
+			t.Fatalf("display %d missed the current membership or description: %s", pass+1, config)
+		}
+	}
+}
 
 func TestGS324TLAGDescriptionShell(t *testing.T) {
 	fixture := &gs324tDescriptionFixture{description: "Old label"}

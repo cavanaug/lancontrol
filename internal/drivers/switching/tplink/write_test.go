@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestWriteRoundTrip(t *testing.T) {
@@ -293,6 +293,7 @@ type writeFixture struct {
 	linkAfterPVID        bool
 	changeSpeedOnRecheck bool
 	settingsReads        int
+	pageReads            map[string]int
 	nullLink             bool
 	port6Negotiated      int
 	name                 string
@@ -321,6 +322,7 @@ func newWriteFixture(t *testing.T) *writeFixture {
 	t.Helper()
 	f := &writeFixture{
 		mode: 1, pvid: 1, admin: 1, lag: 1, loopEnabled: 1,
+		pageReads:         make(map[string]int),
 		managementAddress: "192.0.2.20", managementMask: "255.255.255.0", managementGateway: "192.0.2.1",
 		igmpPage:     `<script>var igmp_ds = {state:1,suppressionState:0,count:1,ipStr:[0xEF010203],vlanStr:[42],portStr:[0x81],lagMbrs:[0,0]};</script>`,
 		identityPage: `<script>var info_ds = {hardwareStr:["TL-SG108E 4.0"], firmwareStr:["1.0.0 Build 20211021 Rel.58928"], macStr:["02-00-00-00-00-42"], descriStr:["Lab_Switch"]};</script>`,
@@ -328,6 +330,7 @@ func newWriteFixture(t *testing.T) *writeFixture {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.pageReads[r.URL.Path]++
 		switch r.URL.Path {
 		case "/":
 			fmt.Fprint(w, `<script>var g_title='TL-SG108E';frmOp("name=topFrame src=Top.htm");frmOp("name=bottomLeftFrame src=Menu.htm")</script>`)

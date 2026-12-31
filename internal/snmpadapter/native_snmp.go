@@ -3,7 +3,7 @@ package snmpadapter
 import (
 	"errors"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 // ErrNativeSNMPTarget identifies an admission failure after authenticated

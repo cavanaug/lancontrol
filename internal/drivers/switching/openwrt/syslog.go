@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -43,7 +43,7 @@ func (d *device) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
 }
 
 func (d *device) readSyslog(ctx context.Context) (syslogState, error) {
-	text, err := d.session.Read(ctx, "remote syslog configuration", syslogReadCommand)
+	text, err := d.session.Command(ctx, "Read syslog", syslogReadCommand)
 	if err != nil {
 		return syslogState{}, err
 	}
@@ -183,7 +183,7 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 // The saved file and running service are both read while the remote lock is held.
 func (d *device) applySyslog(ctx context.Context, state syslogState, after switches.SyslogConfig) error {
 	verified := false
-	status, err := d.session.RunTransaction(ctx, "syslog apply", state.boot, state.writeScript(after), func(ctx context.Context, status string) {
+	status, err := d.runWriteTransaction(ctx, "Apply syslog", state.boot, state.writeScript(after), func(ctx context.Context, status string) {
 		if status != "committed" {
 			return
 		}
@@ -194,7 +194,7 @@ func (d *device) applySyslog(ctx context.Context, state syslogState, after switc
 		// readSyslog reads the exact /etc/config/system used at startup,
 		// bypassing UCI overlays. The native transaction also compared the
 		// entire committed package to the staged package before reloading.
-		runtime, err := d.session.Read(ctx, "syslog service state", syslogService)
+		runtime, err := d.session.Command(ctx, "Verify syslog", syslogService)
 		verified = err == nil && syslogServiceMatches(runtime, after)
 	})
 	switch status {
@@ -232,7 +232,7 @@ func systemConfigWriteScript(baseline [sha256.Size]byte, delta, reload string) s
 	// filesystem as the committed file so installing the result is atomic.
 	return fmt.Sprintf(`set +x
 umask 077
-lock=/var/lock/switchctl-syslog
+lock=/var/lock/lanctl-syslog
 config=/etc/config/system
 mkdir "$lock" 2>/dev/null || { report busy; exit 0; }
 work=
@@ -240,7 +240,7 @@ trap '[ -z "$work" ] || { rm -f "$work/system" "$work/original"; rmdir "$work"; 
 trap 'exit 1' HUP INT TERM
 stale() { report stale; exit 0; }
 [ -f "$config" ] && [ ! -L "$config" ] && %s || stale
-work=$(mktemp -d /etc/config/switchctl-syslog-XXXXXX) || exit 1
+work=$(mktemp -d /etc/config/lanctl-syslog-XXXXXX) || exit 1
 cp -p "$config" "$work/original" &&
 cp -p "$work/original" "$work/system" || exit 1
 stage() { uci -q -C "" "$@"; }

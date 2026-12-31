@@ -12,24 +12,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const installUsage = `OpenWrt firmware installation:
   install source SOURCE [destination image:] [reset-settings] [now] reload
 
-  client:PATH    Firmware file on the machine running switchctl
+  client:PATH    Firmware file on the machine running lanctl
   image-latest:  Latest compatible build offered by Attended Sysupgrade
   image:         The connected device's firmware destination
 
 Installation flashes and reboots the device. Review the prepared build
 and checksum before confirming, or use now to skip confirmation. Backups
 are grouped by hostname and timestamp under firmware_backup_directory in
-lancontrol config.yaml, or under $XDG_DATA_HOME/switchctl/backups/ by
-default (~/.local/share/switchctl/backups/ if XDG_DATA_HOME is unset).
+lancontrol config.yaml, or under $XDG_DATA_HOME/lanctl/backups/ by
+default (~/.local/share/lanctl/backups/ if XDG_DATA_HOME is unset).
 Settings are kept unless you specify reset-settings.
 `
 
@@ -72,6 +72,9 @@ func parseInstall(args []string) (request switchclient.FirmwarePrepareRequest, n
 func (c *console) installFirmware(ctx context.Context, args []string) error {
 	if len(args) == 0 || asksForHelp(args) || args[len(args)-1] == "?" {
 		_, err := io.WriteString(c.out, installUsage)
+		return err
+	}
+	if err := shellio.CheckApply(ctx); err != nil {
 		return err
 	}
 	service := c.device.FirmwareUpgrade
@@ -158,7 +161,7 @@ func prepareShellFirmware(ctx context.Context, service switches.FirmwareUpgrader
 	if err := os.MkdirAll(backupRoot, 0700); err != nil {
 		return switches.FirmwareUpgradeResult{}, "", fmt.Errorf("create backup directory %s: %w", backupRoot, err)
 	}
-	parent := filepath.Join(backupRoot, "switchctl-upgrade-"+host)
+	parent := filepath.Join(backupRoot, "lanctl-upgrade-"+host)
 	if err := os.Mkdir(parent, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return switches.FirmwareUpgradeResult{}, "", fmt.Errorf("create upgrade directory %s: %w", parent, err)
 	}
@@ -201,5 +204,5 @@ func firmwareBackupRoot() (string, error) {
 		}
 		dataHome = filepath.Join(home, ".local", "share")
 	}
-	return filepath.Join(dataHome, "switchctl", "backups"), nil
+	return filepath.Join(dataHome, "lanctl", "backups"), nil
 }

@@ -10,14 +10,14 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 	const path = "/basicAddressTable.html"
 	const pageSize = 200
 	const maxRows = 32768
-	page, err := d.page(ctx, path, loginPath, nil)
+	page, err := d.page(ctx, "Read MAC table", path, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +50,7 @@ func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 		fromText, toText := strconv.Itoa(start), strconv.Itoa(end)
 		// The stock XUI paginator changes only the display range and uses
 		// reload (submit_flag 1), which does not change switch configuration.
-		page, err = d.page(ctx, path+"/a1", path, url.Values{
+		page, err = d.page(ctx, "Read more MAC entries", path+"/a1", path, url.Values{
 			"CSRFToken": {token}, "submit_flag": {"1"}, "submit_target": {"basicAddressTable.html"},
 			"clazz_information": {"basicAddressTable.html"}, "err_flag": {"0"}, "err_msg": {""},
 			"v_1_5_1": {rawTotal}, "v_1_5_2": {fromText}, "v_1_5_3": {toText}, "v_1_5_4": {strconv.Itoa(pageSize)},
@@ -109,7 +109,7 @@ func parseMACRows(rows []*goquery.Selection) ([]switches.MACEntry, error) {
 }
 
 func (d *device) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error) {
-	page, err := d.page(ctx, "/lldpRemoteDevice.html", loginPath, nil)
+	page, err := d.page(ctx, "Read LLDP neighbors", "/lldpRemoteDevice.html", loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func (d *device) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error)
 }
 
 func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
-	page, err := d.page(ctx, "/portStatistics.html", loginPath, nil)
+	page, err := d.page(ctx, "Read port counters", "/portStatistics.html", loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 
 func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 	const path = "/stpConfiguration.html"
-	page, err := d.page(ctx, path, loginPath, nil)
+	page, err := d.page(ctx, "Read STP", path, loginPath, nil)
 	if err != nil {
 		return switches.STPStatus{}, err
 	}
@@ -211,7 +211,7 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 			}
 		}
 	}
-	page, err = d.page(ctx, "/cstPortStatus.html", loginPath, nil)
+	page, err = d.page(ctx, "Read STP ports", "/cstPortStatus.html", loginPath, nil)
 	if err != nil {
 		return switches.STPStatus{}, err
 	}
@@ -231,7 +231,9 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		if i < 0 || i >= len(out.Ports) || out.Ports[i].Port != "" || fields[1] == "" || fields[5] == "" {
 			return switches.STPStatus{}, errors.New("NETGEAR returned invalid spanning tree port data")
 		}
-		out.Ports[i] = switches.STPPort{Port: fields[0], Role: fields[1], PathCost: fields[2], Edge: fields[3], P2P: fields[4], State: fields[5]}
+		out.Ports[i] = switches.STPPort{
+			Port: fields[0], Role: fields[1], PathCost: fields[2], Edge: fields[3], P2P: fields[4], State: fields[5],
+		}.WithTopologyKinds(out.Version)
 	}
 	return out, nil
 }
@@ -261,7 +263,7 @@ func (d *device) IGMPConfig(ctx context.Context) (switches.MulticastSnoopingConf
 
 func (d *device) igmpEnabled(ctx context.Context) (bool, error) {
 	const path = "/igmpSnoopingConfiguration.html"
-	page, err := d.page(ctx, path, loginPath, nil)
+	page, err := d.page(ctx, "Read IGMP snooping", path, loginPath, nil)
 	if err != nil {
 		return false, err
 	}
@@ -273,7 +275,7 @@ func (d *device) igmpEnabled(ctx context.Context) (bool, error) {
 }
 
 func (d *device) IGMPGroups(ctx context.Context) ([]switches.MulticastGroup, error) {
-	page, err := d.page(ctx, "/igmpSnoopingTable.html", loginPath, nil)
+	page, err := d.page(ctx, "Read IGMP groups", "/igmpSnoopingTable.html", loginPath, nil)
 	if err != nil {
 		return nil, err
 	}

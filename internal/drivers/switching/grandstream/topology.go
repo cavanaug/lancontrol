@@ -9,7 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type nativeLAGRow struct {
@@ -70,8 +71,14 @@ func (d *device) decodeLAGMembers(row nativeLAGRow) (members, active []string, e
 	return combined, active, nil
 }
 
+var lagTableSnapshot = readsnapshot.NewKey[[]nativeLAGRow]("lag-table", "topology")
+
+func (d *device) displayLAGs(ctx context.Context) ([]nativeLAGRow, error) {
+	return readsnapshot.Get(ctx, &d.snapshots, lagTableSnapshot, 0, d.readLAGs)
+}
+
 func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
-	rows, err := d.readLAGs(ctx)
+	rows, err := d.displayLAGs(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +108,7 @@ func (d *device) ConfiguredLAGs(ctx context.Context) ([]switches.LAG, error) {
 }
 
 func (d *device) LinkAggregationConfig(ctx context.Context) (switches.LinkAggregationConfig, error) {
-	rows, err := d.readLAGs(ctx)
+	rows, err := d.displayLAGs(ctx)
 	if err != nil {
 		return switches.LinkAggregationConfig{}, err
 	}
@@ -134,6 +141,7 @@ func (d *device) parseLAGSlotID(id string) (int, bool) {
 }
 
 func (d *device) MutateLAG(ctx context.Context, intent switches.LAGIntent, apply bool) (switches.Result, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if d.mac == "" {
 		return switches.Result{}, switches.ErrUnsupported
 	}
@@ -359,6 +367,7 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 	if err != nil {
 		return switches.STPStatus{}, err
 	}
+	protocol := stpProtocolName(*g.Mode)
 	ports := make([]switches.STPPort, len(rows))
 	for i, row := range rows {
 		p2p, err := stpP2PName(*row.P2P)
@@ -373,19 +382,34 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		if row.PathCostOper > 0 {
 			cost = strconv.Itoa(row.PathCostOper)
 		}
+		role := strings.TrimSpace(row.Role)
+		var roleKind switches.STPPortRole
+		switch strings.ToLower(role) {
+		case "root port":
+			roleKind = switches.STPPortRoleRoot
+		case "designated port":
+			roleKind = switches.STPPortRoleDesignated
+		case "alternate port":
+			roleKind = switches.STPPortRoleAlternate
+		case "backup port":
+			roleKind = switches.STPPortRoleBackup
+		case "disabled port":
+			roleKind = switches.STPPortRoleDisabled
+		}
 		ports[i] = switches.STPPort{
 			Port:     strconv.Itoa(row.ID),
 			State:    strings.TrimSpace(row.State),
-			Role:     strings.TrimSpace(row.Role),
+			Role:     role,
+			RoleKind: roleKind,
 			PathCost: cost,
 			Priority: strconv.Itoa(row.Priority),
 			P2P:      string(p2p),
 			Edge:     edge,
-		}
+		}.WithTopologyKinds(protocol)
 	}
 	return switches.STPStatus{
 		Enabled:  *g.Enable == 1,
-		Version:  stpProtocolName(*g.Mode),
+		Version:  protocol,
 		Priority: strconv.Itoa(*g.Priority),
 		MaxAge:   strconv.Itoa(*g.MaxAge),
 		Hello:    strconv.Itoa(*g.HelloTime),

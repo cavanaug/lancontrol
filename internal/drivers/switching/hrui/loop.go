@@ -9,8 +9,9 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const loopPath = "/loop.cgi"
@@ -37,6 +38,7 @@ func (d *Device) MutateLoopDetection(ctx context.Context, intent switches.LoopDe
 }
 
 func (d *Device) mutateLoopMode(ctx context.Context, mode string, expected *switches.LoopDetectionConfig, apply bool) (switches.Result, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if d.profile == nil || d.profile.firmwareFeatures&switches.FirmwareLoopConfig == 0 || d.mac == "" || webmgmt.VerifiedOnly(ctx) {
 		return switches.Result{}, switches.ErrUnsupported
 	}

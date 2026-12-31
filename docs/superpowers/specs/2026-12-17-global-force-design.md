@@ -1,12 +1,13 @@
 # Global force for switch configuration
 
-`switchctl` accepts one explicit force option for all supported switch
+`lanctl` accepts one explicit force option for all supported switch
 mutations. An operator can override a protection that the tool imposes even
 when the requested change may disrupt forwarding or switch management.
 
 ## Operator contract
 
-- One-shot commands use `switchctl command --force ...`.
+- Use the connected shell for forced staged edits; the typed API accepts
+  `--force` for qualified VLAN and interface mutations.
 - In the shell, `commit --dry-run --force` previews a forced change, and
   `commit --force` applies it. Force is specific to the command; an earlier
   preview never authorizes a later commit.

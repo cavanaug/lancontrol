@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 func TestRPCInterfaceStatusDoesNotReadConfiguration(t *testing.T) {

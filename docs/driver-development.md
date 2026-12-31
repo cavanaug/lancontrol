@@ -1,6 +1,6 @@
 # Driver development checklist for agents
 
-**switchctl** — https://github.com/cavanaug/switchctl
+**lanctl** — https://github.com/cavanaug/lancontrol
 
 Use this checklist when adding a driver, extending a model profile, or
 qualifying another operation. [CONTRIBUTING.md](../CONTRIBUTING.md) is the
@@ -75,10 +75,12 @@ define the behavior to preserve.
   `qualified_firmware` governs stock switch admission. The top-level
   `openwrt` entry tracks its upstream stable release independently of
   board-specific capability qualification.
-- Keep authentication and teardown in the driver. Use verified SSH host
-  keys and require an explicit Telnet target for plaintext Telnet. Use
-  Scrapligo — https://github.com/scrapli/scrapligo — and an evidenced
-  prompt/mode profile for native CLI sessions.
+- Open SSH through `internal/transport/sshmgmt`. The shared `sshconn`
+  backend owns platform selection, including Scrapligo PTYs, Windows
+  OpenSSH pipes, and in-process password SSH with a verified remote PTY.
+  Keep prompts, modes, and command framing in the device profile, not
+  the platform backend.
+  Verify SSH host keys and require explicit selection of plaintext Telnet.
   Parse complete typed results; do not expose native command passthrough
   as a driver capability.
 - Return a typed [`switches.Connection`](../internal/switches/switch.go).
@@ -87,6 +89,33 @@ define the behavior to preserve.
   arrays, leave unknown optional fields absent, and preserve explicit false,
   zero, and empty values where meaningful. Prefer device identity, VLANs,
   membership, PVID, and port status before adding diagnostics.
+
+### Share data within a read
+
+Use [`readsnapshot`](../internal/readsnapshot/cache.go) for typed data groups
+that several read services derive from the same native response. Put one cache
+on the authenticated driver instance. Define keys for validated, immutable
+data groups and tag them with their invalidation dependencies. Do not cache
+raw protocol replies, credentials (including opaque key values), or objects
+that a renderer or caller can mutate. Fetch only the groups the view needs.
+
+- The CLI and API start a read scope for a composed view. A group normally
+  lives only within that operation. A positive maximum age opts that group
+  into connection-local reuse; qualify that freshness policy first. No scope
+  means a live read. A snapshot is not a device-wide atomic transaction.
+- Invalidate affected groups by dependency tag after a native write attempt,
+  including a lost acknowledgement. Invalidate all on reconnect or close.
+  Device events can invalidate groups, too; without an event source, use a
+  bounded age or operation-only reuse for externally changeable state.
+- Force refresh skips data from earlier operations but still shares within the
+  new read. Bypass caching for mutation guards, backup, restore, independent
+  readback, and any intentional before/after check. A failed refresh must not
+  silently report an old value. A load that overlaps invalidation must not
+  republish the invalidated value.
+- Test the public command's complete native request sequence, a narrow view
+  that skips unrelated groups, and a second request that observes changed
+  data. Prove dependency invalidation and freshness without removing any
+  identity, ownership, or consistency check.
 
 ## 3. Qualify mutations without changing the public contract
 

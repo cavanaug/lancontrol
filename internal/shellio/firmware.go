@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/firmware"
 )
 
 func ShowOpenWrtReleases(out io.Writer, inventory firmware.OpenWrtReleaseInventory) error {

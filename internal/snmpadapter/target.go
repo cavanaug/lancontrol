@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type RefreshOptions struct {
@@ -398,15 +398,17 @@ func (w *targetWorker) refresh(ctx context.Context, job refreshJob) bool {
 	}
 	cancel()
 
-	// The facade returns the bare sentinel when the service is absent. A
-	// wrapped driver error may mean the active device failed qualification.
-	if readErr == switchclient.ErrUnsupported && job.group == PortGroup {
+	// Only explicit missing services (including the legacy bare sentinel)
+	// are skipped. A wrapped driver rejection can be a qualification failure.
+	var missing switches.MissingCapability
+	absent := readErr == switchclient.ErrUnsupported || errors.As(readErr, &missing)
+	if absent && job.group == PortGroup {
 		w.finish(job.destination, started, nil, readErr)
 		return false
 	}
 	// An absent non-port reader produces a fresh empty sample so walks
 	// can advance past those objects.
-	if readErr != nil && readErr != switchclient.ErrUnsupported {
+	if readErr != nil && !absent {
 		w.disconnect()
 		w.deferReconnect()
 		w.finish(job.destination, started, nil, readErr)

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestGS324TChangeSetVerifiesUnchangedConfiguration(t *testing.T) {

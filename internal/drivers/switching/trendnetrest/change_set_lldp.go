@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) supportsChangeSetLLDP() bool {

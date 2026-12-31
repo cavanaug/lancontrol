@@ -1,3 +1,4 @@
-/switchctl
-/wifictl
+/lanctl
 /dist/
+__pycache__/
+*.pyc

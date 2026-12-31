@@ -14,12 +14,12 @@ import (
 func TestDebugLogsDeviceHTTPRequestsWithoutChangingAPIOutput(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	var out, stderr bytes.Buffer
 	previous := ""
-	for _, level := range []string{"", "1", "2", "3"} {
+	for _, level := range []string{"", "1", "2", "3", "4"} {
 		out.Reset()
 		stderr.Reset()
 		args := []string{"api", "get", "/device", "--host", server.URL}
@@ -56,11 +56,16 @@ func TestDebugLogsDeviceHTTPRequestsWithoutChangingAPIOutput(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(log)
-		if !strings.Contains(text, "target="+server.URL) || !strings.Contains(text, "outcome=failed") {
+		if !strings.Contains(text, "                 Discover device\n") ||
+			!strings.Contains(text, "                 Qualify device            outcome=failed") ||
+			strings.Contains(text, "discovery scheme=") {
 			t.Fatalf("missing connection summary: %s", text)
 		}
-		httpDetails := strings.Contains(text, "GET  "+server.URL) && strings.Contains(text, "status=404")
-		if httpDetails != (level == "2" || level == "3") || strings.Contains(text, "phase=tcp") != (level == "3") {
+		if strings.Contains(text, strings.TrimPrefix(server.URL, "http://")) {
+			t.Fatalf("debug log repeated the server address:\n%s", text)
+		}
+		httpErrors := strings.Contains(text, "http/get") && strings.Contains(text, "url=/") && strings.Contains(text, "status=404")
+		if !httpErrors || strings.Contains(text, "http/tcp") != (level == "4") {
 			t.Fatalf("wrong network detail for level %s:\n%s", level, text)
 		}
 	}
@@ -74,7 +79,7 @@ func TestDebugOutputStderrKeepsOpenAPIClean(t *testing.T) {
 	if err := run(t.Context(), args, nil, &out, &stderr); err != nil || !json.Valid(out.Bytes()) {
 		t.Fatalf("expected clean OpenAPI JSON, error=%v, stderr=%q", err, &stderr)
 	}
-	if !strings.Contains(stderr.String(), "start program=switchctl command=api level=2") ||
+	if !strings.Contains(stderr.String(), "start program=lanctl command=api level=2") ||
 		!strings.Contains(stderr.String(), "finish outcome=ok") || strings.Contains(stderr.String(), "Debug log:") {
 		t.Fatalf("unexpected stderr: %q", &stderr)
 	}

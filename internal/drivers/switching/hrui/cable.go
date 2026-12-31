@@ -10,8 +10,9 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 // The exact draft firmware images contain this form but do not link it from
@@ -24,6 +25,7 @@ type cableObservation struct {
 }
 
 func (d *Device) CableTest(ctx context.Context, port string) (switches.CableTestResult, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if d.profile == nil || d.profile.copperPorts == 0 || d.mac == "" || webmgmt.VerifiedOnly(ctx) {
 		return switches.CableTestResult{}, switches.ErrUnsupported
 	}
@@ -88,10 +90,10 @@ func (d *Device) CableTest(ctx context.Context, port string) (switches.CableTest
 	// This stock form performs the action through GET. Use the dedicated
 	// one-attempt client so the HTTP transport cannot replay the request.
 	query := url.Values{"page": {"cable_diag"}, before.control: {"on"}}
-	action := *d
-	action.client = webmgmt.SingleAttempt(d.client)
+	action := Device{origin: d.origin, client: webmgmt.SingleAttempt(d.client)}
 	defer action.client.CloseIdleConnections()
 	page, err = action.readPage(ctx, "/info.cgi?"+query.Encode())
+	d.snapshots.Invalidate("configuration")
 	if err != nil {
 		return switches.CableTestResult{}, fmt.Errorf("%w: cable action response: %v", switches.ErrApplyUncertain, err)
 	}

@@ -8,8 +8,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const managementIPv4View = "/IpSettingRpm.htm"
@@ -68,7 +68,7 @@ func (d *device) ApplyManagementIPv4(ctx context.Context, intent switches.Manage
 	if after.Configured != nil {
 		query = url.Values{"dhcpSetting": {"disable"}, "ip_address": {address}, "ip_netmask": {mask}, "ip_gateway": {gateway}}
 	}
-	page, sendErr := d.exchange(ctx, "/ip_setting.cgi", managementIPv4View, query, nil)
+	page, sendErr := d.applyForm(ctx, "/ip_setting.cgi", managementIPv4View, query)
 	tip := managementIPv4Tip.FindAllSubmatch(page, 2)
 	ack := sendErr == nil && len(tip) == 1 && string(tip[0][1]) == "Operation successful."
 	check, cancel := context.WithTimeout(ctx, 8*time.Second)

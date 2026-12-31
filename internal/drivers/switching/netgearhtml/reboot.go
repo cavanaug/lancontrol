@@ -15,8 +15,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -82,7 +82,7 @@ func (d *device) Reboot(ctx context.Context) (switches.RebootResult, error) {
 	if password == "" {
 		return switches.RebootResult{}, errors.New("NETGEAR reboot verification requires a password")
 	}
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return switches.RebootResult{}, err
 	}
@@ -95,7 +95,7 @@ func (d *device) Reboot(ctx context.Context) (switches.RebootResult, error) {
 		return switches.RebootResult{}, fmt.Errorf("%w: NETGEAR uptime cannot establish a reboot baseline", switches.ErrConflict)
 	}
 
-	page, err = d.page(ctx, rebootPath, loginPath, nil)
+	page, err = d.page(ctx, "Prepare reboot", rebootPath, loginPath, nil)
 	if err != nil {
 		return switches.RebootResult{}, err
 	}
@@ -110,7 +110,7 @@ func (d *device) Reboot(ctx context.Context) (switches.RebootResult, error) {
 	started := time.Now()
 	// Restart can interrupt the response. Submit exactly once and use
 	// authenticated uptime readback to establish the outcome.
-	_, sendErr := d.page(ctx, rebootPath+"/a1", rebootPath, form)
+	_, sendErr := d.postChange(ctx, "Reboot device", rebootPath+"/a1", rebootPath, form)
 	check, cancel := context.WithDeadline(ctx, started.Add(rebootVerifyWindow))
 	defer cancel()
 	after, err := d.verifyReboot(check, password, started, before.uptime)

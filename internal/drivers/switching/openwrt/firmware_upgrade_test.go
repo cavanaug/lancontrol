@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestFirmwareUpgradePinsImageAndBacksUpBeforeDeploy(t *testing.T) {
@@ -145,7 +145,7 @@ func (f *firmwareFixture) targetBuild() string {
 	return "25.12.7 r33999-abcdef0123"
 }
 
-func (f *firmwareFixture) Read(_ context.Context, _, _ string) (string, error) {
+func (f *firmwareFixture) Command(_ context.Context, _, _ string) (string, error) {
 	mac := "02:00:00:00:00:ab"
 	if f.otherDevice {
 		mac = "02:00:00:00:00:cd"
@@ -161,25 +161,25 @@ func (f *firmwareFixture) Transfer(_ context.Context, label, boot, script string
 	}
 	var response string
 	switch label {
-	case "attended firmware check":
+	case "Check attended firmware":
 		if !strings.Contains(script, "owut check --verbose") || strings.Contains(script, "owut download") ||
 			strings.Contains(script, "sysupgrade") || input != nil {
 			return errors.New("not a metadata-only check")
 		}
 		f.checks++
 		response = f.checkReport
-	case "firmware staging lock":
+	case "Lock firmware staging":
 		response = "locked"
-	case "firmware staging cleanup":
+	case "Clean firmware staging":
 		if !f.installing {
 			f.cleanups++
 		}
-	case "firmware upload capacity", "attended firmware readiness":
+	case "Check upload capacity", "Check download readiness":
 		response = "ready"
 		if f.noSpace {
 			response = "space"
 		}
-	case "firmware upload":
+	case "Upload firmware":
 		if f.noSpace {
 			panic("upload started without sufficient staging space")
 		}
@@ -187,12 +187,12 @@ func (f *firmwareFixture) Transfer(_ context.Context, label, boot, script string
 		if err != nil || !bytes.Equal(data, fixtureImage) || !strings.Contains(script, "MemAvailable") {
 			return errors.New("unexpected upload")
 		}
-	case "attended firmware download":
+	case attendedDownload:
 		if !strings.Contains(script, "owut download") {
 			return errors.New("not a prepare-only download")
 		}
 		response = string(fixtureImage)
-	case "firmware validation":
+	case "Validate firmware":
 		if f.reject || !strings.Contains(script, "/sbin/sysupgrade --test") ||
 			!strings.Contains(script, "sha256sum") {
 			return errors.New("unvalidated firmware")
@@ -200,11 +200,11 @@ func (f *firmwareFixture) Transfer(_ context.Context, label, boot, script string
 		version, revision, _ := strings.Cut(f.targetBuild(), " ")
 		response = `{"supported_devices":["glinet,gl-mt6000"],"version":{"dist":"OpenWrt","version":"` +
 			version + `","revision":"` + revision + `"}}`
-	case "firmware configuration backup":
+	case "Back up configuration":
 		response = string([]byte{0x1f, 0x8b, 1})
-	case "firmware install":
+	case "Install firmware":
 		if !f.saved || !strings.Contains(script, `/sbin/sysupgrade "$@" </dev/null >/dev/null 2>&1 &`) ||
-			!strings.Contains(script, `switchctl "$image" </dev/null`) || !strings.Contains(script, "sha256sum") {
+			!strings.Contains(script, `lanctl "$image" </dev/null`) || !strings.Contains(script, "sha256sum") {
 			return errors.New("invalid flash command")
 		}
 		f.installing = true

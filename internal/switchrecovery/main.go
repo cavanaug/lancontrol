@@ -12,7 +12,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 type configuration struct {

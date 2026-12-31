@@ -2,8 +2,8 @@
 
 > **For agentic workers:** Use `subagent-driven-development` or `executing-plans` to implement this plan task by task. Steps use checkboxes for tracking.
 
-**Goal:** Implement the same `api session` workflow in `switchctl` and
-`wifictl` so one local process can stage, optionally preview, and commit
+**Goal:** Implement a common `lanctl api session` workflow across the
+switch and wireless v1 contracts so one local process can stage, optionally preview, and commit
 multiple resource changes on one device.
 
 **Architecture:** Share the framing and draft lifecycle; keep route
@@ -22,7 +22,7 @@ support per profile.
 - One target per process; no listener or persisted session store. Preserve
   the one-shot method/path API and the existing target/credential parsing.
   Preserve the older wireless one-shot forms as well; share the new
-  session wire protocol across both binaries.
+  session wire protocol across both contracts.
 - Validate at most 128 KiB per line and 64 KiB per request body. Retain at
   most 100 staged steps and 1 MiB of accepted mutation data.
 - Preview is optional. Commit always preflights; success clears the draft
@@ -96,7 +96,7 @@ firmware persistence and reports `unknown` / `unverified`.
 `internal/switchcli/api_session_test.go`, `internal/switchcli/api.go`,
 `internal/apisession/session.go`, `internal/apisession/session_test.go`,
 `internal/switchclient/client.go`, `internal/switchcli/api_openapi.go`,
-`schemas/switchctl/v1/openapi-base.json`, `scripts/check-api-schemas.py`,
+`schemas/switch/v1/openapi-base.json`, `scripts/check-api-schemas.py`,
 `docs/automation.md`.
 
 `runAPISession(ctx, args, in, out)` owns one `switchclient.Client` and uses
@@ -145,7 +145,7 @@ preserved. Do not route a batch through a loop of `Client.Apply` calls.
   exit-only after an attempted write that failed. Flush one reply before
   reading the next request; neither malformed input nor EOF commits.
 - [ ] Describe `api session` and its message schemas under
-  `x-switchctl-transport.session`, with references to the existing route
+  `x-lanctl-transport.session`, with references to the existing route
   and body schemas. Keep the existing `paths` unchanged. Add contract
   checks for representative request, result, and error envelopes; include
   the optional preview ID and persistence enums. Update API help and
@@ -192,15 +192,15 @@ its fixtures pass the grouped preflight, lock, and readback tests.
   switch-driver coverage complete. Keep individual fixture
   qualifications separate from authorized hardware testing.
 
-## 4. Expose the same session contract on `wifictl`
+## 4. Expose sessions on the wireless contract
 
 **Files:** `internal/wificli/api.go`, `internal/wificli/api_session.go`,
 `internal/wificli/api_session_test.go`, `internal/wireless/model.go`,
 `internal/drivers/wireless/openwrt/mutate.go`,
 `internal/drivers/wireless/openwrt/radio_mutation.go`,
 `internal/drivers/wireless/openwrt/mutations_test.go`,
-`schemas/wifictl/v1/openapi.json`, `schemas/wifictl/v1/embed.go`,
-`docs/wifictl/api-v1.md`, `scripts/check-api-schemas.py`.
+`schemas/wireless/v1/openapi.json`, `schemas/wireless/v1/embed.go`,
+`docs/wireless/api-v1.md`, `scripts/check-api-schemas.py`.
 
 - [ ] Run the same framing and lifecycle fixtures in both CLI adapters.
   Add wireless cases for SSID path encoding, radio and WLAN validation,
@@ -224,12 +224,12 @@ its fixtures pass the grouped preflight, lock, and readback tests.
   persisted-configuration and runtime readback to qualify the two
   outcome fields separately. Reject unsupported combinations before
   writing. Keep replay and unqualified profiles out of native commit.
-- [ ] Add `wifictl api openapi` as a self-contained offline export with the
+- [ ] Add `lanctl api openapi --schema wireless-v1` as a self-contained offline export with the
   same session transport extension, resolving the checked-in schema's
   relative references to local components in the emitted document.
-  Preserve the existing one-shot `x-cli` contract. Document the same
+  Export only the method-first one-shot interface. Document the same
   session request and response shapes in both guides, with
   device-class-specific resource examples.
-- [ ] Run the wireless driver fixtures and `task check`. Verify both
-  binaries export session schemas offline, emit the same lifecycle
-  envelopes, and leave their existing one-shot entry points usable.
+- [ ] Run the wireless driver fixtures and `task check`. Verify that both
+  contract exports describe session schemas offline and that both adapters
+  emit the expected lifecycle envelopes without breaking one-shot requests.

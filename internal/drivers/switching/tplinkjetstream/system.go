@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var uptimeFormat = regexp.MustCompile(`^([0-9]+) day - ([0-9]{1,2}) hour - ([0-9]{1,2}) min - ([0-9]{1,2}) sec$`)

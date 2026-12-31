@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -24,7 +24,7 @@ func (s *session) checkManagementWebUI(ctx context.Context, page []byte) error {
 	if !s.hasMultiGigLayer2() || !bytes.Contains(page, []byte(webTimeoutChunk)) {
 		return ErrUnsupportedProfile
 	}
-	asset, err := s.client.request(ctx, webTimeoutAsset, "", "")
+	asset, err := s.client.request(ctx, "Check web timeout support", webTimeoutAsset, "", "")
 	if err != nil {
 		return err
 	}
@@ -44,7 +44,11 @@ func (s *session) readManagementWeb(ctx context.Context) (switches.ManagementWeb
 	if err := s.get(ctx, "sysSystemCtrl", &ctrl); err != nil {
 		return switches.ManagementWeb{}, err
 	}
-	minutes, err := strconv.Atoi(strings.TrimSpace(ctrl.Timeout))
+	return decodeManagementWebTimeout(ctrl.Timeout)
+}
+
+func decodeManagementWebTimeout(raw string) (switches.ManagementWeb, error) {
+	minutes, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || minutes < minWebTimeoutMin || minutes > maxWebTimeoutMin {
 		return switches.ManagementWeb{}, errors.New("TRENDnet reported an invalid web idle timeout")
 	}
@@ -57,9 +61,13 @@ func (s *session) readManagementWeb(ctx context.Context) (switches.ManagementWeb
 }
 
 func (c *Client) ManagementWeb(ctx context.Context) (switches.ManagementWeb, error) {
-	return readQualified(ctx, c, func(s *session) (switches.ManagementWeb, error) {
-		return s.readManagementWeb(ctx)
-	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ctrl, err := (readSource{client: c}).systemControl(ctx)
+	if err != nil {
+		return switches.ManagementWeb{}, err
+	}
+	return ctrl.web, ctrl.webErr
 }
 
 func (c *Client) MutateManagementWeb(ctx context.Context, intent switches.ManagementWebIntent, apply bool) (switches.Result, error) {
@@ -120,7 +128,7 @@ func (s *session) mutateManagementWeb(ctx context.Context, intent switches.Manag
 		"FuncName":                     "UserInterfaceSet",
 		"systemWebAutoTimeoutInterval": strconv.Itoa(after.IdleTimeoutMinutes),
 	}
-	if err := s.rpc(ctx, "BatchPost", []any{fields}, nil); err != nil {
+	if err := s.rpc(ctx, "Apply web timeout", "BatchPost", []any{fields}, nil); err != nil {
 		return switches.Result{}, attempted(err)
 	}
 	actual, err := s.readManagementWeb(ctx)

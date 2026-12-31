@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
-const scanTopologyChanged = "wifictl-scan-topology"
+const scanTopologyChanged = "lanctl-scan-topology"
 
 func scanRadioMatches(id, band string) bool {
 	return id == qualified2GHzRadio && band == "2g" || id == qualified5GHzRadio && band == "5g"
@@ -28,7 +28,7 @@ func scanInterfaces(snapshot wirelessSnapshot, runtime map[string]interfaceObser
 		info := runtime[observer.ifname]
 		if info.mode != "AP" || !phyNamePattern.MatchString(info.phy) || info.frequency == nil ||
 			*info.frequency <= 0 || info.channel == nil || *info.channel <= 0 {
-			return nil, operating, wireless.Unavailable("could not confirm the scan radio's operating AP channel")
+			return nil, operating, wireless.OperationFailed("could not confirm the scan radio's operating AP channel")
 		}
 		if operating.phy != "" && (info.phy != operating.phy || *info.frequency != *operating.frequency || *info.channel != *operating.channel) {
 			return nil, operating, wlanConflict("the scan interfaces do not share one operating channel")
@@ -37,7 +37,7 @@ func scanInterfaces(snapshot wirelessSnapshot, runtime map[string]interfaceObser
 		operating = info
 	}
 	if len(names) == 0 {
-		return nil, operating, wireless.Unavailable("the scan radio has no active access point")
+		return nil, operating, wireless.OperationFailed("the scan radio has no active access point")
 	}
 	for name, info := range runtime {
 		if info.phy == operating.phy && !slices.Contains(names, name) {
@@ -66,7 +66,7 @@ func (d *Device) Scan(ctx context.Context, radioID string, frequencies ...int) (
 	if !d.supportsGLMT6000() {
 		return wireless.Scan{}, wireless.Unsupported("this OpenWrt board and firmware are not qualified for triggered scans")
 	}
-	snapshot, err := d.readSnapshot(ctx)
+	snapshot, err := d.loadSnapshot(ctx)
 	if err != nil {
 		return wireless.Scan{}, err
 	}
@@ -85,7 +85,7 @@ func (d *Device) Scan(ctx context.Context, radioID string, frequencies ...int) (
 	if len(frequencies) != 0 {
 		allowed := scanFrequencies(d.phyInfo(ctx, operating.phy).channels)
 		if len(allowed) == 0 {
-			return wireless.Scan{}, wireless.Unavailable("could not confirm the scan radio's enabled frequencies")
+			return wireless.Scan{}, wireless.OperationFailed("could not confirm the scan radio's enabled frequencies")
 		}
 		requested = slices.Clone(frequencies)
 		slices.Sort(requested)
@@ -117,11 +117,11 @@ printf '%s\n' "$live" | awk -v phy='phy#` + strings.TrimPrefix(operating.phy, "p
   END { for (name in expected) if (!seen[name] || !ap[name] || !on_channel[name]) invalid=1; exit invalid }
 ' || { printf '%s\n' '` + scanTopologyChanged + `'; exit 0; }
 read -r uptime idle < /proc/uptime || exit 1
-printf 'wifictl-scan-start %s\n' "$uptime"
+printf 'lanctl-scan-start %s\n' "$uptime"
 LC_ALL=C iw dev ` + names[0] + ` scan freq ` + strings.Join(freqArgs, " ") + ` passive`
 	scan := wireless.Scan{Observer: d.identity.Hostname, RadioID: radioID, Started: time.Now().UTC(),
 		OperatingFrequencyMHz: operating.frequency, RequestedMHz: requested, Neighbors: []wireless.Neighbor{}}
-	text, err := d.read(ctx, "triggered wireless scan", command)
+	text, err := d.read(ctx, "Scan for neighbors", command)
 	if err != nil {
 		return wireless.Scan{}, err
 	}
@@ -129,10 +129,10 @@ LC_ALL=C iw dev ` + names[0] + ` scan freq ` + strings.Join(freqArgs, " ") + ` p
 		return wireless.Scan{}, wlanConflict("the scan PHY or channel changed before the trigger")
 	}
 	header, dump, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	start, ok := strings.CutPrefix(header, "wifictl-scan-start ")
+	start, ok := strings.CutPrefix(header, "lanctl-scan-start ")
 	started, err := strconv.ParseFloat(start, 64)
 	if !ok || err != nil || !(started >= 0) {
-		return wireless.Scan{}, wireless.Unavailable("OpenWrt did not report the triggered scan start")
+		return wireless.Scan{}, wireless.OperationFailed("OpenWrt did not report the triggered scan start")
 	}
 	scan.Finished = time.Now().UTC()
 	if strings.HasPrefix(dump, "scan aborted!") {

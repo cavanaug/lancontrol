@@ -7,13 +7,39 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type testPortDescriptions []switches.PortStatus
 
 func (ports testPortDescriptions) PortStatus(context.Context) ([]switches.PortStatus, error) {
 	return ports, nil
+}
+
+func TestShowSTPUsesEOSRoleAndStateValues(t *testing.T) {
+	var out bytes.Buffer
+	status := switches.STPStatus{Enabled: true, Version: "rstp", Ports: []switches.STPPort{
+		{Port: "1", Role: "vendor role", State: "vendor state", RoleKind: switches.STPPortRoleRoot, StateKind: switches.STPPortStateForwarding, PathCost: "3"},
+		{Port: "2", RoleKind: switches.STPPortRoleDesignated, StateKind: switches.STPPortStateForwarding, PathCost: "3"},
+		{Port: "3", RoleKind: switches.STPPortRoleAlternate, StateKind: switches.STPPortStateDiscarding, PathCost: "3"},
+		{Port: "4", RoleKind: switches.STPPortRoleBackup, StateKind: switches.STPPortStateLearning, PathCost: "3"},
+		{Port: "5", RoleKind: switches.STPPortRoleDisabled, StateKind: switches.STPPortStateDisabled, PathCost: "65535"},
+	}}
+	if err := showSTP(&out, status); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(out.String()), " ")
+	for _, row := range []string{
+		"1 forwarding root 3",
+		"2 forwarding designated 3",
+		"3 discarding alternate 3",
+		"4 learning backup 3",
+		"5 disabled - 65535",
+	} {
+		if !strings.Contains(text, row) {
+			t.Errorf("missing %q:\n%s", row, &out)
+		}
+	}
 }
 
 func TestConsoleShowsInterfaceDescriptions(t *testing.T) {

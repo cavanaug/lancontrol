@@ -46,6 +46,6 @@ persistence or forwarding behavior on hardware.
   committing changes to a disabled slot.
 - In interface configuration: `poe disabled` and `no poe disabled` change
   administrative enablement. `poe priority {low|medium|high|critical}` is
-  a switchctl extension and maps to the native priorities `0`–`3`.
+  a lanctl extension and maps to the native priorities `0`–`3`.
   `poe limit W watts` selects manual limiting and accepts whole watts.
   There is no command to reset the limit to automatic.

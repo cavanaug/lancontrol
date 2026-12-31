@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type disconnectFixture struct {
@@ -14,7 +14,7 @@ type disconnectFixture struct {
 }
 
 func (f *disconnectFixture) RunTransaction(ctx context.Context, label, bootID, script string, readback func(context.Context, string)) (string, error) {
-	if label != "client disconnect" || bootID != mutationBootID {
+	if label != "Disconnect client" || bootID != mutationBootID {
 		f.t.Fatalf("unexpected write target: %q, %q", label, bootID)
 	}
 	f.script = script

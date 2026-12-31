@@ -10,7 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type nativePort struct {
@@ -42,39 +43,76 @@ func (d *device) readPorts(ctx context.Context) ([]nativePort, dataScript, error
 	if err != nil {
 		return nil, nil, err
 	}
+	ports, err := d.decodePorts(data)
+	return ports, data, err
+}
+
+func (d *device) decodePorts(data dataScript) ([]nativePort, error) {
 	var table [][]*int
 	if data.decode("ds_PortSetting", &table) != nil || len(table) != d.ports {
-		return nil, nil, invalidData("physical port table")
+		return nil, invalidData("physical port table")
 	}
 	ports := make([]nativePort, len(table))
 	limits := [...]int{2, 1, len(portModes) - 1, len(portModes) - 1, 1}
 	for index, row := range table {
 		if len(row) != len(limits) {
-			return nil, nil, invalidData("physical port row")
+			return nil, invalidData("physical port row")
 		}
 		for i, value := range row {
 			if value == nil || *value < 0 || *value > limits[i] {
-				return nil, nil, invalidData("physical port field")
+				return nil, invalidData("physical port field")
 			}
 		}
 		port := nativePort{link: *row[0], admin: *row[1], mode: *row[2], speed: *row[3], flow: *row[4]}
 		if port.link == 2 && (port.speed == 0 || port.admin == 0) {
-			return nil, nil, invalidData("active physical port")
+			return nil, invalidData("active physical port")
 		}
 		ports[index] = port
 	}
-	return ports, data, nil
+	return ports, nil
+}
+
+type portView struct {
+	ports    []nativePort
+	portsErr error
+	trunks   nativeTrunks
+	trunkErr error
+	inline   bool
+}
+
+var portViewKey = readsnapshot.NewKey[portView]("edge-port-script", "switch-state")
+var trunkViewKey = readsnapshot.NewKey[nativeTrunks]("edge-trunk-script", "switch-state")
+
+func (d *device) readPortView(ctx context.Context) (portView, error) {
+	return readsnapshot.Get(ctx, &d.reads, portViewKey, 0, func(ctx context.Context) (portView, error) {
+		data, err := d.script(ctx, portScript)
+		if err != nil {
+			return portView{}, err
+		}
+		// The two tables share a script but are validated independently.
+		// Failure in one must not disable the other reader.
+		var view portView
+		view.ports, view.portsErr = d.decodePorts(data)
+		view.inline = hasTrunks(data)
+		if view.inline {
+			view.trunks, view.trunkErr = d.decodeTrunks(data)
+		}
+		return view, nil
+	})
 }
 
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ports, _, err := d.readPorts(ctx)
+	view, err := d.readPortView(ctx)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]switches.PortStatus, len(ports))
-	for i, port := range ports {
+	if view.portsErr != nil {
+		return nil, view.portsErr
+	}
+	result := make([]switches.PortStatus, len(view.ports))
+	for i, port := range view.ports {
 		result[i] = port.status(i)
 	}
 	return result, nil
@@ -91,11 +129,16 @@ func (d *device) ConfiguredLAGs(ctx context.Context) ([]switches.LAG, error) {
 func (d *device) lagMembership(ctx context.Context, configured bool) ([]switches.LAG, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	data, err := d.script(ctx, portScript)
+	view, err := d.readPortView(ctx)
 	if err != nil {
 		return nil, err
 	}
-	trunks, err := d.readTrunks(ctx, data)
+	trunks, err := view.trunks, view.trunkErr
+	if !view.inline {
+		trunks, err = readsnapshot.Get(ctx, &d.reads, trunkViewKey, 0, func(ctx context.Context) (nativeTrunks, error) {
+			return d.readTrunks(ctx, nil)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,14 +179,22 @@ func (t nativeTrunks) enabledMasks() []string {
 	return t.masks
 }
 
+func hasTrunks(data dataScript) bool {
+	return data["ds_TrunkStat"] != nil && data["ds_TrunkList"] != nil
+}
+
 func (d *device) readTrunks(ctx context.Context, data dataScript) (nativeTrunks, error) {
-	if data["ds_TrunkStat"] == nil || data["ds_TrunkList"] == nil {
+	if !hasTrunks(data) {
 		var err error
 		data, err = d.script(ctx, "/DS/Trunking.js")
 		if err != nil {
 			return nativeTrunks{}, err
 		}
 	}
+	return d.decodeTrunks(data)
+}
+
+func (d *device) decodeTrunks(data dataScript) (nativeTrunks, error) {
 	on, err := data.number("ds_TrunkStat", 0, 1)
 	if err != nil {
 		return nativeTrunks{}, err
@@ -253,10 +304,19 @@ func (s nativeVLANState) validPVID(index, pvid int) bool {
 	return true
 }
 
+var vlanViewKey = readsnapshot.NewKey[nativeVLANState]("edge-qvlan-script", "switch-state")
+
+func (d *device) readVLANView(ctx context.Context) (nativeVLANState, error) {
+	return readsnapshot.Get(ctx, &d.reads, vlanViewKey, 0, func(ctx context.Context) (nativeVLANState, error) {
+		state, _, err := d.readVLANs(ctx)
+		return state, err
+	})
+}
+
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state, _, err := d.readVLANs(ctx)
+	state, err := d.readVLANView(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +331,7 @@ func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state, _, err := d.readVLANs(ctx)
+	state, err := d.readVLANView(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +345,7 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	config, _, err := d.readManagementIPv4(ctx)
+	config, _, err := d.managementIPv4(ctx)
 	return config, err
 }
 
@@ -295,6 +355,10 @@ type nativeManagementIPv4 struct {
 }
 
 func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv4, nativeManagementIPv4, error) {
+	return d.managementIPv4(readsnapshot.Bypass(ctx))
+}
+
+func (d *device) managementIPv4(ctx context.Context) (switches.ManagementIPv4, nativeManagementIPv4, error) {
 	var native nativeManagementIPv4
 	data, err := d.script(ctx, systemScript)
 	if err != nil {
@@ -315,7 +379,7 @@ func (d *device) readManagementIPv4(ctx context.Context) (switches.ManagementIPv
 	if bits != 32 || (native.gateway != "0.0.0.0" && !switches.IPv4Host(native.gateway)) {
 		return switches.ManagementIPv4{}, native, invalidData("IPv4 netmask or gateway")
 	}
-	state, _, err := d.readVLANs(ctx)
+	state, err := d.readVLANView(ctx)
 	if err != nil {
 		return switches.ManagementIPv4{}, native, err
 	}

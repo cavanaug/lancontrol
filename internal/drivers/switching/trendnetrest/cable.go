@@ -12,8 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const cableStartPath = "/api/ports/cablediag_extended/"
@@ -45,7 +46,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	if uplink == "" {
 		return switches.CableTestResult{}, fmt.Errorf("%w: TRENDnet management uplink is unknown", switches.ErrConflict)
 	}
-	lags, err := d.LinkAggregation(ctx)
+	lags, err := d.readLiveLAGMembership(ctx)
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
@@ -53,7 +54,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
-	ports, err := d.ports(ctx)
+	ports, err := d.ports(readsnapshot.Bypass(ctx))
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
@@ -105,7 +106,7 @@ func (d *device) startCableTest(ctx context.Context, port string) (string, error
 	req.Header.Set("Authorization", "Bearer "+d.token)
 	client := webmgmt.SingleAttempt(d.client)
 	defer client.CloseIdleConnections()
-	response, err := client.Do(req)
+	response, err := webmgmt.Do(client, req, "Start cable test")
 	if err != nil {
 		return "", err
 	}

@@ -1,6 +1,6 @@
 # 0020: Grandstream GWN772x Layer 2 Lite web family
 
-Status: Implemented for `GWN7721P` (`V1.1A`, qualified on firmware `1.0.7.129` and `1.0.7.128`; upgraded live `1.0.7.105` → `1.0.7.128` → `1.0.7.129` via `switchctl`).
+Status: Implemented for `GWN7721P` (`V1.1A`, qualified on firmware `1.0.7.129` and `1.0.7.128`; upgraded live `1.0.7.105` → `1.0.7.128` → `1.0.7.129` via `lanctl`).
 
 ## Context
 

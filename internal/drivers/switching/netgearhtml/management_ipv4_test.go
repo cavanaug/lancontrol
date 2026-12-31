@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestGS324TManagementIPv4ReadsAddressAndDNS(t *testing.T) {

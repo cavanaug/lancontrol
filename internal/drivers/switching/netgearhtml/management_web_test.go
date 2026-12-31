@@ -11,9 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestGS324TManagementWebReadAndMutate(t *testing.T) {
@@ -24,6 +25,7 @@ func TestGS324TManagementWebReadAndMutate(t *testing.T) {
 	admin := "Enable"
 	writes := 0
 	diverge := false
+	statusReads := 0
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -38,6 +40,9 @@ func TestGS324TManagementWebReadAndMutate(t *testing.T) {
 			io.WriteString(w, `<table><tr><td>Model Name</td><td>Software Version</td></tr>
 <tr><td>GS324T</td><td>1.0.0.43</td></tr>
 <tr><td aid="1_10_1_left">Serial Number</td><td aid="1_10_1_right">FIXTURESN123</td></tr></table>`)
+		case statusPath:
+			statusReads++
+			changeSetPortStatusFixture(w, "Rack uplink")
 		case httpConfigPath:
 			fmt.Fprintf(w, `<form method="post" action="/httpConfiguration_rw.html">
 <input type="hidden" name="CSRFToken" value="http-csrf">
@@ -128,15 +133,27 @@ func TestGS324TManagementWebReadAndMutate(t *testing.T) {
 	}
 
 	// Diverging readback returns ErrApplyUncertain.
+	op := readsnapshot.Scope(ctx)
+	if _, err := conn.Status.PortStatus(op); err != nil {
+		t.Fatal(err)
+	}
 	mu.Lock()
 	diverge = true
 	mu.Unlock()
 	ten := 10
-	if _, err := conn.Mutate(ctx, switches.Mutation{
+	if _, err := conn.Mutate(op, switches.Mutation{
 		Resource: "management_web", Action: "update",
 		ManagementWeb: &switches.ManagementWebIntent{IdleTimeoutMinutes: &ten},
 	}, true); !errors.Is(err, switches.ErrApplyUncertain) {
 		t.Fatalf("diverging readback: got %v, want ErrApplyUncertain", err)
+	}
+	if _, err := conn.Status.PortStatus(op); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if statusReads != 2 || writes != 3 {
+		t.Fatalf("status reads = %d, writes = %d, want 2 independent status reads and 3 writes", statusReads, writes)
 	}
 }
 

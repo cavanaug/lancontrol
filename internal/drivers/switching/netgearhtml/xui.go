@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const vlanConfigPath = "/vlanConfiguration.html"
@@ -19,10 +20,13 @@ const vlanConfigPath = "/vlanConfiguration.html"
 var xuiRowPrefix = regexp.MustCompile(`^1\.[0-9]{1,4}\.[0-9]{1,4}\.$`)
 
 type xuiStep struct {
-	path  string
-	after writeState
-	form  func(*goquery.Selection, url.Values) error
-	lags  []switches.LAG // Pin logical membership targets when creating a VLAN.
+	path           string
+	item           string
+	after          writeState
+	form           func(*goquery.Selection, url.Values) error
+	lags           []switches.LAG // Pin configured LAGs and their physical members across a write.
+	logicalAccess  bool
+	memberAdminLAG string
 }
 
 func (d *device) runXUISteps(ctx context.Context, before writeState, steps []xuiStep, affected []int, apply bool) (writeState, error) {
@@ -50,10 +54,21 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 	if err != nil {
 		return writeState{}, err
 	}
-	if !expected.sameConfig(topology) {
+	if !step.sameConfig(expected, topology) {
 		return writeState{}, fmt.Errorf("%w: NETGEAR configuration changed during validation", switches.ErrConflict)
 	}
-	page, err := d.page(ctx, step.path, loginPath, nil)
+	var port, source, target int
+	if step.logicalAccess {
+		port = affected[0]
+		source, target = topology.ports[port].PVID, step.after.ports[port].PVID
+		if err := d.checkLogicalVLANBitmaps(ctx, topology, port, source, target); err != nil {
+			return writeState{}, err
+		}
+	}
+	page, err := d.page(ctx, "Read "+step.item, step.path, loginPath, nil)
+	if err == nil && step.logicalAccess {
+		page, err = d.selectLogicalPVIDView(ctx, page)
+	}
 	if err != nil {
 		return writeState{}, err
 	}
@@ -70,7 +85,7 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 		return writeState{}, err
 	}
 	if len(affected) > 0 {
-		status, err := d.portStatusRows(ctx)
+		status, err := d.loadPortStatusRows(ctx)
 		if err != nil {
 			return writeState{}, err
 		}
@@ -78,7 +93,15 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 			return writeState{}, fmt.Errorf("%w: NETGEAR port configuration changed before submission", switches.ErrConflict)
 		}
 		topology.status = status
-		if err := d.checkXUILAGState(ctx, expected, topology, affected, step.lags); err != nil {
+		if err := d.checkXUIStepPorts(ctx, expected, topology, affected, step, true); err != nil {
+			return writeState{}, err
+		}
+		if step.logicalAccess && !topology.hasAlternateLogicalVLANManagement(port, step.lags) {
+			return writeState{}, fmt.Errorf("%w: alternate management port is no longer active", switches.ErrConflict)
+		}
+	}
+	if step.logicalAccess || step.memberAdminLAG != "" {
+		if err := d.checkQualifiedConfigurationIdentity(ctx); err != nil {
 			return writeState{}, err
 		}
 	}
@@ -88,27 +111,95 @@ func (d *device) runXUIStep(ctx context.Context, expected writeState, step xuiSt
 	if err := ctx.Err(); err != nil {
 		return writeState{}, err
 	}
-	response, writeErr := d.page(ctx, step.path+"/a1", step.path, values)
+	response, writeErr := d.postChange(ctx, "Apply "+step.item, step.path+"/a1", step.path, values)
 	actual, readErr := d.readWriteState(ctx)
-	if writeErr != nil || !xuiAck(response, step.path) || readErr != nil || !step.after.sameConfig(actual) {
+	ack := xuiAck(response, step.path) || step.memberAdminLAG != "" && xuiPortAdvisory(response)
+	if writeErr != nil || !ack || readErr != nil || !step.sameConfig(step.after, actual) {
 		return writeState{}, fmt.Errorf("%w: could not verify NETGEAR %s change", switches.ErrApplyUncertain, step.path)
 	}
 	if step.lags != nil {
-		if err := d.checkXUILAGState(ctx, expected, actual, affected, step.lags); err != nil {
+		if err := d.checkXUIStepPorts(ctx, expected, actual, affected, step, false); err != nil {
+			return writeState{}, fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
+		}
+	}
+	if step.memberAdminLAG != "" {
+		if err := d.checkQualifiedConfigurationIdentity(ctx); err != nil {
+			return writeState{}, fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
+		}
+	}
+	if step.logicalAccess {
+		if err := d.checkLogicalVLANBitmaps(ctx, actual, port, source, target); err != nil {
 			return writeState{}, fmt.Errorf("%w: %v", switches.ErrApplyUncertain, err)
 		}
 	}
 	return actual, nil
 }
 
+func (step xuiStep) sameConfig(before, after writeState) bool {
+	if step.memberAdminLAG != "" {
+		if !reflect.DeepEqual(before.ports, after.ports) {
+			return false
+		}
+		// VLAN Status can omit the aggregate while its last member is
+		// disabled. The raw interface table must still match exactly.
+		before.vlans = withoutEffectiveLAG(before.vlans, step.memberAdminLAG)
+		after.vlans = withoutEffectiveLAG(after.vlans, step.memberAdminLAG)
+	}
+	return before.sameConfig(after)
+}
+
+func withoutEffectiveLAG(vlans []switches.VLAN, lag string) []switches.VLAN {
+	result := slices.Clone(vlans)
+	matches := func(port string) bool { return port == lag }
+	for i := range result {
+		result[i].Tagged = slices.DeleteFunc(slices.Clone(result[i].Tagged), matches)
+		result[i].Untagged = slices.DeleteFunc(slices.Clone(result[i].Untagged), matches)
+	}
+	return result
+}
+
+func (d *device) checkXUIStepPorts(ctx context.Context, before, current writeState, affected []int, step xuiStep, preSubmit bool) error {
+	if step.memberAdminLAG == "" {
+		return d.checkXUILAGState(ctx, before, current, affected, step.lags)
+	}
+	groups, err := d.liveLAGGroups(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameLAGConfiguration(step.lags, groups) {
+		return fmt.Errorf("%w: NETGEAR EtherChannel configuration changed", switches.ErrConflict)
+	}
+	if index := affected[0]; preSubmit && !*step.after.status[index].Enabled {
+		group := slices.IndexFunc(groups, func(group switches.LAG) bool { return group.ID == step.memberAdminLAG })
+		if group < 0 {
+			return fmt.Errorf("%w: NETGEAR could not confirm EtherChannel %s", switches.ErrConflict, step.memberAdminLAG)
+		}
+		return current.checkLAGMemberShutdown(index, groups[group], groups)
+	}
+	return nil
+}
+
+func xuiPortAdvisory(page *goquery.Document) bool {
+	if page == nil {
+		return false
+	}
+	form := page.Find(`form[action="` + statusPath + `/a1"]`)
+	flag, flagOK := xuiInput(form, "err_flag")
+	message, messageOK := xuiInput(form, "err_msg")
+	// Stock firmware can report a member-port error after setting Admin
+	// Mode. Only this exact operation can succeed by independent readback.
+	return isPostForm(form) && flagOK && (flag == "0" || flag == "1") &&
+		messageOK && strings.TrimSpace(message) != ""
+}
+
 func (d *device) checkXUILAGState(ctx context.Context, before, current writeState, affected []int, groups []switches.LAG) error {
 	if groups != nil {
-		fresh, err := d.LinkAggregation(ctx)
+		fresh, err := d.liveLAGGroups(ctx)
 		if err != nil {
 			return err
 		}
 		if !sameLAGConfiguration(groups, fresh) || !sameLAGMemberVLANs(before, current, affected, groups) {
-			return fmt.Errorf("%w: NETGEAR LAG or member VLAN state changed during VLAN creation", switches.ErrConflict)
+			return fmt.Errorf("%w: NETGEAR LAG or member VLAN state changed during validation", switches.ErrConflict)
 		}
 	}
 	return current.checkMembershipPorts(affected, groups)

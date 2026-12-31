@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestCopyRunningConfigMergesThroughNativeChangeSet(t *testing.T) {

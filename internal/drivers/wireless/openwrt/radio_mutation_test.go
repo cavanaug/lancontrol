@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const radioFixtureConfig = `{"radio0":{"type":"wifi-device","driver":"mac80211","band":"2g","anonymous":false,"channel":"11","htmode":"HE20"},
@@ -72,10 +72,10 @@ func newRadioFixture(t *testing.T) (*Device, *radioFixture) {
 	}, f
 }
 
-func (f *radioFixture) Read(_ context.Context, label, command string) (string, error) {
+func (f *radioFixture) Command(_ context.Context, label, command string) (string, error) {
 	f.commands = append(f.commands, command)
 	switch label {
-	case "radio mutation configuration":
+	case "Read radio config":
 		if f.beforeRead != nil {
 			f.beforeRead(f)
 		}
@@ -87,22 +87,22 @@ func (f *radioFixture) Read(_ context.Context, label, command string) (string, e
 			return config, nil
 		}
 		return wifiFixtureHash + " " + networkFixtureHash + " " + mutationBootID + "\n" + config, nil
-	case "WLAN mutation runtime":
+	case "Read active WLANs":
 		return f.runtime, nil
-	case "wireless interface state":
+	case "Read WLAN interfaces":
 		return f.iw, nil
-	case "regulatory channel restrictions":
+	case "Read channel limits":
 		return f.channels, nil
-	case "effective regulatory domain":
+	case "Read regulatory domain":
 		return f.regulatory, nil
-	case "regulatory country list":
+	case "List supported countries":
 		return `{"results":[{"code":"US"}]}`, nil
-	case "radio radar check":
+	case "Check radar":
 		return f.dfsStatus, nil
-	case "radio mutation station count":
+	case "Count radio stations":
 		f.stationChecks++
 		return f.stations[command], f.stationError
-	case "radio mutation transmit power":
+	case "Read TX power":
 		if f.actual == "" {
 			return "\ttxpower 23.00 dBm\n", nil
 		}
@@ -114,7 +114,7 @@ func (f *radioFixture) Read(_ context.Context, label, command string) (string, e
 }
 
 func (f *radioFixture) RunTransaction(ctx context.Context, label, bootID, command string, verify func(context.Context, string)) (string, error) {
-	if (label != "radio mutation apply" && label != "regulatory apply") || bootID != mutationBootID {
+	if (label != "Apply radio config" && label != "Apply country code") || bootID != mutationBootID {
 		f.t.Fatalf("unexpected private operation: %q", label)
 	}
 	f.writeCommand = command
@@ -369,7 +369,7 @@ func TestRadioMutationChecksFreshStateAndVerifiesAppliedFields(t *testing.T) {
 		t.Fatalf("invalid transaction shell: %s, %v", out, err)
 	}
 	for _, text := range []string{
-		"/var/lock/wifictl-wireless", "commit wireless", "/sbin/wifi reload",
+		"/var/lock/lanctl-wireless", "commit wireless", "/sbin/wifi reload",
 		`"radio1", "channel", "40"`, `"radio1", "htmode", "HE40"`, `"radio1", "txpower", "18"`,
 	} {
 		if !strings.Contains(f.writeCommand, text) {
@@ -461,7 +461,7 @@ func testRadioMutationScript(t *testing.T, status, channels, station, iw, afterS
 	marker := filepath.Join(dir, "staged")
 	commitMarker := filepath.Join(dir, "committed")
 	script := strings.NewReplacer(
-		"/var/lock/wifictl-wireless", lock,
+		"/var/lock/lanctl-wireless", lock,
 		wlanPendingCheck, "true",
 		wlanBaselineCommand, `printf '%s' "$FIXTURE_BASELINE"`,
 		"/sbin/wifi reload", "fixture_reload",

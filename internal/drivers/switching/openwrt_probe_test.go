@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestOpenWrtSSHDiscoveryUsesPublicLuCILanding(t *testing.T) {

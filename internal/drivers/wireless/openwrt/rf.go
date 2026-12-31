@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type interfaceObservation struct {
@@ -35,6 +36,13 @@ func (o *interfaceObservation) agreeWith(other interfaceObservation) {
 	o.txPower = agreedValue(o.txPower, other.txPower)
 }
 
+func copyObservation(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	return new(*value)
+}
+
 func agreedValue(first, second *int) *int {
 	if first != nil && second != nil && *first == *second {
 		return first
@@ -44,8 +52,14 @@ func agreedValue(first, second *int) *int {
 
 var iwChannelPattern = regexp.MustCompile(`^channel ([0-9]+) \(([0-9]+) MHz\), width: ([0-9+]+) MHz(?:, center1: ([0-9]+) MHz)?`)
 
+var interfaceSnapshot = readsnapshot.NewKey[map[string]interfaceObservation]("wireless-interfaces", "wireless")
+
+func (d *Device) displayInterfaceInfo(ctx context.Context) (map[string]interfaceObservation, error) {
+	return readsnapshot.Get(ctx, &d.snapshots, interfaceSnapshot, 0, d.interfaceInfo)
+}
+
 func (d *Device) interfaceInfo(ctx context.Context) (map[string]interfaceObservation, error) {
-	text, err := d.read(ctx, "wireless interface state", "LC_ALL=C iw dev")
+	text, err := d.read(ctx, "Read WLAN interfaces", "LC_ALL=C iw dev")
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +152,7 @@ func (d *Device) Survey(ctx context.Context) ([]wireless.Survey, error) {
 	}
 	survey := []wireless.Survey{}
 	for _, observer := range snapshot.observers(false, true) {
-		text, err := d.read(ctx, "wireless survey", "LC_ALL=C iw dev "+observer.ifname+" survey dump")
+		text, err := d.read(ctx, "Read radio survey", "LC_ALL=C iw dev "+observer.ifname+" survey dump")
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +210,7 @@ func (d *Device) Neighbors(ctx context.Context) (wireless.Scan, error) {
 	for _, observer := range snapshot.observers(false, true) {
 		// The dump command reads cfg80211's existing cache without triggering
 		// a scan. Cached BSS entries do not establish full-channel coverage.
-		text, err := d.read(ctx, "cached wireless neighbors", "LC_ALL=C iw dev "+observer.ifname+" scan dump")
+		text, err := d.read(ctx, "Read cached neighbors", "LC_ALL=C iw dev "+observer.ifname+" scan dump")
 		if err != nil {
 			return wireless.Scan{}, err
 		}

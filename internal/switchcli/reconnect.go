@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *console) renewExpiredSession(ctx context.Context, cause error) (retry bool, err error) {

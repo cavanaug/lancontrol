@@ -12,7 +12,7 @@ import (
 )
 
 func TestAPITPLinkEasySmart(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
 		name, firmware, loginCode, apiError string
 		recognized                          bool
@@ -21,10 +21,10 @@ func TestAPITPLinkEasySmart(t *testing.T) {
 	}{
 		{"qualified", "1.0.0 Build 20211021 Rel.58928", "0", "", true, true, 1, 1},
 		{"missing device MAC", "1.0.0 Build 20211021 Rel.58928", "0", "", true, false, 1, 1},
-		{"unrecognized page", "", "", "unavailable", false, false, 0, 0},
-		{"rejected login", "", "1", "unavailable", true, false, 1, 0},
+		{"unrecognized page", "", "", "operation_failed", false, false, 0, 0},
+		{"rejected login", "", "1", "operation_failed", true, false, 1, 0},
 		{"unqualified firmware", "1.0.0 Build 20210101 Rel.12345", "0", "unsupported", true, true, 1, 1},
-		{"invalid VLAN membership", "1.0.0 Build 20211021 Rel.58928", "0", "unavailable", true, true, 1, 1},
+		{"invalid VLAN membership", "1.0.0 Build 20211021 Rel.58928", "0", "operation_failed", true, true, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logins, logouts atomic.Int32
@@ -134,6 +134,19 @@ state:1, portNum:8, count:1, vids:[42], names:["Lab, west"], tagMbrs:[%s], untag
 				t.Fatalf("logins %d, logouts %d; want %d, %d", logins.Load(), logouts.Load(), tc.wantLogins, tc.wantLogouts)
 			}
 			if tc.name == "qualified" {
+				for _, path := range []string{"/ntp", "/syslog"} {
+					response, _, err := callAPI(t, "get", path, "", "--host", server.URL, "--username", "admin")
+					expectAPIError(t, "fw_unsupported", response, err)
+				}
+				for _, policy := range [][]string{nil, {"--verified-only"}} {
+					flags := append([]string{"--host", server.URL, "--username", "admin"}, policy...)
+					response, _, err := callAPI(t, "get", "/qos", "", flags...)
+					expectAPIError(t, "unavailable", response, err)
+					if failure := response["error"].(map[string]any); failure["reason"] != "not_implemented" {
+						t.Fatalf("missing implementation with flags %v: %v", policy, failure)
+					}
+				}
+
 				var out, stderr bytes.Buffer
 				args := []string{"command", "--host", server.URL, "--username", "admin", "show", "capabilities", "all"}
 				if err := run(t.Context(), args, nil, &out, &stderr); err != nil {
@@ -146,16 +159,16 @@ state:1, portNum:8, count:1, vids:[42], names:["Lab, west"], tagMbrs:[%s], untag
 					}
 				}
 				for command, want := range map[string]string{
-					"show ntp":        "Unavailable",
-					"show ntp status": "Unavailable",
-					"[no] ntp server HOST (configure session)": "Unavailable",
+					"show ntp":        "FW_Unsupported",
+					"show ntp status": "FW_Unsupported",
+					"[no] ntp server HOST (configure session)": "FW_Unsupported",
 					"show lldp neighbors":                      "Unknown",
 					"show monitor session":                     "Available (?)",
-					"show qos configuration":                   "Not-Implemented",
-					"show qos interfaces":                      "Not-Implemented",
-					"show storm-control":                       "Not-Implemented",
-					"write memory --apply":                     "Not-Implemented",
-					"reload --apply":                           "Not-Implemented",
+					"show qos configuration":                   "Unavailable",
+					"show qos interfaces":                      "Unavailable",
+					"show storm-control":                       "Unavailable",
+					"write memory --apply":                     "Unavailable",
+					"reload --apply":                           "Unavailable",
 					"clear counters":                           "",
 					"show interfaces status":                   "Available (v0.2.1)",
 					"Apply management IPv4 changes":            "Available (v0.4.7)",

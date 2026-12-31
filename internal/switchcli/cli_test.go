@@ -16,8 +16,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/version"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/version"
 )
 
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) error {
@@ -92,17 +93,18 @@ func TestCounterErrorsShowsLegacyBadPacketsWithoutClaimingDiscards(t *testing.T)
 func TestShowVLANLeavesMissingNameBlank(t *testing.T) {
 	var out bytes.Buffer
 	err := showVLANs(&out, []switches.VLAN{
-		{ID: 1, Name: "Fixture", Tagged: []string{"lan1"}},
+		{ID: 3, Name: "Guest	network"},
+		{ID: 1, Name: "Fixture", Tagged: []string{"lan1", "lan10"}, Untagged: []string{"lan2", "lan1"}},
 		{ID: 2, Tagged: []string{"lan2"}},
-		{ID: 3, Name: "Guest\tnetwork"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(out.String(), "\n")
-	if strings.Join(strings.Fields(lines[1]), " ") != "1 Fixture lan1" ||
-		strings.Join(strings.Fields(lines[2]), " ") != "2 lan2" ||
-		strings.Join(strings.Fields(lines[3]), " ") != `3 Guest\tnetwork` {
+	if strings.Join(strings.Fields(lines[0]), " ") != "VLAN Name Status Ports" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "1 Fixture - lan1, lan2, lan10" ||
+		strings.Join(strings.Fields(lines[2]), " ") != "2 - lan2" ||
+		strings.Join(strings.Fields(lines[3]), " ") != "3 Guest"+string(rune(92))+"tnetwork -" {
 		t.Fatalf("unexpected VLAN table:\n%s", &out)
 	}
 }
@@ -110,7 +112,7 @@ func TestShowVLANLeavesMissingNameBlank(t *testing.T) {
 func TestVersionExitsWithoutStdin(t *testing.T) {
 	var out, stderr bytes.Buffer
 	err := run(context.Background(), []string{"--version"}, nil, &out, &stderr)
-	if err != nil || out.String() != "switchctl "+version.Current()+"\n" || stderr.Len() != 0 {
+	if err != nil || out.String() != "lanctl "+version.Current()+"\n" || stderr.Len() != 0 {
 		t.Fatalf("--version: stdout %q, stderr %q, error %v", out.String(), stderr.String(), err)
 	}
 }
@@ -145,7 +147,7 @@ func TestDefaultAndExplicitShell(t *testing.T) {
 		var out, stderr bytes.Buffer
 		err = run(context.Background(), args, in, &out, &stderr)
 		in.Close()
-		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") || strings.Contains(out.String(), "switchctl#") {
+		if err != nil || !strings.Contains(out.String(), "connect HOST [USERNAME]") || strings.Contains(out.String(), "lanctl#") {
 			t.Fatalf("%v did not start the shell: output %q, stderr %q, error %v", args, out.String(), stderr.String(), err)
 		}
 	}
@@ -166,7 +168,7 @@ func TestAutoDetectedOpenWrtIgnoresWebUsername(t *testing.T) {
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "username")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SWITCHCTL_USERNAME", "web-admin")
+	t.Setenv("LANCONTROL_USERNAME", "web-admin")
 	t.Setenv("FIXTURE_SSH_USER", capture)
 	const ssh = `#!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -202,7 +204,7 @@ exit 1
 
 func TestConsolePromptShowsTargetAndMode(t *testing.T) {
 	c := console{}
-	if got := c.prompt(); got != "switchctl# " {
+	if got := c.prompt(); got != "lanctl# " {
 		t.Fatalf("disconnected prompt = %q", got)
 	}
 	c.device = &switches.Connection{Session: testReadOnlySwitch{}}
@@ -217,7 +219,7 @@ func TestConsolePromptShowsTargetAndMode(t *testing.T) {
 		t.Fatalf("configuration prompt = %q", got)
 	}
 	c.disconnect()
-	if got := c.prompt(); got != "switchctl# " {
+	if got := c.prompt(); got != "lanctl# " {
 		t.Fatalf("prompt after disconnect = %q", got)
 	}
 }
@@ -266,7 +268,7 @@ func TestConsoleConnectReplacesSessionAfterPendingChangesAreResolved(t *testing.
 	}
 	missing := (&url.URL{Scheme: "jetstream-fixture", Path: filepath.Join(t.TempDir(), "missing")}).String()
 	if err := c.execute(t.Context(), []string{"connect", missing}); err == nil || c.device != nil ||
-		c.prompt() != "switchctl# " {
+		c.prompt() != "lanctl# " {
 		t.Fatalf("failed replacement left an active session: %v (prompt %q)", err, c.prompt())
 	}
 }
@@ -309,6 +311,16 @@ func TestShellCommitOnlyPreviewsWithDryRun(t *testing.T) {
 	}
 	if err := c.execute(ctx, []string{"commit"}); err != nil || plan.applies != 1 || c.pending() {
 		t.Fatalf("commit: writes %d, pending %t, error %v", plan.applies, c.pending(), err)
+	}
+}
+
+func TestPreviewOnlyBlocksWiredPlanApply(t *testing.T) {
+	plan := &testStagedVLAN{}
+	c := console{}
+	ctx := shellio.WithPreviewOnly(t.Context())
+	attempted, err := c.applyConfigurationPlan(ctx, plan)
+	if attempted || err == nil || !strings.Contains(err.Error(), "preview-only") || plan.applies != 0 {
+		t.Fatalf("preview-only boundary: attempted=%t writes=%d error=%v", attempted, plan.applies, err)
 	}
 }
 

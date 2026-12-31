@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestRFReportCombinesReadsWithoutTriggeringScan(t *testing.T) {
@@ -194,7 +194,7 @@ func (*reportAP) Radios(context.Context) ([]wireless.Radio, error) {
 
 func (ap *reportAP) Survey(context.Context) ([]wireless.Survey, error) {
 	if ap.surveyFails {
-		return nil, wireless.Unavailable("fixture survey failed")
+		return nil, wireless.OperationFailed("fixture survey failed")
 	}
 	return []wireless.Survey{
 		{RadioID: "radio0", FrequencyMHz: 2437, NoiseDBm: new(-90), InUse: true},

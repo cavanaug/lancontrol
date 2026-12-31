@@ -7,6 +7,11 @@ Use [AGENTS.md](AGENTS.md) for repository guidance and the
 [automation guide](docs/automation.md) for the public wire contract. For
 operator-facing commands, follow the [EOS subset and its exceptions](docs/cli.md).
 
+Before Lancontrol 1.0.0, CLI and backup formats may change as the design
+settles; document format-breaking changes without carrying obsolete parsers
+solely for compatibility. Starting at 1.0.0, review existing public CLI,
+automation, and backup contracts for backwards compatibility before changing them.
+
 Looking for a contribution? See the [device support wishlist](docs/candidate-devices.md)
 for research leads and the evidence that would help. Agents implementing or
 modifying a driver should follow the [driver development checklist](docs/driver-development.md)
@@ -35,7 +40,11 @@ login fingerprint, then qualifies the authenticated model. The per-model
 from driver selection.
 
 1. Use the shared origin and HTTP client policy in
-   [`internal/transport/webmgmt/http.go`](internal/transport/webmgmt/http.go). Keep public probes
+   [`internal/transport/webmgmt/http.go`](internal/transport/webmgmt/http.go). Send requests through
+   `webmgmt.Do` with a fixed `verb + item` description of at most 25 characters,
+   such as `Read NTP` or `Read LLDP neighbors`. Name the device operation,
+   including when a GET starts an action or a POST reads a table.
+   Keep public probes
    bounded and use them to identify the login surface before asking for
    credentials. Return `ErrNoMatch` only when that surface does not identify
    the family. A bare target can retry over HTTP when the initial public HTTPS
@@ -78,6 +87,10 @@ Backup support is qualified by format separately from live support. See the
 bytes on export and decode only fields verified for that format.
 
 For new native CLI drivers, use **Scrapligo** — https://github.com/scrapli/scrapligo.
+Use `internal/transport/sshmgmt` to open a device session and describe each
+operation with a fixed `verb + item` phrase of at most 25 characters.
+The transport writes the diagnostics; keep
+device values, arguments, and payloads out of descriptions.
 Define the prompts, modes, and transitions in a profile. See the
 [OpenWrt shell profile](internal/transport/openwrtssh/shell.yaml) for an example. Use
 verified SSH host keys for SSH and an explicit plaintext origin for Telnet.
@@ -139,7 +152,7 @@ coordination, and readback that accounts for known VLAN/PVID side effects.
 - Cover unauthenticated probe misses, no credential submission on
   unrecognized surfaces, terminal login/profile failures, and malformed or
   incomplete reads. [The switch registry test](internal/drivers/switching/registry_test.go)
-  covers dispatch fallthrough. [`switches/client_test.go`](switches/client_test.go)
+  covers dispatch fallthrough. [`switchclient/client_test.go`](internal/switchclient/client_test.go)
   and [`cli_test.go`](internal/switchcli/cli_test.go) exercise missing capabilities and the
   consumer-facing behavior.
 - For writes, assert request counts as well as results: plan and no-op apply
@@ -150,7 +163,7 @@ coordination, and readback that accounts for known VLAN/PVID side effects.
   and [`api_test.go`](internal/switchcli/api_test.go).
 - Update the [support matrix](docs/supported-devices.md) for the
   specific revision, transport, services, and limitations. Check
-  `go run ./cmd/switchctl --help` for changes to invocation. Use documentation
+  `go run ./cmd/lanctl --help` for changes to invocation. Use documentation
   addresses in examples.
 
 ## Local verification
@@ -160,9 +173,9 @@ Run `task --list` to discover the available tasks:
 
 | Task | What it does |
 | --- | --- |
-| `task build` | Builds `switchctl`, `wifictl`, and `switchctl-snmpd` into `dist/`. |
+| `task build` | Builds `lanctl` and `lanctl-snmpd` into `dist/`. |
 | `task test` | Runs the full Go test suite with the race detector. |
-| `task schemas` | Builds `switchctl` and `wifictl`, validates their OpenAPI definitions, and checks JSON from offline CLI runs. |
+| `task schemas` | Checks both v1 OpenAPI contracts and offline JSON responses through `lanctl`. |
 | `task check` | Checks Go formatting, runs `go vet`, and runs `task test` and `task schemas`. |
 
 `task schemas` and `task check` require `python3` with `venv` and pip. The
@@ -175,8 +188,8 @@ You can also run the Go checks directly:
 gofmt -l .                         # Expect no output
 go vet -mod=readonly ./...
 go test -race -mod=readonly ./...
-go build -mod=readonly -o switchctl ./cmd/switchctl
-./switchctl --help
+go build -mod=readonly -o lanctl ./cmd/lanctl
+./lanctl --help
 ```
 
 GitHub Actions runs these checks natively on Linux amd64, Linux arm64, and
@@ -190,17 +203,17 @@ CI uses the same schema checker and dependency file.
 ## Releases
 
 Update `internal/version/VERSION` to the next `vMAJOR.MINOR.PATCH` version
-before releasing. `switchctl`, `wifictl`, and `switchctl-snmpd` all report
+before releasing. `lanctl` and `lanctl-snmpd` both report
 that version with `+dev` in development builds. Push a matching tag to
-build all three with the exact release version. CI creates one draft
+build both with the exact release version. CI creates one draft
 release after the native build and test jobs pass. Review the release notes
 and publish it manually.
 
-The draft includes platform archives for all three commands on Linux amd64,
-Linux arm64, and macOS arm64, the generated `switchctl-openapi.json`
-contract, a release `SHA256SUMS` file, and `switchctl-source.tar.gz` with the
-corresponding source and vendored Go dependencies. Each platform archive contains
+The draft includes platform archives for `lanctl` and `lanctl-snmpd` on
+Linux amd64, Linux arm64, and macOS arm64, exported OpenAPI contracts, a
+release `SHA256SUMS` file, and a source archive with vendored Go
+dependencies. Each platform archive contains
 the binary, project license, and third-party notices. The separately
 downloaded `libscrapli` asset is not included. To build from the source
-archive without fetching Go dependencies, run `go build -mod=vendor ./cmd/switchctl`
+archive without fetching Go dependencies, run `go build -mod=vendor ./cmd/lanctl`
 from the extracted source directory.

@@ -20,9 +20,9 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter"
-	"github.com/cavanaug/switchctl/internal/snmpadapter/config"
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/config"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 const (
@@ -160,6 +160,30 @@ func TestEndpointAuthPrivDiscoversSameEngineAfterRestart(t *testing.T) {
 	if after.AuthoritativeEngineID == "" || after.AuthoritativeEngineID != before.AuthoritativeEngineID ||
 		after.AuthoritativeEngineBoots != before.AuthoritativeEngineBoots+1 {
 		t.Fatal("engine identity was not retained with an advanced boots count")
+	}
+}
+
+func TestEndpointAuthPrivServesFromPreviousEngineMarker(t *testing.T) {
+	dir := t.TempDir()
+	const id = "80007ed9050123456789abcdef0123456789abcdef"
+	for _, ext := range []string{".state", ".pending"} {
+		path := filepath.Join(dir, "snmp-engine-65617374"+ext)
+		data := "switchctl-snmp-engine-v1\n65617374\n" + id + "\n4\n"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := monitorUser()
+	ep := fixtureEndpoint(t, dir, "east", "", user, new(readObserver))
+	client := authPriv(user)
+	initClient(t, ep, client)
+	reply, err := client.Get([]string{uptimeOID})
+	if err != nil || reply.Error != gosnmp.NoError {
+		t.Fatalf("authPriv GET after upgrade: %+v, %v", reply, err)
+	}
+	params := reply.SecurityParameters.(*gosnmp.UsmSecurityParameters)
+	if fmt.Sprintf("%x", params.AuthoritativeEngineID) != id || params.AuthoritativeEngineBoots != 5 {
+		t.Fatalf("wire engine identity or boots changed unexpectedly: %x, %d", params.AuthoritativeEngineID, params.AuthoritativeEngineBoots)
 	}
 }
 
@@ -504,7 +528,7 @@ func TestEndpointPublishesTypedTrafficCounters(t *testing.T) {
 	if got := waitForPacket(t, client, ".1.3.6.1.2.1.2.2.1.13.10"); got.Type != gosnmp.Counter32 || got.Value != uint(0) {
 		t.Fatalf("ifInDiscards.10 = %+v", got)
 	}
-	if os.Getenv("SWITCHCTL_SNMPD_NETSNMP") == "1" {
+	if os.Getenv("LANCONTROL_SNMPD_NETSNMP") == "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "snmpget", "-m", "", "-On", "-r", "0", "-t", "1", "-v3", "-l", "authPriv",
@@ -681,8 +705,8 @@ func TestLegacyPacketOnlySwitchOmitsUnqualifiedCounterSubtrees(t *testing.T) {
 }
 
 func TestNetSNMPInteroperability(t *testing.T) {
-	if os.Getenv("SWITCHCTL_SNMPD_NETSNMP") != "1" {
-		t.Skip("set SWITCHCTL_SNMPD_NETSNMP=1 to run the independent loopback client")
+	if os.Getenv("LANCONTROL_SNMPD_NETSNMP") != "1" {
+		t.Skip("set LANCONTROL_SNMPD_NETSNMP=1 to run the independent loopback client")
 	}
 	dir := t.TempDir()
 	eastUser := monitorUser()

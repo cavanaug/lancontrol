@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestConsoleCompletionFollowsModeAndCapabilities(t *testing.T) {

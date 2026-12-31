@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/firmware"
 )
 
 // ErrNoMatch means the unauthenticated probe did not identify this family.
@@ -95,6 +95,10 @@ type Connection struct {
 	NTPWriteProbeError error
 	LLDPWriteError     error
 	RSTPWriteError     error
+	// SyslogCapabilityError records a known restriction on both syslog surfaces.
+	SyslogCapabilityError error
+	// SyslogWriteError records a known restriction that leaves reads available.
+	SyslogWriteError error
 }
 
 // Services are bound by the exact device profile. A nil interface is not
@@ -102,6 +106,8 @@ type Connection struct {
 type Services struct {
 	ChangeSet              changeset.Service[Mutation]
 	ConfigCopyWrites       ConfigCopyWrites
+	ConfigDisplayOnly      bool // The wired projection is not a qualified file backup domain.
+	RunningConfigRead      RunningConfigReader
 	SyslogChangeSet        bool
 	ManagementWebChangeSet bool
 	AccessVLANChangeSet    changeset.Service[Mutation]
@@ -109,12 +115,17 @@ type Services struct {
 	TrunkVLANRead          TrunkVLANReader
 	TrunkVLANChangeSet     bool // The native ChangeSet accepts TrunkVLAN intents.
 	VLAN                   VLANReader
+	VLANDefinitionRead     VLANDefinitionReader
+	VLANSummaryRead        VLANSummaryReader
+	VLANPolicyRead         VLANPolicyReader
 	PortVLAN               PortVLANReader
 	VLANEdit               VLANEditor
 	PortEdit               PortEditor
 	PortDescriptionForce   bool
 	PortProtectionForce    bool
 	Status                 StatusReader
+	// StatusOperationalOnly excludes port status from running configuration.
+	StatusOperationalOnly  bool
 	InterfaceDescRead      InterfaceDescriptionReader
 	LogicalDescEdit        LogicalPortDescriptionEditor
 	Counters               CounterReader
@@ -347,6 +358,9 @@ type STPPort struct {
 	Priority string `json:"priority,omitempty"`
 	P2P      string `json:"point_to_point,omitempty"`
 	Edge     string `json:"edge,omitempty"`
+	// Drivers populate these kinds without changing the reported text.
+	RoleKind  STPPortRole  `json:"-"`
+	StateKind STPPortState `json:"-"`
 }
 
 type STPStatus struct {

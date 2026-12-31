@@ -9,8 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestStockLoopModeWrite(t *testing.T) {
@@ -101,6 +102,51 @@ func TestStockLoopModeWrite(t *testing.T) {
 				t.Errorf("spanning-tree mode changed to %q", mode)
 			}
 		})
+	}
+}
+
+func TestStockLoopUncertainApplyEvictsScopedRead(t *testing.T) {
+	profile := &profiles[0]
+	var mu sync.Mutex
+	writes, reads := 0, 0
+	d := topologyFixture(t, profile, false, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.RequestURI() != loopPath {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPost {
+			writes++
+			http.Error(w, "write response lost", http.StatusBadGateway)
+			return
+		}
+		reads++
+		page := loopFixturePage("Off", profile.ports, true)
+		if writes != 0 {
+			// Simulate mode applying but the timer also changing unexpectedly.
+			page = strings.Replace(loopFixturePage("Loop Detection", profile.ports, true), `value="17"`, `value="18"`, 1)
+		}
+		io.WriteString(w, page)
+	})
+	op := readsnapshot.Scope(t.Context())
+	before, err := d.LoopDetectionConfig(op)
+	if err != nil || before.Enabled {
+		t.Fatalf("baseline: %+v, %v", before, err)
+	}
+	intent := switches.LoopDetectionIntent{Mode: new(switches.LoopDetectionDetect), Expected: &before}
+	if result, err := d.MutateLoopDetection(op, intent, true); !errors.Is(err, switches.ErrApplyUncertain) {
+		t.Fatalf("loop apply = %+v, %v; want uncertain", result, err)
+	}
+	status, err := d.LoopProtection(op)
+	if err != nil || status.Mode != "Loop Detection" || status.Interval != "18" {
+		t.Fatalf("status after ambiguous apply = %+v, %v", status, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reads != 5 || writes != 1 {
+		t.Fatalf("native loop GETs/POSTs = %d/%d, want 5/1 (including independent verification)", reads, writes)
 	}
 }
 

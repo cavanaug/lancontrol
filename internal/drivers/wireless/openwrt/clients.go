@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type iwinfoStation struct {
@@ -158,7 +158,7 @@ func (d *Device) interfaceClients(ctx context.Context, observer rfObserver) ([]w
 }
 
 func (d *Device) iwinfoClients(ctx context.Context, observer rfObserver) map[string]wireless.Client {
-	text, err := d.read(ctx, "wireless station details", `ubus call iwinfo assoclist '{"device":"`+observer.ifname+`"}'`)
+	text, err := d.read(ctx, "Read station details", `ubus call iwinfo assoclist '{"device":"`+observer.ifname+`"}'`)
 	var reply struct {
 		Results []iwinfoStation `json:"results"`
 	}
@@ -190,7 +190,7 @@ func iwinfoDBm(value *int) *int {
 }
 
 func (d *Device) kernelClients(ctx context.Context, observer rfObserver) ([]wireless.Client, error) {
-	text, err := d.read(ctx, "connected wireless clients", "LC_ALL=C iw dev "+observer.ifname+" station dump")
+	text, err := d.read(ctx, "List wireless clients", "LC_ALL=C iw dev "+observer.ifname+" station dump")
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +213,7 @@ func (d *Device) kernelClients(ctx context.Context, observer rfObserver) ([]wire
 }
 
 func (d *Device) addHostHints(ctx context.Context, clients []wireless.Client) {
-	text, err := d.read(ctx, "wireless client host hints", "ubus call luci-rpc getHostHints")
+	text, err := d.read(ctx, "Read client host hints", "ubus call luci-rpc getHostHints")
 	var reply map[string]struct {
 		Name string   `json:"name"`
 		IPv4 []string `json:"ipaddrs"`

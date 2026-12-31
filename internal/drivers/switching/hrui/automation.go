@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *Device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {

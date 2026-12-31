@@ -3,10 +3,12 @@
 !go.sum
 !LICENSE
 !cmd/
-!cmd/switchctl-snmpd/
-!cmd/switchctl-snmpd/**
+!cmd/lanctl-snmpd/
+!cmd/lanctl-snmpd/**
 !internal/
 !internal/**
+!schemas/
+!schemas/**
 !third_party/
 !third_party/**
 !scripts/

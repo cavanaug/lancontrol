@@ -16,17 +16,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/sshmgmt"
 )
 
 type firmwareTransport interface {
-	Read(context.Context, string, string) (string, error)
-	Transfer(context.Context, string, string, string, io.Reader, io.Writer) error
+	sshmgmt.Commander
+	sshmgmt.Streamer
 }
 
-type firmwareDevice struct{ session firmwareTransport }
+type firmwareDevice struct {
+	session    firmwareTransport
+	invalidate func() // Set when maintenance shares a wired session.
+}
 
 // ConnectFirmwareUpgrade qualifies the appliance itself. A managed DSA
 // bridge is not required to maintain an AP's firmware.
@@ -35,7 +38,7 @@ func ConnectFirmwareUpgrade(ctx context.Context, target, username string) (switc
 	if err != nil {
 		return nil, nil, err
 	}
-	session, err := openwrtssh.Dial(ctx, host, user, port)
+	session, err := sshmgmt.DialOpenWrt(ctx, host, user, port)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -60,7 +63,7 @@ command -v fwtool >/dev/null && cat /proc/sys/kernel/random/boot_id &&
 printf '%s\n' "$(. /lib/functions/system.sh; get_mac_label)" && ubus call system board`
 
 func (d firmwareDevice) state(ctx context.Context) (firmwareState, error) {
-	text, err := d.session.Read(ctx, "firmware upgrade identity", firmwareStateCommand)
+	text, err := d.session.Command(ctx, "Read firmware identity", firmwareStateCommand)
 	if err != nil {
 		return firmwareState{}, err
 	}
@@ -165,7 +168,7 @@ func (d firmwareDevice) DeployFirmware(ctx context.Context, plan switches.Firmwa
 		return fmt.Errorf("%w: target firmware build differs from the prepared image", switches.ErrConflict)
 	}
 	var backup bytes.Buffer
-	err = stage.run(ctx, "firmware configuration backup", `
+	err = stage.run(ctx, "Back up configuration", `
 /sbin/sysupgrade -b "$work/config.tar.gz" >/dev/null 2>&1 &&
 gzip -t "$work/config.tar.gz" && cat "$work/config.tar.gz"`, nil, &boundedFirmwareOutput{dst: &backup, left: 16 << 20})
 	if err != nil {
@@ -176,6 +179,9 @@ gzip -t "$work/config.tar.gz" && cat "$work/config.tar.gz"`, nil, &boundedFirmwa
 	}
 	if err := saveBackup(backup.Bytes()); err != nil {
 		return err
+	}
+	if d.invalidate != nil {
+		defer d.invalidate()
 	}
 	return stage.install(ctx, plan)
 }
@@ -193,12 +199,15 @@ type firmwareStage struct {
 	handedOff  bool
 }
 
-const firmwareLock = "/tmp/lancontrol-firmware.lock"
+const (
+	firmwareLock     = "/tmp/lancontrol-firmware.lock"
+	attendedDownload = "Download firmware"
+)
 
 func (d firmwareDevice) lock(ctx context.Context, boot string) (*firmwareStage, error) {
 	stage := &firmwareStage{firmwareDevice: d, boot: boot, path: firmwareLock + "/" + rand.Text()}
 	var out bytes.Buffer
-	err := d.session.Transfer(ctx, "firmware staging lock", boot, `umask 077
+	err := d.session.Transfer(ctx, "Lock firmware staging", boot, `umask 077
 if ! mkdir `+firmwareLock+`; then printf busy; exit 0; fi
 if ! mkdir `+stage.path+`; then rmdir `+firmwareLock+`; exit 1; fi
 printf locked`, nil, &boundedFirmwareOutput{dst: &out, left: 32})
@@ -218,7 +227,7 @@ printf locked`, nil, &boundedFirmwareOutput{dst: &out, left: 32})
 
 func (s *firmwareStage) run(ctx context.Context, label, script string, input io.Reader, output io.Writer) error {
 	timeout := 2 * time.Minute
-	if label == "attended firmware download" {
+	if label == attendedDownload {
 		timeout = 15 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -235,7 +244,7 @@ func (s *firmwareStage) clean() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	_ = s.run(ctx, "firmware staging cleanup", `
+	_ = s.run(ctx, "Clean firmware staging", `
 test ! -e "$work/installing" || exit 0
 rm -f "$image" "$work/firmware.sha256sums" "$work/firmware-manifest.json" "$work/config.tar.gz" "$work/metadata.json" &&
 rmdir "$work" && rmdir `+firmwareLock, nil, nil)
@@ -257,7 +266,7 @@ func (s *firmwareStage) upload(ctx context.Context, image io.Reader, size int64)
 	}
 	var out bytes.Buffer
 	// Run the capacity check before sending any image bytes.
-	err := s.run(ctx, "firmware upload capacity", firmwareSpaceCheck(size)+`printf ready`, nil,
+	err := s.run(ctx, "Check upload capacity", firmwareSpaceCheck(size)+`printf ready`, nil,
 		&boundedFirmwareOutput{dst: &out, left: 32})
 	if err != nil {
 		return err
@@ -266,7 +275,7 @@ func (s *firmwareStage) upload(ctx context.Context, image io.Reader, size int64)
 		return fmt.Errorf("%w: insufficient available OpenWrt RAM or /tmp space for the image", switches.ErrConflict)
 	}
 	out.Reset()
-	err = s.run(ctx, "firmware upload", firmwareSpaceCheck(size)+`cat > "$image"`, io.LimitReader(image, size),
+	err = s.run(ctx, "Upload firmware", firmwareSpaceCheck(size)+`cat > "$image"`, io.LimitReader(image, size),
 		&boundedFirmwareOutput{dst: &out, left: 32})
 	if out.String() == "space" {
 		return fmt.Errorf("%w: insufficient available OpenWrt RAM or /tmp space for the image", switches.ErrConflict)
@@ -276,7 +285,7 @@ func (s *firmwareStage) upload(ctx context.Context, image io.Reader, size int64)
 
 func (s *firmwareStage) latest(ctx context.Context, image io.Writer) error {
 	var out bytes.Buffer
-	err := s.run(ctx, "attended firmware readiness", firmwareSpaceCheck(switches.MaxFirmwareImage)+`
+	err := s.run(ctx, "Check download readiness", firmwareSpaceCheck(switches.MaxFirmwareImage)+`
 command -v owut >/dev/null || { printf missing; exit 0; }
 printf ready`, nil, &boundedFirmwareOutput{dst: &out, left: 32})
 	if err != nil {
@@ -294,7 +303,7 @@ printf ready`, nil, &boundedFirmwareOutput{dst: &out, left: 32})
 	script := fmt.Sprintf(`ulimit -f %d || exit 1
 owut download --image "$image" >/dev/null 2>&1 || exit 1
 if test -f "$image"; then cat "$image"; fi`, switches.MaxFirmwareImage/512)
-	return s.run(ctx, "attended firmware download", script, nil,
+	return s.run(ctx, attendedDownload, script, nil,
 		&boundedFirmwareOutput{dst: image, left: switches.MaxFirmwareImage})
 }
 
@@ -311,7 +320,7 @@ test "$(printf '%s' "$validation" | jsonfilter -e '@.allow_backup')" = true || e
 	}
 	script += `/sbin/sysupgrade --test "$image" >/dev/null 2>&1 &&
 fwtool -q -i "$work/metadata.json" "$image" && cat "$work/metadata.json"`
-	err := s.run(ctx, "firmware validation", script, nil, &boundedFirmwareOutput{dst: &output, left: 64 << 10})
+	err := s.run(ctx, "Validate firmware", script, nil, &boundedFirmwareOutput{dst: &output, left: 64 << 10})
 	if err != nil {
 		return "", fmt.Errorf("%w: OpenWrt rejected the image, checksum or requested settings policy", switches.ErrConflict)
 	}
@@ -349,7 +358,7 @@ func (s *firmwareStage) install(ctx context.Context, plan switches.FirmwareUpgra
 		// creating it fails. The controller backup was already saved.
 		args = `"$image"`
 	}
-	err := s.run(ctx, "firmware install", `(
+	err := s.run(ctx, "Install firmware", `(
 `+firmwareDigestCheck(plan.SHA256)+`) && test -x /sbin/sysupgrade && command -v setsid >/dev/null ||
 { printf rejected; exit 0; }
 touch "$work/installing" || { printf rejected; exit 0; }
@@ -358,7 +367,7 @@ touch "$work/installing" || { printf rejected; exit 0; }
 setsid sh -c '
   /sbin/sysupgrade "$@" </dev/null >/dev/null 2>&1 &
   printf submitted
-' switchctl `+args+` </dev/null
+' lanctl `+args+` </dev/null
 result=$?
 exit "$result"`, nil, &boundedFirmwareOutput{dst: &out, left: 32})
 	if out.String() == "rejected" && err == nil {

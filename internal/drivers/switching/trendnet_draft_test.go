@@ -19,9 +19,9 @@ import (
 	"sync"
 	"testing"
 
-	trendnet "github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	trendnet "github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetrpc"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestTRENDnetDraftRPCProfiles(t *testing.T) {

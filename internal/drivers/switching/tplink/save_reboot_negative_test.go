@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 // TL-SG108E v4.0 / 1.0.0 Build 20211021 Rel.58928 exposes native save/reboot

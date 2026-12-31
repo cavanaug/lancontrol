@@ -12,13 +12,13 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 var mutationSectionName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,63}$`)
 
 const (
-	wlanSectionPrefix = "wifictl_"
+	wlanSectionPrefix = "lanctl_"
 	existing5GHzBSS   = "default_radio1"
 )
 
@@ -77,6 +77,7 @@ type wlanBaseline struct {
 
 type wlanCandidate struct {
 	wlanBaseline
+	restore      *restoreBaseline // Only backup restores guard comparison-only state.
 	ssid         string
 	nativeWLAN   bool
 	stationFiles map[string]string
@@ -183,15 +184,15 @@ func (d *Device) planWLAN(ctx context.Context, req wireless.Mutation, ssid strin
 	if err != nil {
 		return wlanCandidate{}, err
 	}
-	return d.planWLANFrom(ctx, req, ssid, baseline)
+	return d.planWLANFrom(ctx, req, ssid, baseline, false)
 }
 
-func (d *Device) planWLANFrom(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline) (wlanCandidate, error) {
+func (d *Device) planWLANFrom(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline, restore bool) (wlanCandidate, error) {
 	current, err := currentWLANInstances(baseline.config.Wireless, req.Operation, ssid)
 	if (req.Operation == wireless.UpdateWLAN || req.Operation == wireless.DeleteWLAN) &&
 		baseline.config.Wireless[existing5GHzBSS].value("ssid") != ssid &&
 		(err != nil || req.WLAN != nil && req.WLAN.Security != wireless.WPA2) {
-		return d.planNativeWLAN(ctx, req, ssid, baseline)
+		return d.planNativeWLAN(ctx, req, ssid, baseline, restore)
 	}
 	if err != nil {
 		return wlanCandidate{}, err
@@ -297,7 +298,7 @@ func qualifiedWLANInstance(name string, section mutationOptions, ssid string, co
 	existing := allowExisting && name == existing5GHzBSS
 	if section[".anonymous"] != false || instance.radio != qualified5GHzRadio ||
 		!mutationSectionName.MatchString(name) || !existing && name != ownedWLANSection(ssid, instance.radio) {
-		return wlanInstance{}, wlanConflict("the exact SSID includes a WLAN section that is not managed by wifictl")
+		return wlanInstance{}, wlanConflict("the exact SSID includes a WLAN section that is not managed by lanctl")
 	}
 	if section.value("mode") != "ap" || section.value("encryption") != "psk2" {
 		return wlanInstance{}, wlanConflict("the exact SSID is outside the managed WPA2 scope")
@@ -575,7 +576,7 @@ type wlanApplyOutcome struct {
 func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, targets []wlanCandidate, command string) (wlanApplyOutcome, error) {
 	var outcome wlanApplyOutcome
 	if ctx.Err() != nil {
-		return outcome, wireless.Unavailable("OpenWrt WLAN mutation was canceled before apply")
+		return outcome, wireless.OperationFailed("OpenWrt WLAN mutation was canceled before apply")
 	}
 	// The base64 stream is reversible; send it only through the private
 	// stdin-only SSH channel, without a PTY or command-line arguments.
@@ -584,7 +585,8 @@ func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, target
 		return outcome, wireless.Unsupported("OpenWrt WLAN apply requires a session that protects sensitive commands")
 	}
 	verified := false
-	status, err := runner.RunTransaction(ctx, "WLAN mutation apply", native.config.bootID, command, func(ctx context.Context, status string) {
+	defer d.snapshots.Invalidate("wireless")
+	status, err := runner.RunTransaction(ctx, "Apply WLAN", native.config.bootID, command, func(ctx context.Context, status string) {
 		if status != "committed" && status != "reload_failed" {
 			return
 		}
@@ -592,20 +594,24 @@ func (d *Device) applyWLANPlan(ctx context.Context, native wlanCandidate, target
 		if err == nil && persistedWLANMatches(native.config, targets, readback) {
 			outcome.saved = true
 			verified = status == "committed" && d.verifyWLANRuntime(ctx, native, targets)
+			if verified && native.restore != nil {
+				_, parityErr := d.verifyRestoreParity(ctx, &readback, native.restore.config, targets, true)
+				verified = parityErr == nil
+			}
 		}
 	})
 	if status == "not_started" {
-		return outcome, wireless.Unavailable("could not open a verified OpenWrt WLAN write channel")
+		return outcome, wireless.OperationFailed("could not open a verified OpenWrt WLAN write channel")
 	}
 	needsAcknowledgement := slices.ContainsFunc(targets, wlanCandidate.needsCredentialReloadAcknowledgement)
 	if err == nil {
 		switch status {
 		case "busy":
-			return outcome, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
+			return outcome, wireless.Conflict("apply_in_progress", "another lanctl apply holds the device lock")
 		case "stale":
 			return outcome, wireless.Conflict("state_changed", "OpenWrt device boot, configuration, or VLAN attachment changed before commit")
 		case "stage_failed":
-			return outcome, wireless.Unavailable("could not stage the OpenWrt WLAN changes before commit")
+			return outcome, wireless.OperationFailed("could not stage the OpenWrt WLAN changes before commit")
 		case "committed":
 			if verified && !needsAcknowledgement {
 				outcome.attempted = true

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var (

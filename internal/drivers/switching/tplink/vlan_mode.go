@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const allPhysicalPorts = (1 << portCount) - 1
@@ -181,7 +181,7 @@ func (d *device) setDot1Q(ctx context.Context, enable, apply bool) (switches.Res
 	}
 
 	query := url.Values{"qvlan_en": {flag}, "qvlan_mode": {"Apply"}}
-	_, writeErr := d.exchange(ctx, "/qvlanSet.cgi", vlanPath, query, nil)
+	_, writeErr := d.applyForm(ctx, "/qvlanSet.cgi", vlanPath, query, vlanGroup)
 	actual, readErr := d.readVLANModeState(ctx)
 	mac, identityErr := d.readIdentity(ctx)
 	currentManagement, managementErr := d.readVLANModeManagement(ctx)

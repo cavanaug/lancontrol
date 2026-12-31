@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching/sodola"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/sodola"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type modelProfile struct {

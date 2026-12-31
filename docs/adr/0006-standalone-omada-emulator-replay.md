@@ -33,7 +33,7 @@ was available for association, VLAN forwarding, or negative tests.
 
 Use the exact EAP773 v2 emulator identity with small synthetic local
 fixtures. Expose typed device identity, WLANs, and the radio status
-sample when available through `wifictl api ... --replay DIRECTORY`.
+sample when available through `lanctl api get /radios --replay DIRECTORY`.
 Reject a simultaneous `--host`. Expose no mutation, client, scan, survey,
 PPSK or per-credential VLAN capability from this replay.
 

@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 var sampleFiles = []string{
@@ -34,6 +35,41 @@ func copySampleFixture(t *testing.T) (string, map[string][]byte) {
 		}
 	}
 	return directory, original
+}
+
+func TestFixtureSharesDecodedInventoryAndInvalidatesOnMutation(t *testing.T) {
+	directory, _ := copySampleFixture(t)
+	conn, err := OpenFixture(t.Context(), directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s := conn.Session.(*fixtureSession)
+	read, reads := s.replay.read, 0
+	s.replay.read = func(ctx context.Context) (Responses, error) {
+		reads++
+		return read(ctx)
+	}
+	ctx := readsnapshot.Scope(t.Context())
+	inv, err := conn.Inventory.Inventory(ctx)
+	if err != nil || len(inv.VLANs) < 2 || len(inv.VLANs[1].Tagged) == 0 {
+		t.Fatalf("inventory = %+v, %v", inv, err)
+	}
+	inv.VLANs[1].Tagged[0] = "changed by caller"
+	vlans, err := conn.VLAN.VLANs(ctx)
+	if err != nil || len(vlans) < 2 || len(vlans[1].Tagged) == 0 || vlans[1].Tagged[0] != "1/0/8" || reads != 1 {
+		t.Fatalf("shared inventory was reread or mutated: VLANs = %+v, error = %v, reads = %d", vlans, err, reads)
+	}
+	name := "Fixture"
+	request := switches.Mutation{Resource: "vlan", Action: "create", VLAN: &switches.VLANIntent{ID: 42, Name: &name}}
+	if result, err := conn.Mutate(t.Context(), request, true); err != nil || !result.Changed {
+		t.Fatalf("fixture-only create = %+v, %v", result, err)
+	}
+	before := reads
+	vlans, err = conn.VLAN.VLANs(ctx)
+	if err != nil || len(vlans) != 4 || vlans[3].Name != name || reads != before+1 {
+		t.Fatalf("VLAN read after replay mutation = %+v, %v; native reads = %d", vlans, err, reads-before)
+	}
 }
 
 func TestOpenFixtureExposesTypedDraftReads(t *testing.T) {

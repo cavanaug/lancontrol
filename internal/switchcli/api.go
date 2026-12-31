@@ -13,12 +13,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/apisession"
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/apisession"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -31,30 +32,30 @@ var errAPIReported = errors.New("automation request failed")
 const apiUsage = `Automation API v1 (local process; no HTTP server)
 
 Before constructing an API call, export the complete OpenAPI 3.1 contract:
-  switchctl api openapi > switchctl-openapi.json
+  lanctl api openapi > lanctl-openapi.json
 
 This works offline, without a target or credentials. In the document:
   paths                  Methods, resource paths, and path parameters
   requestBody            JSON fields and constraints for each write
   responses              Success, warning, and error schemas
-  x-switchctl-transport  Argument arrays, input sources, and exit codes
+  x-lanctl-transport  Argument arrays, input sources, and exit codes
 
 For example, look up paths["/vlans/{id}"].patch before updating /vlans/10.
 
 Usage:
-  switchctl api openapi
-  switchctl api session TARGET
-  switchctl api get /RESOURCE TARGET
-  switchctl api {post|patch} /RESOURCE TARGET MODE BODY
-  switchctl api delete /RESOURCE/ID TARGET MODE
-  switchctl api post {/startup-config/save|/system/reboot} TARGET --apply
-  switchctl api post /interfaces/{id}/cable-test TARGET --apply
+  lanctl api openapi
+  lanctl api session TARGET
+  lanctl api get /RESOURCE TARGET
+  lanctl api {post|patch} /RESOURCE TARGET MODE BODY
+  lanctl api delete /RESOURCE/ID TARGET MODE
+  lanctl api post {/startup-config/save|/system/reboot} TARGET --apply
+  lanctl api post /interfaces/{id}/cable-test TARGET --apply
 
 Put all API request options after METHOD /RESOURCE, in any order.
 
 Target and connection (TARGET, required for all resource requests):
   --host HOST [--username USER] [--allow-http] [--verified-only]
-  Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web
+  Set LANCONTROL_USERNAME for a default login and LANCONTROL_PASSWORD for web
   authentication. Use an ssh:// target and SSH keys on OpenWrt.
 
 Mutation controls (MODE, writes only):
@@ -77,9 +78,9 @@ Request body (where required by a POST or PATCH route):
   GET and DELETE take no body; DELETE takes its ID from the path.
 
 Examples:
-  switchctl api get /capabilities --host switch.example
-  switchctl api get /interfaces/1%2F0%2F7 --host switch.example
-  switchctl api patch /vlans/10 --host switch.example --dry-run -d '{"name":"Guest"}'
+  lanctl api get /capabilities --host switch.example
+  lanctl api get /interfaces/1%2F0%2F7 --host switch.example
+  lanctl api patch /vlans/10 --host switch.example --dry-run -d '{"name":"Guest"}'
 
 In the PATCH example, --host selects the switch, --dry-run previews the
 change, and -d supplies the requested fields.
@@ -123,7 +124,7 @@ type apiChange struct {
 
 func runAPI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if asksForHelp(args) || len(args) > 0 && args[0] == "session" && asksForHelp(args[1:]) {
-		_, err := io.WriteString(out, apiUsage+apisession.Example("switchctl", "switch.example",
+		_, err := io.WriteString(out, apiUsage+apisession.Example("lanctl", "switch.example",
 			`{"op":"stage","method":"patch","path":"/vlans/10","body":{"name":"Guest"}}`))
 		return err
 	}
@@ -172,9 +173,6 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 	if err != nil {
 		return nil, err
 	}
-	if route.RequestSchema != "" {
-		return executeFirmwareAPI(ctx, route.Action, options, in)
-	}
 	var request switchclient.Mutation
 	if route.WriteResource != "" {
 		if route.PreviewOnly && !options.dryRun {
@@ -185,20 +183,39 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 			return nil, err
 		}
 	}
-	options.config, err = apiCredentials(ctx, options.config)
+	connection, closeOwner, err := resolveLANAPIConnection(ctx, options.config)
 	if err != nil {
 		return nil, err
 	}
-	if options.config.Password == "" && switching.RequiresPassword(options.config.Host) {
-		return nil, invalidAPI("set SWITCHCTL_PASSWORD in the environment")
+	var client *switchclient.Client
+	if connection != nil {
+		defer closeOwner()
+		// A recognized composed target never falls through to a different
+		// protocol. Its bound services gate both typed reads and mutations.
+		if route.RequestSchema != "" {
+			return nil, switchclient.ErrUnsupported
+		}
+		client = switchclient.BindConnection(connection)
+	} else {
+		if route.RequestSchema != "" {
+			return executeFirmwareAPI(ctx, route.Action, options, in)
+		}
+		options.config, err = apiCredentials(ctx, options.config)
+		if err != nil {
+			return nil, err
+		}
+		if options.config.Password == "" && switching.RequiresPassword(options.config.Host) {
+			return nil, invalidAPI("set LANCONTROL_PASSWORD in the environment")
+		}
+		client, err = switchclient.Connect(ctx, options.config)
+		if err != nil {
+			return nil, err
+		}
+		defer client.Close()
 	}
-	client, err := switchclient.Connect(ctx, options.config)
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
 	if route.read != nil {
-		return route.read(client, ctx, id)
+		data, err := route.read(client, readsnapshot.Ensure(ctx), id)
+		return data, route.capabilityError(client, err)
 	}
 	ports := client.LiveMutationPorts(ctx, request)
 	ctx = withPortWarnings(ctx, options.force, warn)
@@ -207,6 +224,9 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 		run = client.Plan
 	}
 	result, err := run(ctx, request)
+	for _, advisory := range result.Warnings {
+		warn(portAdvisory{Code: "configuration_advisory", Message: advisory})
+	}
 	if result.Changed || !options.dryRun && errors.Is(err, switchclient.ErrApplyUncertain) {
 		if len(ports) != 0 {
 			warn(portWarning(ports))
@@ -232,7 +252,7 @@ func executeAPI(ctx context.Context, args []string, in io.Reader, warn func(port
 	if errors.Is(err, switchclient.ErrConflict) && !errors.Is(err, switchclient.ErrApplyUncertain) {
 		return nil, mutationConflict(err, route, id, request)
 	}
-	return change, err
+	return change, route.capabilityError(client, err)
 }
 
 func mutationConflict(err error, route apiRoute, id string, request switchclient.Mutation) *apiFailure {
@@ -294,7 +314,7 @@ func apiCredentials(ctx context.Context, config switchclient.Config) (switchclie
 		}
 	}
 	if config.Password == "" {
-		config.Password = os.Getenv("SWITCHCTL_PASSWORD")
+		config.Password = os.Getenv("LANCONTROL_PASSWORD")
 	}
 	return config, nil
 }
@@ -571,6 +591,8 @@ func reportAPIError(err error) *apiFailure {
 	var invalid *switches.InvalidRequestError
 	var ntpGuard *switches.NTPGuard
 	var unavailableWriter *switches.WriteUnavailableError
+	var missing switches.MissingCapability
+	var verification switches.VerificationRequired
 	switch {
 	case errors.As(err, &failure):
 		return failure
@@ -578,8 +600,15 @@ func reportAPIError(err error) *apiFailure {
 		return &apiFailure{Code: "unsupported", Message: outdated.Error()}
 	case errors.Is(err, switchclient.ErrApplyUncertain):
 		return &apiFailure{Code: "apply_uncertain", Outcome: "unknown", Message: "A switch write was attempted. Reread running state before retrying."}
+	case errors.As(err, &verification):
+		return &apiFailure{Code: "unsupported", Reason: "verification_required", Message: verification.Error()}
 	case errors.As(err, &unavailableWriter):
+		if unavailableWriter.Reason == "writer_missing" {
+			return &apiFailure{Code: "unavailable", Reason: unavailableWriter.Reason, Message: unavailableWriter.Message}
+		}
 		return &apiFailure{Code: "unsupported", Reason: unavailableWriter.Reason, Message: unavailableWriter.Message}
+	case errors.As(err, &missing):
+		return &apiFailure{Code: "unavailable", Reason: "not_implemented", Message: missing.Error()}
 	case errors.As(err, &ntpGuard):
 		code := "conflict"
 		if errors.Is(err, switchclient.ErrUnsupported) {
@@ -593,9 +622,9 @@ func reportAPIError(err error) *apiFailure {
 	case errors.Is(err, switchclient.ErrNotFound):
 		return &apiFailure{Code: "not_found", Message: "The specified resource does not exist."}
 	case errors.Is(err, switches.ErrLoginRejected):
-		return &apiFailure{Code: "unavailable", Reason: "login_rejected", Message: "The switch rejected the login."}
+		return &apiFailure{Code: "authentication_failed", Reason: "login_rejected", Message: "The switch rejected the login."}
 	case errors.Is(err, switchclient.ErrUnsupported):
-		return &apiFailure{Code: "unsupported", Message: "This switch profile, operation, or field is unsupported."}
+		return &apiFailure{Code: "unsupported", Message: "Lancontrol does not offer this operation or field for the selected profile or options. This does not establish a firmware limitation."}
 	case errors.Is(err, switchclient.ErrConflict):
 		reason := "state_conflict"
 		if errors.As(err, &conflict) && conflict.Reason != "" {
@@ -603,6 +632,6 @@ func reportAPIError(err error) *apiFailure {
 		}
 		return &apiFailure{Code: "conflict", Reason: reason, Message: "The change conflicts with running state, a switch safety guard, or another apply."}
 	default:
-		return &apiFailure{Code: "unavailable", Message: "Could not connect to, authenticate with, or read the switch."}
+		return &apiFailure{Code: "operation_failed", Message: "Could not connect to the switch or complete a required read or probe."}
 	}
 }

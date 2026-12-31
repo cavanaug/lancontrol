@@ -258,7 +258,7 @@ func (port *startupVLANPort) applyStartupSwitchport(fields []string) error {
 }
 
 func (d *device) readRunningStartupVLANs(ctx context.Context) (*startupVLANConfig, error) {
-	vlans, ports, native, err := d.vlanViews(ctx)
+	vlans, ports, native, err := d.loadVLANViews(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -160,12 +160,12 @@ func (m Mutation) CheckCapabilities(c Capabilities) error {
 	}
 	if len(w.Credentials) > 1 {
 		if !c.PPSK {
-			return Unsupported("multiple credentials are not supported")
+			return Unsupported("Lancontrol does not expose multiple credentials on this profile")
 		}
 		first := *w.EffectiveVLAN(w.Credentials[0])
 		for _, credential := range w.Credentials[1:] {
 			if *w.EffectiveVLAN(credential) != first && !c.CredentialVLAN {
-				return Unsupported("per-credential VLANs are not supported")
+				return Unsupported("Lancontrol does not expose per-credential VLANs on this profile")
 			}
 		}
 	}

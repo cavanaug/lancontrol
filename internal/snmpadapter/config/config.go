@@ -1,4 +1,4 @@
-// Package config loads the offline configuration for switchctl-snmpd.
+// Package config loads the offline configuration for lanctl-snmpd.
 package config
 
 import (
@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching/openwrt"
-	"github.com/cavanaug/switchctl/internal/snmpadapter"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/openwrt"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type Config struct {

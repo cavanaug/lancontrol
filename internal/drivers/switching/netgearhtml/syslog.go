@@ -13,8 +13,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const syslogPage = "/syslogConfiguration.html"
@@ -36,7 +36,7 @@ func (d *device) Syslog(ctx context.Context) (switches.SyslogConfig, error) {
 }
 
 func (d *device) readSyslogForm(ctx context.Context) (*goquery.Selection, error) {
-	page, err := d.page(ctx, syslogPage, loginPath, nil)
+	page, err := d.page(ctx, "Read syslog", syslogPage, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func syslogAddressKind(host string) string {
 }
 
 func (d *device) syslogWriteIdentity(ctx context.Context) (string, error) {
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -112,9 +112,14 @@ func (d *device) syslogWriteIdentity(ctx context.Context) (string, error) {
 	return serial, nil
 }
 
+const syslogWriteVerificationRequired = switches.VerificationRequired("Remote syslog writing")
+
 func (d *device) mutateSyslog(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
-	if d.identity.Boot != rebootBootloader || webmgmt.VerifiedOnly(ctx) {
+	if d.identity.Boot != rebootBootloader {
 		return switches.Result{}, switches.ErrUnsupported
+	}
+	if d.verifiedOnly || webmgmt.VerifiedOnly(ctx) {
+		return switches.Result{}, syslogWriteVerificationRequired
 	}
 	intent := request.Syslog
 	if err := intent.Validate(request.Action); err != nil {
@@ -174,7 +179,7 @@ func (d *device) mutateSyslog(ctx context.Context, request switches.Mutation, ap
 	if err := ctx.Err(); err != nil {
 		return switches.Result{}, err
 	}
-	reply, err := d.page(ctx, syslogPage+"/a1", syslogPage, values)
+	reply, err := d.postChange(ctx, "Apply syslog", syslogPage+"/a1", syslogPage, values)
 	if err != nil || !xuiAck(reply, syslogPage) {
 		return switches.Result{}, fmt.Errorf("%w: NETGEAR did not acknowledge the syslog change", switches.ErrApplyUncertain)
 	}

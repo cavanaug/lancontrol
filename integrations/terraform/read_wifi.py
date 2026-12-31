@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt a read-only wifictl response to the external data source protocol."""
+"""Adapt a read-only lanctl wireless-v1 response to the external data source protocol."""
 
 import json
 import subprocess
@@ -15,13 +15,13 @@ def run():
     operation = query.get("operation", "wlans")
     if operation not in {"device", "capabilities", "wlans", "radios"}:
         raise ValueError("unsupported Terraform observation")
-    command = ["wifictl", "api", operation, "--host", query["host"]]
+    command = ["lanctl", "api", "get", f"/{operation}", "--schema", "wireless-v1", "--host", query["host"]]
     if query.get("username"):
         command += ["--username", query["username"]]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=50)
     reply = json.loads(result.stdout)
     if result.returncode or not isinstance(reply, dict) or set(reply) != {"api_version", "data"} or reply["api_version"] != 1:
-        raise ValueError("wifictl did not return a successful API v1 observation")
+        raise ValueError("lanctl did not return a successful API v1 observation")
     json.dump({"data": json.dumps(reply["data"], separators=(",", ":"))}, sys.stdout)
     sys.stdout.write("\n")
 
@@ -30,5 +30,5 @@ if __name__ == "__main__":
     try:
         run()
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        print("unable to read wireless inventory via wifictl", file=sys.stderr)
+        print("unable to read wireless inventory via lanctl", file=sys.stderr)
         sys.exit(1)

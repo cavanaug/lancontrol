@@ -149,7 +149,7 @@ func (d *Device) stationKeyDigests(ctx context.Context, runtime mutationRuntimeS
 				// generated PPSK file instead of leaving it empty.
 				command = "if [ -e " + path + " ]; then " + command + "; fi"
 			}
-			out, err := d.session.Read(ctx, "WLAN running credential list", command)
+			out, err := d.session.Command(ctx, "Read loaded WLAN keys", command)
 			if err != nil || !stationKeyFileMatches(out, wlan.keys) {
 				return nil, false
 			}
@@ -161,7 +161,7 @@ func (d *Device) stationKeyDigests(ctx context.Context, runtime mutationRuntimeS
 			files[path] = hex.EncodeToString(digest[:])
 			if len(wlan.vlans) != 0 {
 				path = hostapdFile(iface.IfName, "vlan")
-				out, err := d.session.Read(ctx, "WLAN running VLAN list", "cat "+path)
+				out, err := d.session.Command(ctx, "Read loaded WLAN VLANs", "cat "+path)
 				if err != nil || !vlanFileMatches(out, iface) {
 					return nil, false
 				}
@@ -194,7 +194,7 @@ func (d *Device) hostapdBSSEnabled(ctx context.Context, ifname string) bool {
 	var state struct {
 		Status string `json:"status"`
 	}
-	out, err := d.session.Read(ctx, "WLAN hostapd status", "ubus call hostapd."+ifname+" get_status")
+	out, err := d.session.Command(ctx, "Read hostapd status", "ubus call hostapd."+ifname+" get_status")
 	return err == nil && json.Unmarshal([]byte(out), &state) == nil && state.Status == "ENABLED"
 }
 

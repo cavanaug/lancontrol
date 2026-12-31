@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -17,7 +17,7 @@ const (
 	networkFixtureHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	mutationBootID     = "6ae17c1d-cc19-4f11-a934-974ca2797963"
 	mutationFixtureKey = `fixture'PSK "$HOME" \; $(true)`
-	fixtureBSS         = "wifictl_e900034a9eb17670f766c906_radio1"
+	fixtureBSS         = "lanctl_e900034a9eb17670f766c906_radio1"
 	wifiFixtureRadios  = `"radio0":{".type":"wifi-device",".anonymous":false,"type":"mac80211","band":"2g"},
 		"radio1":{".type":"wifi-device",".anonymous":false,"type":"mac80211","band":"5g"}`
 	networkFixture = `"br":{".type":"device","name":"br-lan","type":"bridge"},
@@ -43,15 +43,15 @@ type mutationFixture struct {
 	writeCommand string
 }
 
-func (f *mutationFixture) Read(_ context.Context, label, command string) (string, error) {
+func (f *mutationFixture) Command(_ context.Context, label, command string) (string, error) {
 	f.commands = append(f.commands, label)
 	switch label {
-	case "WLAN mutation configuration":
+	case "Read WLAN config":
 		if len(f.config) > 1 {
 			defer func() { f.config = f.config[1:] }()
 		}
 		return f.config[0], nil
-	case "WLAN mutation runtime":
+	case "Read active WLANs":
 		if f.writeCommand != "" && f.runtimeError != nil {
 			return "", f.runtimeError
 		}
@@ -59,9 +59,9 @@ func (f *mutationFixture) Read(_ context.Context, label, command string) (string
 			defer func() { f.runtime = f.runtime[1:] }()
 		}
 		return f.runtime[0], nil
-	case "WLAN mutation bridge VLANs":
+	case "Read bridge VLANs":
 		return f.kernel, nil
-	case "WLAN running credential list":
+	case "Read loaded WLAN keys":
 		if len(f.runtimeKeys) == 0 {
 			return "", nil
 		}
@@ -69,14 +69,14 @@ func (f *mutationFixture) Read(_ context.Context, label, command string) (string
 			defer func() { f.runtimeKeys = f.runtimeKeys[1:] }()
 		}
 		return f.runtimeKeys[0], nil
-	case "WLAN running VLAN list":
+	case "Read loaded WLAN VLANs":
 		if f.runtimeVLANs != "" {
 			return f.runtimeVLANs, nil
 		}
 		return "40 phy1-ap1-v40\n50 phy1-ap1-v50\n", nil
-	case "WLAN hostapd status":
+	case "Read hostapd status":
 		return `{"status":"ENABLED"}`, nil
-	case "WLAN mutation attachment":
+	case "Read WLAN attachment":
 		switch {
 		case strings.Contains(command, "network.interface.lan"):
 			return `{"up":true,"pending":false,"dynamic":false,"proto":"dhcp","device":"br-lan.1","l3_device":"br-lan.1"}`, nil
@@ -87,7 +87,7 @@ func (f *mutationFixture) Read(_ context.Context, label, command string) (string
 		default:
 			f.t.Fatalf("unexpected attachment read")
 		}
-	case "WLAN mutation apply":
+	case "Apply WLAN":
 		f.writeCommand = command
 		return f.writeStatus, f.writeError
 	default:
@@ -102,7 +102,7 @@ func (f *mutationFixture) RunTransaction(ctx context.Context, label, bootID, com
 	if bootID != mutationBootID {
 		f.t.Fatal("write channel did not require the planned boot identity")
 	}
-	status, err := f.Read(ctx, label, command)
+	status, err := f.Command(ctx, label, command)
 	if err == nil {
 		verify(ctx, status)
 	}
@@ -349,9 +349,9 @@ func (f *mutationFixture) payload() []wlanEdit {
 	if strings.Contains(f.writeCommand, mutationFixtureKey) || strings.Contains(f.writeCommand, "commit network") {
 		f.t.Fatal("transaction contains a cleartext key or a wired commit")
 	}
-	_, heredoc, start := strings.Cut(f.writeCommand, "<<'WIFICTL_PAYLOAD'")
+	_, heredoc, start := strings.Cut(f.writeCommand, "<<'LANCTL_PAYLOAD'")
 	_, payload, header := strings.Cut(heredoc, "\n")
-	payload, _, end := strings.Cut(payload, "\nWIFICTL_PAYLOAD\n")
+	payload, _, end := strings.Cut(payload, "\nLANCTL_PAYLOAD\n")
 	body, err := base64.StdEncoding.DecodeString(payload)
 	var edits []wlanEdit
 	if !start || !header || !end || err != nil || json.Unmarshal(body, &edits) != nil {

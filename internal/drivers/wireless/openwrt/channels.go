@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 var (
@@ -30,7 +30,7 @@ func (d *Device) phyInfo(ctx context.Context, phy string) (observation phyObserv
 	if !phyNamePattern.MatchString(phy) {
 		return observation
 	}
-	text, err := d.read(ctx, "wireless PHY details", phyInfoCommand(phy))
+	text, err := d.read(ctx, "Read PHY", phyInfoCommand(phy))
 	if err != nil {
 		return observation
 	}

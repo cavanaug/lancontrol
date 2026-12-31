@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const managementIPv4EditAsset = "/static/js/chunk-56d1f948.26d18b05.js"
@@ -22,7 +22,7 @@ func (s *session) checkManagementIPv4UI(ctx context.Context, page []byte) error 
 	if !s.dualBoot || !bytes.Contains(page, []byte(`"chunk-56d1f948":"26d18b05"`)) {
 		return ErrUnsupportedProfile
 	}
-	asset, err := s.client.request(ctx, managementIPv4EditAsset, "", "")
+	asset, err := s.client.request(ctx, "Check IPv4 write support", managementIPv4EditAsset, "", "")
 	if err != nil {
 		return err
 	}

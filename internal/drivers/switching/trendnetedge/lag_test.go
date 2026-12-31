@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetedge"
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetedge"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 func TestConfiguredLAGInventory(t *testing.T) {

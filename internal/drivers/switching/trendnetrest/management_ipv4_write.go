@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const managementIPv4ApplyPath = managementIPv4Path + "_autosave"

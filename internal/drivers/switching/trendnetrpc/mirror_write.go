@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const mirroringChunk = `"chunk-1d46bba2":"15b084f4"`
@@ -131,7 +131,7 @@ func (c *Client) MutateMirroring(ctx context.Context, intent switches.MirrorInte
 				"FuncName": "MirrGlob_Set", "mirrorStatus": "1", "mirrorToPort": destination,
 				"mirrorIngressPortList": encodePorts(rx), "mirrorEgressPortList": encodePorts(tx),
 			}
-			if err := s.rpc(ctx, "BatchPost", []any{fields}, nil); err != nil {
+			if err := s.rpc(ctx, "Apply mirror session", "BatchPost", []any{fields}, nil); err != nil {
 				return attempted(err)
 			}
 		} else if err := s.setMirrorEnabled(ctx, after.Enabled); err != nil {
@@ -153,7 +153,7 @@ func (s *session) setMirrorEnabled(ctx context.Context, enabled bool) error {
 	if enabled {
 		status = "1"
 	}
-	return s.rpc(ctx, "CommonSet", map[string]string{"Template": mirrorTemplate, "mirrorStatus": status}, nil)
+	return s.rpc(ctx, "Apply port mirroring", "CommonSet", map[string]string{"Template": mirrorTemplate, "mirrorStatus": status}, nil)
 }
 
 func (s *session) mirrorSources(labels []string, destination int) ([]int, error) {

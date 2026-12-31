@@ -15,7 +15,8 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type writeState struct {
@@ -27,6 +28,7 @@ type writeState struct {
 }
 
 func (d *device) readWriteState(ctx context.Context) (writeState, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	table, err := d.readVLANTable(ctx)
 	if err != nil {
 		return writeState{}, err
@@ -177,7 +179,11 @@ func (d *device) runWrites(ctx context.Context, current writeState, steps []writ
 		if err := ctx.Err(); err != nil {
 			return writeState{}, writeFailure(i, err)
 		}
-		_, sendErr := d.exchange(ctx, step.path, step.view, step.query, nil)
+		group := vlanGroup
+		if step.path == "/port_setting.cgi" {
+			group = portGroup
+		}
+		_, sendErr := d.applyForm(ctx, step.path, step.view, step.query, group)
 		actual, readErr := d.readWriteState(ctx)
 		if sendErr != nil || readErr != nil || !step.after.equalConfig(actual) {
 			return writeState{}, fmt.Errorf("%w: could not verify TP-Link change through %s", switches.ErrApplyUncertain, step.view)

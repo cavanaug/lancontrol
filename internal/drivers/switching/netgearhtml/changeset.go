@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const changeSetPersistenceWarning = "Stock NETGEAR firmware enables autosave; save behavior for this write and startup configuration are unverified"
@@ -24,8 +24,10 @@ type changeSetBaseline struct {
 type changeSetState struct {
 	hasLayer2 bool
 	writeState
-	logical    []lagSlot
-	httpConfig *httpConfigState
+	logical        []lagSlot
+	lags           []switches.LAG
+	lagMemberAdmin bool
+	httpConfig     *httpConfigState
 }
 
 type changeSetStep struct {
@@ -39,11 +41,12 @@ type changeSetStep struct {
 }
 
 func (d *device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeset.Preview, error) {
-	serial, err := d.writeIdentity(ctx)
+	access := changeSetIncludesLogicalAccess(ops)
+	serial, err := d.changeSetWriteIdentity(ctx, access)
 	if err != nil {
 		return changeset.Preview{}, err
 	}
-	before, err := d.readChangeSetState(ctx, ops)
+	before, err := d.readChangeSetState(ctx, serial, ops, access)
 	if err != nil {
 		return changeset.Preview{}, err
 	}
@@ -77,7 +80,8 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 	if len(ops) == 0 && preview == nil && guard == nil {
 		return result, nil
 	}
-	serial, err := d.writeIdentity(ctx)
+	access := changeSetIncludesLogicalAccess(ops)
+	serial, err := d.changeSetWriteIdentity(ctx, access)
 	if err != nil {
 		return result, err
 	}
@@ -86,10 +90,10 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 		return result, err
 	}
 	defer lock.Close()
-	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+	if err := d.checkChangeSetIdentity(ctx, serial, access); err != nil {
 		return result, err
 	}
-	before, err := d.readChangeSetState(ctx, ops)
+	before, err := d.readChangeSetState(ctx, serial, ops, access)
 	if err != nil {
 		return result, err
 	}
@@ -114,15 +118,16 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 		}
 	}
 
+	exactIdentity := access || before.lagMemberAdmin
 	// Verify an unchanged batch against one fresh native read rather than
 	// rereading the same state for every exported line.
 	if !slices.ContainsFunc(plan, func(step changeSetStep) bool {
 		return step.membership != nil || step.xui != nil || step.managementWeb != nil
 	}) {
-		if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+		if err := d.checkChangeSetIdentity(ctx, serial, exactIdentity); err != nil {
 			return result, err
 		}
-		current, err := d.readChangeSetState(ctx, ops)
+		current, err := d.readChangeSetState(ctx, serial, ops, access)
 		if err != nil {
 			return result, err
 		}
@@ -137,7 +142,7 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 	expected := before
 	for i, change := range plan {
 		step := &result.Steps[i]
-		err := d.applyChangeSetStep(ctx, serial, expected, change, step)
+		err := d.applyChangeSetStep(ctx, serial, exactIdentity, expected, change, step)
 		result.Attempted = result.Attempted || step.Persistence != nil
 		if err != nil {
 			if result.Attempted && !errors.Is(err, switches.ErrApplyUncertain) {
@@ -153,7 +158,25 @@ func (d *device) CommitGuardedChangeSet(ctx context.Context, ops []changeset.Ope
 	return result, nil
 }
 
-func (d *device) checkChangeSetIdentity(ctx context.Context, serial string) error {
+func (d *device) changeSetWriteIdentity(ctx context.Context, access bool) (string, error) {
+	if !access {
+		return d.writeIdentity(ctx)
+	}
+	if !d.supportsLogicalAccessVLAN(ctx) {
+		return "", switches.MissingCapability("logical access VLAN")
+	}
+	// Pin the apply lock and guard to the chassis and exact firmware/boot
+	// tuple that qualified the logical write at authentication.
+	if err := d.checkQualifiedConfigurationIdentity(ctx); err != nil {
+		return "", err
+	}
+	return d.serial, nil
+}
+
+func (d *device) checkChangeSetIdentity(ctx context.Context, serial string, exact bool) error {
+	if exact {
+		return d.checkQualifiedWriteIdentity(ctx, serial)
+	}
 	current, err := d.writeIdentity(ctx)
 	if err != nil {
 		return err
@@ -176,7 +199,13 @@ func changeSetIncludesManagementWeb(ops []changeset.Operation[switches.Mutation]
 	})
 }
 
-func (d *device) readChangeSetState(ctx context.Context, ops []changeset.Operation[switches.Mutation]) (changeSetState, error) {
+func changeSetIncludesLogicalAccess(ops []changeset.Operation[switches.Mutation]) bool {
+	return slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		return op.Mutation.Resource == "access_vlan"
+	})
+}
+
+func (d *device) readChangeSetState(ctx context.Context, serial string, ops []changeset.Operation[switches.Mutation], access bool) (changeSetState, error) {
 	var state changeSetState
 	if changeSetNeedsLayer2(ops) {
 		before, err := d.readWriteState(ctx)
@@ -185,12 +214,32 @@ func (d *device) readChangeSetState(ctx context.Context, ops []changeset.Operati
 		}
 		state.hasLayer2 = true
 		state.writeState = before
-		if d.lagDraft && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+		state.lagMemberAdmin = d.supportsLAGMemberAdmin(ctx) && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
+			intent := op.Mutation.Interface
+			if op.Mutation.Resource != "interface" || intent == nil {
+				return false
+			}
+			port := interfaceNumber(intent.Port) - 1
+			return port >= 0 && port < physicalPorts && before.isLAGMemberAdmin(port, *intent) &&
+				before.status[port].Enabled != nil && *before.status[port].Enabled != *intent.Enabled
+		})
+		if state.lagMemberAdmin && !access {
+			if err := d.checkQualifiedWriteIdentity(ctx, serial); err != nil {
+				return changeSetState{}, err
+			}
+		}
+		if access || d.lagDraft && slices.ContainsFunc(ops, func(op changeset.Operation[switches.Mutation]) bool {
 			intent := op.Mutation.Interface
 			return op.Mutation.Resource == "interface" && intent != nil &&
 				interfaceNumber(intent.Port) > physicalPorts && (intent.Description != nil || intent.Enabled != nil)
 		}) {
-			state.logical, err = d.lagSlots(ctx)
+			state.logical, err = d.loadLAGSlots(ctx)
+			if err != nil {
+				return changeSetState{}, err
+			}
+		}
+		if access || state.lagMemberAdmin {
+			state.lags, err = d.liveLAGGroups(ctx)
 			if err != nil {
 				return changeSetState{}, err
 			}
@@ -216,7 +265,8 @@ func (s changeSetState) sameBaseline(other changeSetState) bool {
 	if s.hasLayer2 && !s.sameConfig(other.writeState) {
 		return false
 	}
-	return sameChangeSetLogical(s.logical, other.logical) &&
+	return sameChangeSetLogical(s.logical, other.logical) && s.lagMemberAdmin == other.lagMemberAdmin &&
+		sameLAGConfiguration(s.lags, other.lags) &&
 		sameChangeSetHTTPConfig(s.httpConfig, other.httpConfig)
 }
 
@@ -238,7 +288,7 @@ func (d *device) checkChangeSetLogical(ctx context.Context, expected []lagSlot) 
 	if len(expected) == 0 {
 		return nil
 	}
-	current, err := d.lagSlots(ctx)
+	current, err := d.loadLAGSlots(ctx)
 	if err != nil {
 		return err
 	}
@@ -285,6 +335,8 @@ func (s changeSetState) planChangeSetStep(op changeset.Operation[switches.Mutati
 		return change, fmt.Errorf("%w: NETGEAR change sets support only membership additions, physical PVID updates, and management web updates", switches.ErrUnsupported)
 	}
 	switch m.Resource {
+	case "access_vlan":
+		return s.planLogicalAccessVLAN(change, m.AccessVLAN, portSeen)
 	case "vlan":
 		intent := m.VLAN
 		if intent == nil || intent.ID < 1 || intent.ID > 4094 || intent.Name != nil && *intent.Name == "" {
@@ -444,6 +496,9 @@ func (s changeSetState) planChangeSetInterface(change changeSetStep, port int, i
 		return change, fmt.Errorf("%w: NETGEAR change sets require a matching interface description", switches.ErrUnsupported)
 	}
 	if want := intent.Enabled; want != nil && (status.Enabled == nil || *want != *status.Enabled) {
+		if port < physicalPorts && s.isLAGMemberAdmin(port, intent) {
+			return s.planLAGMemberAdminChange(change, port, intent)
+		}
 		return change, fmt.Errorf("%w: NETGEAR change sets require matching interface admin state", switches.ErrUnsupported)
 	}
 	change.preview.Before = changeSetInterface(s.ports[port].PortVLAN, status)
@@ -470,6 +525,30 @@ func (s changeSetState) planChangeSetInterface(change changeSetStep, port int, i
 	change.preview.After = change.after.changeSetInterface(port)
 	change.preview.Status = "planned"
 	change.preview.Warnings = []string{changeSetPersistenceWarning}
+	return change, nil
+}
+
+func (s changeSetState) planLAGMemberAdminChange(change changeSetStep, port int, intent switches.InterfaceIntent) (changeSetStep, error) {
+	if !s.lagMemberAdmin {
+		return change, switches.MissingCapability("LAG member administrative state")
+	}
+	steps, err := s.planInterface(port, intent)
+	if err != nil {
+		return change, err
+	}
+	step := &steps[0] // The admin-only intent differs from the current state.
+	warning, err := s.qualifyLAGMemberAdmin(port, s.lags, step)
+	if err != nil {
+		return change, err
+	}
+	// A projected enable does not establish a working link, and a
+	// projected shutdown must not count as an active management path.
+	step.after.status[port].LinkUp = nil
+	change.after, change.xui, change.port = step.after, step, port
+	change.preview.Status = "planned"
+	change.preview.Before = s.changeSetInterface(port)
+	change.preview.After = change.after.changeSetInterface(port)
+	change.preview.Warnings = []string{warning, changeSetPersistenceWarning}
 	return change, nil
 }
 
@@ -510,7 +589,14 @@ func (d *device) preflightChangeSetStep(ctx context.Context, live writeState, ch
 		// builder will use the projected row to require its new membership.
 		port := change.port
 		step := *change.xui
-		step.form = portVLANForm(live.ports[port], change.after.ports[port], "")
+		switch {
+		case step.logicalAccess:
+			step.form = logicalAccessVLANForm(live.ports[port], change.after.ports[port])
+		case step.memberAdminLAG != "":
+			step.form = portSettingsForm(live.status[port], change.after.status[port])
+		default:
+			step.form = portVLANForm(live.ports[port], change.after.ports[port], "")
+		}
 		_, err := d.runXUIStep(ctx, live, step, []int{port}, false)
 		return err
 	default:
@@ -518,10 +604,10 @@ func (d *device) preflightChangeSetStep(ctx context.Context, live writeState, ch
 	}
 }
 
-func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected changeSetState, change changeSetStep, step *changeset.Step) error {
+func (d *device) applyChangeSetStep(ctx context.Context, serial string, exactIdentity bool, expected changeSetState, change changeSetStep, step *changeset.Step) error {
 	step.Status = "failed_before_write"
 	step.Before, step.Warnings = change.preview.Before, change.preview.Warnings
-	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+	if err := d.checkChangeSetIdentity(ctx, serial, exactIdentity); err != nil {
 		return err
 	}
 	if err := d.checkChangeSetLogical(ctx, expected.logical); err != nil {
@@ -542,7 +628,11 @@ func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected
 		var actual writeState
 		actual, err = d.runXUIStep(ctx, expected.writeState, *change.xui, []int{change.port}, true)
 		if err == nil {
-			after = actual.changeSetInterface(change.port)
+			if change.xui.logicalAccess {
+				after = actual.accessVLAN(change.port)
+			} else {
+				after = actual.changeSetInterface(change.port)
+			}
 		}
 	case change.managementWeb != nil:
 		var result switches.Result
@@ -580,7 +670,7 @@ func (d *device) applyChangeSetStep(ctx context.Context, serial string, expected
 	if err != nil {
 		return err
 	}
-	if err := d.checkChangeSetIdentity(ctx, serial); err != nil {
+	if err := d.checkChangeSetIdentity(ctx, serial, exactIdentity); err != nil {
 		return err
 	}
 	if err := d.checkChangeSetLogical(ctx, expected.logical); err != nil {

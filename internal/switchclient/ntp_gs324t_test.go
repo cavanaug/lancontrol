@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const gs324tNTPServersPage = "/sntpServerConfiguration.html"
@@ -136,7 +136,7 @@ func TestGS324TSNTPWriteWithoutAcknowledgementIsUncertain(t *testing.T) {
 func TestGS324TDebugLogsAuthenticatedModelAndBootloader(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var stderr bytes.Buffer
-	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1"}, "switchctl", &stderr)
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1"}, "lanctl", &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}

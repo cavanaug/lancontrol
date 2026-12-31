@@ -12,16 +12,16 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) error {
-	flags := flag.NewFlagSet("switchctl command", flag.ContinueOnError)
+	flags := flag.NewFlagSet("lanctl command", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	host := flags.String("host", "", "switch management target")
-	username := flags.String("username", "", "switch username (overrides SWITCHCTL_USERNAME)")
+	username := flags.String("username", "", "switch username (overrides LANCONTROL_USERNAME)")
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for a bare host")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	dryRun := flags.Bool("dry-run", false, "preview a write without changing the switch")
@@ -29,8 +29,8 @@ func runCommand(ctx context.Context, args []string, in *os.File, out, errOut io.
 	force := flags.Bool("force", false, "allow a supported protected-port change")
 	output := flags.String("output", "simple", "table output: simple or pretty")
 	flags.Usage = func() {
-		fmt.Fprintln(errOut, `Usage: switchctl command [OPTIONS] COMMAND
-       switchctl command [OPTIONS] 'configure session [NAME]
+		fmt.Fprintln(errOut, `Usage: lanctl command [OPTIONS] COMMAND
+       lanctl command [OPTIONS] 'configure session [NAME]
   ... configuration commands ...
 commit'
 
@@ -53,6 +53,7 @@ An explicit URL forces its scheme.
   show spanning-tree configuration
   show spanning-tree bpdu-passthrough
   show visual
+  show visual poe
   show visual vlan [all]
   show visual lagg
   show ip interface
@@ -61,7 +62,7 @@ An explicit URL forces its scheme.
 
 Standalone boot selection (requires --apply or --dry-run):
   boot system {image1:|image2:}
-  boot startup-config {config1:|config2:} (switchctl extension)
+  boot startup-config {config1:|config2:} (lanctl extension)
 
 Standalone lifecycle commands (require --apply):
   write memory
@@ -189,7 +190,13 @@ Legacy one-command writes:
 		return err
 	}
 	if sessionCommands != nil {
+		if *dryRun {
+			ctx = shellio.WithPreviewOnly(ctx)
+		}
 		for i, command := range sessionCommands {
+			if stagedBlockEdit(command) && (!c.configuring || c.liveConfig || c.configSession == "") {
+				return fmt.Errorf("configuration command %d: staged edits require staged configuration mode", i+1)
+			}
 			if err := c.execute(ctx, command); err != nil {
 				return fmt.Errorf("configuration command %d: %w", i+1, err)
 			}
@@ -212,11 +219,20 @@ Legacy one-command writes:
 	if testPort != "" {
 		return c.executeCableTest(ctx, testPort)
 	}
+	return c.executeCommandMutation(ctx, request, *dryRun, *force, errOut)
+}
+
+func (c *console) executeCommandMutation(ctx context.Context, request switches.Mutation, dryRun, force bool, errOut io.Writer) error {
+	if !dryRun {
+		if err := shellio.CheckApply(ctx); err != nil {
+			return err
+		}
+	}
 	if err := c.checkMirrorClear(request.Mirror); err != nil {
 		return err
 	}
-	protectionForce := *force && c.device.PortProtectionForce
-	if *force && !protectionForce {
+	protectionForce := force && c.device.PortProtectionForce
+	if force && !protectionForce {
 		if request.Interface == nil || !request.Interface.DescriptionOnly() {
 			return errors.New("--force requires a description-only edit on this switch profile")
 		}
@@ -229,30 +245,33 @@ Legacy one-command writes:
 		if err := c.retryExpiredRead(ctx, func() error { return c.stageMSTConfig(ctx, request) }); err != nil {
 			return err
 		}
-		return c.commit(ctx, *dryRun, false)
+		return c.commit(ctx, dryRun, false)
 	}
 	if request.AccessVLAN != nil {
 		if err := c.stageAccessVLAN(ctx, request); err != nil {
 			return err
 		}
-		return c.commit(ctx, *dryRun, false)
+		return c.commit(ctx, dryRun, false)
 	}
 	live := c.device.LiveMutationPorts(ctx, request)
-	if !*dryRun {
+	if !dryRun {
 		printLivePortWarning(errOut, live)
 	}
-	result, err := c.device.Mutate(ctx, request, !*dryRun)
-	if *force && !protectionForce && (result.Changed || errors.Is(err, switches.ErrApplyUncertain)) {
+	result, err := c.device.Mutate(ctx, request, !dryRun)
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(errOut, "Warning: %s\n", warning)
+	}
+	if force && !protectionForce && (result.Changed || errors.Is(err, switches.ErrApplyUncertain)) {
 		printPortAdvisory(errOut, forcePortAdvisory(request.Interface.Port))
 	}
 	if err != nil {
 		return err
 	}
 	if !result.Changed {
-		_, err := fmt.Fprintln(out, "No changes.")
+		_, err := fmt.Fprintln(c.out, "No changes.")
 		return err
 	}
-	if *dryRun {
+	if dryRun {
 		printLivePortWarning(errOut, live)
 	}
 	before, err := json.Marshal(result.Before)
@@ -264,10 +283,10 @@ Legacy one-command writes:
 		return err
 	}
 	label := "Applied and verified"
-	if *dryRun {
+	if dryRun {
 		label = "Would change"
 	}
-	_, err = fmt.Fprintf(out, "%s:\n- %s\n+ %s\n", label, before, after)
+	_, err = fmt.Fprintf(c.out, "%s:\n- %s\n+ %s\n", label, before, after)
 	return err
 }
 
@@ -287,17 +306,47 @@ func parseSessionBlock(args []string) ([][]string, error) {
 			commands = append(commands, words)
 		}
 	}
-	if len(commands) < 3 || !isConfigureSession(commands[0]) ||
-		!strings.EqualFold(strings.Join(commands[len(commands)-1], " "), "commit") {
-		return nil, errors.New("a configuration block must begin with configure session and end with commit")
+	last := len(commands) - 1
+	if len(commands) < 3 || !isConfigureSession(commands[0]) || len(commands[0]) > 3 ||
+		len(commands[last]) != 1 || !strings.EqualFold(commands[last][0], "commit") {
+		return nil, errors.New("a configuration block must begin with configure session [NAME] and end with a single commit")
 	}
-	for _, words := range commands[1 : len(commands)-1] {
-		switch strings.ToLower(words[0]) {
-		case "configure", "commit", "abort", "connect", "disconnect", "copy", "export", "install", "write", "reload":
-			return nil, errors.New("a configuration block can contain only one session and one final commit")
+	for i, words := range commands[1:last] {
+		if !stagedBlockCommand(words) {
+			return nil, fmt.Errorf("configuration block command %d: only staged edits, reads, and mode navigation are allowed before the final commit", i+2)
 		}
 	}
 	return commands, nil
+}
+
+// Match the legacy console's token boundaries. Only staged verbs, reads, and
+// exact navigation commands may be dispatched from the body of a block.
+func stagedBlockCommand(words []string) bool {
+	switch strings.ToLower(words[0]) {
+	case "exit", "end", "help", "?":
+		return len(words) == 1
+	case "show":
+		return len(words) > 1
+	default:
+		return stagedBlockEdit(words)
+	}
+}
+
+func stagedBlockEdit(words []string) bool {
+	if strings.EqualFold(words[0], "no") {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	switch strings.ToLower(words[0]) {
+	case "description", "hostname", "interface", "ip", "ipv6", "lacp", "lldp", "logging",
+		"loop-protection", "management", "mld", "monitor", "name", "ntp", "poe", "port-channel",
+		"qos", "shutdown", "snmp-server", "spanning-tree", "storm-control", "switchport", "tagged", "vlan":
+		return true
+	default:
+		return false
+	}
 }
 
 func splitCommandArgs(args []string) (options, words []string, err error) {

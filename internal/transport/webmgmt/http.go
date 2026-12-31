@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
 )
 
 // ErrHTTPSUnavailable signals an HTTPS transport mismatch during a public login probe.
@@ -118,6 +118,15 @@ func Client(ctx context.Context, shortConnections bool) (*http.Client, error) {
 			return http.ErrUseLastResponse
 		},
 	}, nil
+}
+
+// Do sends a device request with a short, static description of its purpose.
+// It passes the description only to the local diagnostic transport.
+func Do(client *http.Client, request *http.Request, description string) (*http.Response, error) {
+	if strings.TrimSpace(description) == "" {
+		return nil, errors.New("web management request requires a description")
+	}
+	return client.Do(request.WithContext(debuglog.WithDescription(request.Context(), description)))
 }
 
 // PinPeer keeps a Client's authentication and subsequent requests on the exact

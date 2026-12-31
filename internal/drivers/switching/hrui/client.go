@@ -18,8 +18,9 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 type Identity = switches.Identity
 
 type Device struct {
+	snapshots   readsnapshot.Cache
 	client      *http.Client
 	origin      *url.URL
 	identity    Identity
@@ -94,12 +96,14 @@ func open(ctx context.Context, target string, allowHTTP bool, credentials switch
 func (d *Device) Identity() Identity { return d.identity }
 
 func (d *Device) Close() {
+	defer d.snapshots.Invalidate()
 	d.client.CloseIdleConnections()
 	d.client.Jar = nil
 }
 
 func (d *Device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
-	fresh, err := open(ctx, d.origin.String(), true, credentials)
+	defer d.snapshots.Invalidate()
+	fresh, err := open(readsnapshot.Bypass(ctx), d.origin.String(), true, credentials)
 	if err != nil {
 		return err
 	}
@@ -266,8 +270,10 @@ func (d *Device) requestBytes(ctx context.Context, path, form string, limit int6
 	req.Header.Set("Referer", d.origin.String()+"/")
 	if form != "" {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		// A native write can affect the next read even if no valid reply arrives.
+		defer d.snapshots.Invalidate("configuration")
 	}
-	resp, err := d.client.Do(req)
+	resp, err := webmgmt.Do(d.client, req, requestDescription(req))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -301,4 +307,70 @@ func (d *Device) requestBytes(ctx context.Context, path, form string, limit int6
 		return nil, errors.New("switch response exceeds size limit")
 	}
 	return data, nil
+}
+
+func requestDescription(req *http.Request) string {
+	query := req.URL.Query()
+	page := query.Get("page")
+	write := req.Method == http.MethodPost
+	verb := "Read "
+	if write {
+		verb = "Apply "
+	}
+	switch req.URL.Path {
+	case loginPath:
+		if write {
+			return "Log in"
+		}
+		return "Probe HRUI"
+	case "/info.cgi":
+		if page == "cable_diag" {
+			if len(query) > 1 {
+				return "Start cable test"
+			}
+			return "Read cable results"
+		}
+		return "Read system info"
+	case managementIPv4Path:
+		return verb + "management IPv4"
+	case "/port.cgi":
+		switch page {
+		case "stats":
+			return "Read port counters"
+		case "mirroring":
+			return verb + "port mirroring"
+		case "delete_mirror":
+			return "Delete mirror session"
+		}
+		if write {
+			return "Apply port config"
+		}
+		return "Read port status"
+	case "/vlan.cgi":
+		switch page {
+		case "getRmvVlanEntry":
+			return "Delete VLAN"
+		case "port_based":
+			return verb + "port VLANs"
+		}
+		return verb + "VLAN config"
+	case loopPath:
+		switch page {
+		case "stp_global":
+			return "Read STP"
+		case "stp_port":
+			return "Read STP ports"
+		}
+		return verb + "loop detection"
+	case "/mac.cgi":
+		return "Read MAC table"
+	case "/trunk.cgi":
+		return "List LAGs"
+	case "/igmp.cgi":
+		return "Read IGMP"
+	case "/config_back.cgi":
+		return "Download configuration"
+	default:
+		return "Request HRUI route"
+	}
 }

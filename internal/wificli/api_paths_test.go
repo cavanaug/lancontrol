@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type routedAP struct {
@@ -248,11 +248,20 @@ func TestOneShotWiFiConflictReadback(t *testing.T) {
 	}
 }
 
-func TestWiFiOfflineOpenAPIDescribesCanonicalAndLegacyInvocations(t *testing.T) {
+func TestWiFiOfflineOpenAPIDescribesCanonicalInvocations(t *testing.T) {
 	var out bytes.Buffer
 	exit := (CLI{}).Run(t.Context(), []string{"api", "openapi"}, nil, &out, io.Discard)
 	var spec struct {
 		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema struct {
+						Properties map[string]struct {
+							Ref string `json:"$ref"`
+						}
+					}
+				}
+			}
 			RequestBody struct {
 				Required bool
 				Content  map[string]struct {
@@ -262,10 +271,8 @@ func TestWiFiOfflineOpenAPIDescribesCanonicalAndLegacyInvocations(t *testing.T) 
 				}
 			}
 		}
-		Legacy struct {
-			Operations map[string]struct{ Args []string }
-		} `json:"x-cli"`
-		Transport struct{ Argv []string } `json:"x-switchctl-transport"`
+		Legacy    json.RawMessage         `json:"x-cli"`
+		Transport struct{ Argv []string } `json:"x-lanctl-transport"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &spec); exit != 0 || err != nil {
 		t.Fatalf("offline export exit %d, decode error %v", exit, err)
@@ -276,7 +283,19 @@ func TestWiFiOfflineOpenAPIDescribesCanonicalAndLegacyInvocations(t *testing.T) 
 		post.RequestBody.Content["application/json"].Schema.Properties["ssid"] == nil ||
 		patch.RequestBody.Content["application/json"].Schema.Properties["ssid"] != nil ||
 		!slices.Equal(spec.Transport.Argv, []string{"api", "{method-lowercase}", "{resource-path}"}) ||
-		!slices.Contains(spec.Legacy.Operations["apply"].Args, "--input") {
-		t.Fatalf("canonical body/argv or legacy discovery missing")
+		len(spec.Legacy) != 0 {
+		t.Fatalf("canonical body/argv missing or legacy discovery advertised")
+	}
+	for _, route := range []struct{ path, method, schema string }{
+		{"/device", "get", "Device"}, {"/capabilities", "get", "Capabilities"},
+		{"/wlans", "get", "WLANs"}, {"/radios", "get", "Radios"},
+		{"/clients", "get", "Clients"}, {"/neighbors", "get", "Scan"},
+		{"/survey", "get", "Survey"}, {"/rf", "get", "RFReport"},
+		{"/regulatory", "get", "Regulatory"}, {"/scan", "post", "Scan"},
+	} {
+		got := spec.Paths[route.path][route.method].Responses["200"].Content["application/json"].Schema.Properties["data"].Ref
+		if want := "#/components/schemas/" + route.schema; got != want {
+			t.Errorf("%s %s data schema = %q, want %q", route.method, route.path, got, want)
+		}
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -93,7 +93,7 @@ func (c *Client) CableTest(ctx context.Context, label string) (switches.CableTes
 			return err
 		}
 		fields := []map[string]any{{"Template": "sysCableDiag", "cableDiagTriggerIndex": port}}
-		if err := s.rpc(ctx, "CommonSet", fields, nil, 30*time.Second); err != nil {
+		if err := s.rpc(ctx, "Start cable test", "CommonSet", fields, nil, 30*time.Second); err != nil {
 			return attempted(err)
 		}
 		result, err = s.cableResult(ctx, port)

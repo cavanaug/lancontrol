@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/cavanaug/lancontrol/internal/shellio"
 )
 
 func (c *console) exportBackup(ctx context.Context, args []string) error {
+	if err := shellio.CheckApply(ctx); err != nil {
+		return err
+	}
 	if c.device.Backup == nil {
 		return c.unsupported("export config")
 	}
@@ -33,7 +38,7 @@ func (c *console) exportBackup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	staged := ".switchctl-backup-" + rand.Text()
+	staged := ".lanctl-backup-" + rand.Text()
 	file, err := root.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err

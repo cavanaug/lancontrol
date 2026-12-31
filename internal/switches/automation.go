@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/cavanaug/lancontrol/internal/changeset"
 )
 
 var (
@@ -55,12 +57,28 @@ func (e *WriteUnavailableError) Error() string { return e.Message }
 func (e *WriteUnavailableError) Unwrap() error { return ErrUnsupported }
 
 func MissingWriter(protocol string) error {
-	return &WriteUnavailableError{"writer_missing", "This profile has no " + protocol + " writer."}
+	return &WriteUnavailableError{"writer_missing", "Lancontrol has not implemented a " + protocol + " writer for this profile."}
 }
 
 func UnqualifiedWriter(protocol string) error {
 	return &WriteUnavailableError{"writer_unqualified", protocol + " writes are not qualified for this profile with the selected connection options."}
 }
+
+// MissingCapability identifies an unbound implementation, not a firmware limitation.
+type MissingCapability string
+
+func (e MissingCapability) Error() string {
+	return "Unavailable: Lancontrol has not implemented " + string(e) + " for this profile."
+}
+func (e MissingCapability) Unwrap() error { return ErrUnsupported }
+
+// VerificationRequired identifies an implemented operation withheld by --verified-only.
+type VerificationRequired string
+
+func (e VerificationRequired) Error() string {
+	return string(e) + " is not qualified for this profile with --verified-only."
+}
+func (e VerificationRequired) Unwrap() error { return ErrUnsupported }
 
 const (
 	ConflictProtectedVLAN       = "protected_vlan"
@@ -209,8 +227,8 @@ type CLIAccess struct {
 	Enabled bool `json:"enabled"`
 }
 
-// AccessVLAN identifies the untagged VLAN and matching PVID of a physical port.
-// It does not change tagged memberships or the port's native admission policy.
+// AccessVLAN identifies an interface's untagged VLAN and matching PVID.
+// It does not change tagged memberships or the interface's native admission policy.
 type AccessVLAN struct {
 	Port string `json:"port"`
 	VLAN int    `json:"vlan_id"`
@@ -242,7 +260,7 @@ type Mutation struct {
 	VLAN            *VLANIntent               `json:"vlan"`
 	VLANMode        *VLANModeIntent           `json:"vlan_mode,omitempty"`
 	Interface       *InterfaceIntent          `json:"interface"`
-	AccessVLAN      *AccessVLAN               `json:"-"` // EOS CLI change-set intent.
+	AccessVLAN      *AccessVLAN               `json:"access_vlan,omitempty"`
 	TrunkVLAN       *TrunkVLAN                `json:"-"` // EOS CLI change-set intent.
 	TelnetCLI       *CLIAccessIntent          `json:"telnet_cli,omitempty"`
 	SSHCLI          *CLIAccessIntent          `json:"ssh_cli,omitempty"`
@@ -279,9 +297,10 @@ type Mutation struct {
 type Result struct {
 	Changed bool `json:"changed"`
 	// Before and After hold resource values, or nil for nonexistence.
-	Before       any    `json:"before"`
-	After        any    `json:"after"`
-	Verification string `json:"verification,omitempty"`
+	Before       any      `json:"before"`
+	After        any      `json:"after"`
+	Verification string   `json:"verification,omitempty"`
+	Warnings     []string `json:"-"`
 }
 
 type InventoryReader interface {
@@ -303,6 +322,8 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	}
 	var mutator Mutator
 	switch request.Resource {
+	case "access_vlan":
+		return c.mutateAccessVLAN(ctx, request, apply)
 	case "vlan":
 		mutator = c.VLANWrite
 	case "vlan_mode":
@@ -338,6 +359,12 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 	case "management_web":
 		return mutateResource(ctx, c.ManagementWebWrite, request.ManagementWeb, apply, ManagementWebWriter.MutateManagementWeb)
 	case "syslog":
+		if c.SyslogCapabilityError != nil {
+			return Result{}, c.SyslogCapabilityError
+		}
+		if c.SyslogWriteError != nil {
+			return Result{}, c.SyslogWriteError
+		}
 		mutator = c.SyslogWrite
 	case "ntp":
 		if c.NTPWriteProbeError != nil {
@@ -414,14 +441,56 @@ func (c *Connection) Mutate(ctx context.Context, request Mutation, apply bool) (
 		return c.ManagementIPv4Plan.PlanManagementIPv4(ctx, *request.ManagementIPv4)
 	}
 	if mutator == nil {
-		return Result{}, ErrUnsupported
+		return Result{}, MissingWriter(request.Resource)
 	}
 	return mutator.Mutate(ctx, request, apply)
 }
 
+func (c *Connection) mutateAccessVLAN(ctx context.Context, request Mutation, apply bool) (Result, error) {
+	service := c.AccessVLANChangeSet
+	if service == nil {
+		return Result{}, MissingCapability("access VLAN write")
+	}
+	if request.Action != "update" || request.AccessVLAN == nil {
+		return Result{}, ErrInvalidRequest
+	}
+	ops := []changeset.Operation[Mutation]{{Step: 1, Mutation: request}}
+	preview, err := service.PreviewChangeSet(ctx, ops)
+	if err != nil {
+		return Result{}, err
+	}
+	if preview.Baseline == nil || len(preview.Steps) != 1 || preview.Steps[0].Step != 1 {
+		return Result{}, errors.New("driver did not preview the access VLAN")
+	}
+	planned := preview.Steps[0]
+	before, beforeOK := planned.Before.(AccessVLAN)
+	after, afterOK := planned.After.(AccessVLAN)
+	if !beforeOK || !afterOK || after != *request.AccessVLAN || before.Port != after.Port || before.VLAN < 1 ||
+		before == after && planned.Status != "unchanged" || before != after && planned.Status != "planned" {
+		return Result{}, errors.New("driver returned an inconsistent access VLAN preview")
+	}
+	result := Result{Before: before, After: after, Changed: before != after, Warnings: planned.Warnings}
+	if !apply {
+		return result, nil
+	}
+	applied, err := service.CommitChangeSet(ctx, ops, &preview)
+	if err != nil {
+		return result, err
+	}
+	status := "unchanged"
+	if result.Changed {
+		status = "verified"
+	}
+	if len(applied.Steps) != 1 || applied.Steps[0].Step != 1 || applied.Steps[0].Status != status ||
+		applied.Attempted != result.Changed || applied.Steps[0].After != after {
+		return result, fmt.Errorf("%w: driver did not verify the access VLAN", ErrApplyUncertain)
+	}
+	return result, nil
+}
+
 func mutateResource[S, I any](ctx context.Context, service S, intent *I, apply bool, run func(S, context.Context, I, bool) (Result, error)) (Result, error) {
 	if any(service) == nil {
-		return Result{}, ErrUnsupported
+		return Result{}, MissingCapability("this write operation")
 	}
 	if intent == nil {
 		return Result{}, ErrInvalidRequest

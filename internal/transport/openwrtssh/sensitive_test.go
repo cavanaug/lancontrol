@@ -10,9 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/scrapli/scrapligo/v2/cli"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/transport/sshconn"
 )
+
+// The transaction tests use a separate exec channel. Mark the original
+// session present without starting a second subprocess.
+type idleShell struct{ sshconn.FramedShell }
 
 const fixtureBootID = "12345678-1234-4321-abcd-0123456789ab"
 const fixtureBootstrap = `
@@ -42,13 +46,13 @@ printf '%s\n' stale
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := Session{shell: &scrapliShell{new(cli.Cli)}, binary: binary, host: "fixture.test", user: "root"}
-	out, err := session.RunTransaction(ctx, "staged wireless configuration", fixtureBootID,
+	session := Session{shell: idleShell{}, binary: binary, host: "fixture.test", user: "root"}
+	out, err := session.RunTransaction(ctx, "Stage wireless config", fixtureBootID,
 		"private=fixture-private\nreport committed\n", func(context.Context, string) {})
 	if err != nil || out != "committed" {
 		t.Fatalf("result = %q, error = %v", out, err)
 	}
-	out, err = session.RunTransaction(ctx, "staged wireless configuration", fixtureBootID,
+	out, err = session.RunTransaction(ctx, "Stage wireless config", fixtureBootID,
 		"printf '%s\\n' fixture-private-error >&2\nexit 1\n", func(context.Context, string) {})
 	if err == nil || strings.Contains(err.Error(), "fixture-private-error") || out != "" {
 		t.Fatalf("unsafe native failure: output %q, error %v", out, err)
@@ -56,8 +60,9 @@ printf '%s\n' stale
 	finish(true)
 	path := strings.TrimSpace(strings.TrimPrefix(stderr.String(), "Debug log: "))
 	log, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(log), `target=ssh://fixture.test:22 operation="staged wireless configuration"`) ||
-		!strings.Contains(string(log), "outcome=failed") || strings.Contains(string(log), "fixture-private") {
+	flatLog := strings.Join(strings.Fields(string(log)), " ")
+	if err != nil || !strings.Contains(flatLog, `ssh/transaction Stage wireless config command="exec sh -s" outcome=failed`) ||
+		strings.Contains(flatLog, "fixture-private") {
 		t.Fatalf("SSH debug log: %s, %v", log, err)
 	}
 }
@@ -71,7 +76,7 @@ func TestSensitiveTransactionVerifiesBeforeRemoteExit(t *testing.T) {
 	if err := os.WriteFile(binary, []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
-	session := Session{shell: &scrapliShell{new(cli.Cli)}, binary: binary, host: "fixture.test", user: "root", port: 22}
+	session := Session{shell: idleShell{}, binary: binary, host: "fixture.test", user: "root", port: 22}
 	verified := false
 	script := "trap 'touch \"$FIXTURE_UNLOCKED\"' EXIT\nreport committed\nread -r done || :\n"
 	out, err := session.RunTransaction(t.Context(), "wireless transaction", "unexpected-boot-id", script, func(context.Context, string) {

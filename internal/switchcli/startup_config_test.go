@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type testStartupConfig switches.StartupConfiguration
@@ -50,7 +50,7 @@ func TestShowStartupConfigDoesNotUseLiveConfig(t *testing.T) {
 		}}},
 	}}
 	err := c.execute(t.Context(), strings.Fields("show startup-config"))
-	if err == nil || !strings.Contains(err.Error(), "show startup-config is not implemented") || out.Len() != 0 {
+	if err == nil || !strings.Contains(err.Error(), "Unavailable: Lancontrol has not implemented show startup-config") || out.Len() != 0 {
 		t.Fatalf("wanted unsupported startup read without live output; got %v, %q", err, &out)
 	}
 }

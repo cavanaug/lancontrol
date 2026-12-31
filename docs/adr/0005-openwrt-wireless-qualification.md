@@ -38,7 +38,7 @@ VLANs 70 and 1005. A real station associated with each synthetic
 passphrase; the Linux bridge forwarding table learned the station
 exclusively on the corresponding VLAN in each trial. An incorrect
 passphrase failed to associate. VLAN 70 completed DHCP; VLAN 1005 was
-verified at Layer 2. A separate `wifictl` dry-run/create/inventory/no-op
+verified at Layer 2. A separate `lanctl` dry-run/create/inventory/no-op
 update/delete round trip verified native readback. The original wireless
 and network files matched their initial digests after each trial.
 Association after rotation, host-to-host isolation, and reboot

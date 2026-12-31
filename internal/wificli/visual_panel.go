@@ -8,12 +8,12 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cavanaug/switchctl/internal/display"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/display"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
-	visualFace            = "At-A-Glance"
+	visualFace            = "Visual-Wireless"
 	visualColumnGap       = 2
 	visualStackGap        = 2
 	visualPreferredBay    = 37

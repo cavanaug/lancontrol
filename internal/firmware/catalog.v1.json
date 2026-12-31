@@ -7,6 +7,15 @@
   },
   "front_panels": [
     {
+      "vendor": "Aruba",
+      "models": ["AP-515"],
+      "id_prefix": "eth",
+      "rates_mbps": [100, 1000, 2500],
+      "banks": [
+        {"first": 0, "last": 1, "label_prefix": "E", "label_unpadded": true}
+      ]
+    },
+    {
       "vendor": "Grandstream",
       "models": ["GWN7721P"],
       "rates_mbps": [10, 100, 1000, 2500, 10000],

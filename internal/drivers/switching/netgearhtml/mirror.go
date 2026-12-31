@@ -11,7 +11,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type mirrorStep struct {
@@ -30,7 +30,7 @@ func (d *device) PortMirroring(ctx context.Context) ([]switches.MirrorSession, e
 	if d.identity.Boot != rebootBootloader {
 		return nil, switches.ErrUnsupported
 	}
-	page, err := d.page(ctx, mirrorPath, loginPath, nil)
+	page, err := d.page(ctx, "Read port mirroring", mirrorPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (d *device) PortMirroring(ctx context.Context) ([]switches.MirrorSession, e
 	}
 	// The initial page only includes physical ports. XUI's reload action
 	// selects the full display without submitting mirror configuration.
-	page, err = d.page(ctx, mirrorPath+"/a1", mirrorPath, url.Values{
+	page, err = d.page(ctx, "Read mirror session", mirrorPath+"/a1", mirrorPath, url.Values{
 		"CSRFToken": {token}, "submit_flag": {"1"}, "submit_target": {"multiple_port_mirror.html"},
 		"clazz_information": {"multiple_port_mirror.html"}, "err_flag": {"0"}, "err_msg": {""},
 		"v_2_1_1_extn": {"All"}, "v_2_1_2": {mirrorAllFilters}, "v_2_3_1_extn": {"All"},
@@ -179,7 +179,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 		return switches.Result{}, err
 	}
 	steps := mirrorSteps(before, after)
-	page, err := d.page(ctx, mirrorPath, loginPath, nil)
+	page, err := d.page(ctx, "Read port mirroring", mirrorPath, loginPath, nil)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -196,7 +196,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 		if err := d.verifyMirrorState(ctx, current, guard, affected, before.DestinationPort, after.DestinationPort); err != nil {
 			return switches.Result{}, mirrorApplyError(i, err)
 		}
-		page, err := d.page(ctx, mirrorPath, loginPath, nil)
+		page, err := d.page(ctx, "Read port mirroring", mirrorPath, loginPath, nil)
 		if err != nil {
 			return switches.Result{}, mirrorApplyError(i, err)
 		}
@@ -207,7 +207,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 		if err := ctx.Err(); err != nil {
 			return switches.Result{}, mirrorApplyError(i, err)
 		}
-		reply, err := d.page(ctx, mirrorPath+"/a1", mirrorPath, values)
+		reply, err := d.postChange(ctx, "Apply port mirroring", mirrorPath+"/a1", mirrorPath, values)
 		if err != nil || !xuiAck(reply, mirrorPath) {
 			return switches.Result{}, fmt.Errorf("%w: NETGEAR mirror Apply was not acknowledged", switches.ErrApplyUncertain)
 		}
@@ -347,7 +347,7 @@ func (d *device) readMirrorGuard(ctx context.Context, session switches.MirrorSes
 	if err != nil {
 		return mirrorGuard{}, err
 	}
-	lags, err := d.LinkAggregation(ctx)
+	lags, err := d.liveLAGGroups(ctx)
 	if err != nil {
 		return mirrorGuard{}, err
 	}

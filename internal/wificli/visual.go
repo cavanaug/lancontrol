@@ -10,8 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type visualLane struct {
@@ -35,6 +36,7 @@ func (s *console) hasVisual() bool {
 }
 
 func (s *console) showVisual(ctx context.Context) error {
+	ctx = readsnapshot.Ensure(ctx)
 	var radios []wireless.Radio
 	var wlans []wireless.WLANState
 	var clients []wireless.Client
@@ -91,7 +93,7 @@ func (s *console) showVisual(ctx context.Context) error {
 	if title == "" {
 		title = "Access point"
 	}
-	if s.host != "" {
+	if !s.lanctl && s.host != "" {
 		title += " (" + s.host + ")"
 	}
 	width, terminal := shellio.TerminalWidth(s.out)

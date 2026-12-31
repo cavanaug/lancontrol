@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -277,7 +277,7 @@ func checkMSTPWrite(before switches.MSTP, expected *switches.MSTP) error {
 }
 
 func (d *device) checkMSTRegionTopology(ctx context.Context, tree mstpState, network writeState) error {
-	groups, err := d.LinkAggregation(ctx)
+	groups, err := d.readLiveLAGMembership(ctx)
 	if err != nil {
 		return err
 	}

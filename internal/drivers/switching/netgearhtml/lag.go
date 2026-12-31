@@ -9,7 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -22,8 +23,17 @@ type lagSlot struct {
 	status switches.PortStatus
 }
 
+var (
+	lagSlotsKey  = readsnapshot.NewKey[[]lagSlot]("netgearhtml.lagSlots", "configuration")
+	lagGroupsKey = readsnapshot.NewKey[[]switches.LAG]("netgearhtml.lagGroups", "configuration")
+)
+
 func (d *device) lagSlots(ctx context.Context) ([]lagSlot, error) {
-	page, err := d.page(ctx, lagConfigurationPath, loginPath, nil)
+	return readsnapshot.Get(ctx, &d.snapshots, lagSlotsKey, 0, d.loadLAGSlots)
+}
+
+func (d *device) loadLAGSlots(ctx context.Context) ([]lagSlot, error) {
+	page, err := d.page(ctx, "List LAGs", lagConfigurationPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +99,24 @@ func (d *device) lagSlots(ctx context.Context) ([]lagSlot, error) {
 }
 
 func (d *device) LinkAggregation(ctx context.Context) ([]switches.LAG, error) {
+	groups, err := readsnapshot.Get(ctx, &d.snapshots, lagGroupsKey, 0, d.loadLAGGroups)
+	if err != nil {
+		return nil, err
+	}
+	result := slices.Clone(groups)
+	for i := range result {
+		result[i].Members = slices.Clone(result[i].Members)
+		result[i].ActiveMembers = slices.Clone(result[i].ActiveMembers)
+	}
+	return result, nil
+}
+
+// Guard reads must not reuse a display sample or a prior guard observation.
+func (d *device) liveLAGGroups(ctx context.Context) ([]switches.LAG, error) {
+	return d.loadLAGGroups(readsnapshot.Bypass(ctx))
+}
+
+func (d *device) loadLAGGroups(ctx context.Context) ([]switches.LAG, error) {
 	slots, err := d.lagSlots(ctx)
 	if err != nil {
 		return nil, err
@@ -130,7 +158,7 @@ func (d *device) lagMembers(ctx context.Context, number int, id string) ([]strin
 	// The LAG Name link in /scripts/NetGearAppJS.js opens this view with
 	// the numeric part of the authenticated LAG ID as the p selector.
 	slot := strconv.Itoa(number)
-	page, err := d.page(ctx, lagMembersPath+"?p="+slot, lagConfigurationPath, nil)
+	page, err := d.page(ctx, "Read LAG "+slot+" members", lagMembersPath+"?p="+slot, lagConfigurationPath, nil)
 	if err != nil {
 		return nil, err
 	}

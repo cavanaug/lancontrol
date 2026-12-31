@@ -21,5 +21,5 @@ func ApplyLockDir() (string, error) {
 	if !filepath.IsAbs(account.HomeDir) {
 		return "", errors.New("cannot locate the current account's home for the apply lock")
 	}
-	return filepath.Join(account.HomeDir, ".cache", "switchctl"), nil
+	return filepath.Join(account.HomeDir, ".cache", "lanctl"), nil
 }

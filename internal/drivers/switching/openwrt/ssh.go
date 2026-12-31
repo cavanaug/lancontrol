@@ -9,15 +9,17 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/sshmgmt"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 var sshName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]*$`)
@@ -27,8 +29,9 @@ type device struct {
 	identity     switches.Identity
 	localIP      netip.Addr
 	bridge       string
-	session      *openwrtssh.Session
+	session      *sshmgmt.OpenWrtSession
 	mu           sync.Mutex
+	reads        readsnapshot.Cache
 	verifiedOnly bool
 }
 
@@ -95,18 +98,34 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	if err != nil {
 		return nil, err
 	}
+	session, user, bridge, err := Dial(ctx, target, username)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := QualifySession(ctx, session, user, bridge)
+	if err != nil {
+		session.Close()
+	}
+	return connection, err
+}
+
+// Dial validates the endpoint and opens its authenticated OpenWrt SSH shell.
+// The caller owns the session until it supplies it to a qualified connection.
+func Dial(ctx context.Context, target, username string) (session *sshmgmt.OpenWrtSession, user, bridge string, err error) {
 	host, user, bridge, port, err := parseTarget(target, username)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
-	session, err := openwrtssh.Dial(ctx, host, user, port)
-	if err != nil {
-		return nil, err
-	}
+	session, err = sshmgmt.DialOpenWrt(ctx, host, user, port)
+	return session, user, bridge, err
+}
+
+// QualifySession binds DSA services to an already authenticated shell. A
+// rejected capability probe leaves closing the session to its caller.
+func QualifySession(ctx context.Context, session *sshmgmt.OpenWrtSession, user, bridge string) (*switches.Connection, error) {
 	d := &device{session: session, bridge: bridge, verifiedOnly: webmgmt.VerifiedOnly(ctx)}
 	board, err := d.readBoard(ctx)
 	if err != nil {
-		d.Close()
 		return nil, err
 	}
 	d.localIP = board.localIP
@@ -116,14 +135,13 @@ func Connect(ctx context.Context, target string, credentials switches.Credential
 	if !supported {
 		firmware.WarnOpenWrt(ctx, board.release.Running.Version)
 	}
-	if _, err := d.Inventory(ctx); err != nil {
-		d.Close()
+	if _, err := d.readInventory(readsnapshot.Bypass(ctx)); err != nil {
 		return nil, err
 	}
 	services := switches.Services{VLAN: d, PortVLAN: d, Status: d, Inventory: d, Counters: d,
 		TrafficCounters: d, CounterDiscards: true, MAC: d, STP: d}
 	if matchesGLMT6000(d.identity) && openWrtBuild.MatchString(d.identity.Firmware) && user == "root" && !d.verifiedOnly {
-		maintenance := firmwareDevice{session: d.session}
+		maintenance := firmwareDevice{session: d.session, invalidate: func() { d.reads.Invalidate() }}
 		services.FirmwareImagesRead = maintenance
 		if supported {
 			services.FirmwareUpgrade = maintenance
@@ -167,7 +185,7 @@ type boardState struct {
 }
 
 func (d *device) readBoard(ctx context.Context) (boardState, error) {
-	text, err := d.session.Read(ctx, "board identity", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
+	text, err := d.session.Command(ctx, "Identify device", `printf '%s\n' "$SSH_CONNECTION"; ubus call system board`)
 	if err != nil {
 		return boardState{}, err
 	}
@@ -216,59 +234,99 @@ func (d *device) Identity() switches.Identity { return d.identity }
 func (d *device) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	defer d.reads.Invalidate()
 	d.session.Close()
 }
 
-func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
-	state, _, err := d.readInventory(ctx)
-	return state, err
+// Configuration guards read the native UCI files directly. Keep transaction
+// verification live as well, and discard snapshots even on a lost response.
+func (d *device) runWriteTransaction(ctx context.Context, description, boot, script string, verify func(context.Context, string)) (string, error) {
+	defer d.reads.Invalidate()
+	return d.session.RunTransaction(readsnapshot.Bypass(ctx), description, boot, script, verify)
 }
 
-func (d *device) readInventory(ctx context.Context) (switches.Inventory, map[string]dsaPort, error) {
+type dsaInventory struct {
+	inventory switches.Inventory
+	status    []switches.PortStatus
+}
+
+var dsaInventoryKey = readsnapshot.NewKey[dsaInventory]("openwrt-dsa-inventory")
+
+func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
+	state, err := d.readInventory(ctx)
+	if err != nil {
+		return switches.Inventory{}, err
+	}
+	out := state.inventory
+	out.VLANs = copyVLANs(out.VLANs)
+	out.Interfaces = slices.Clone(out.Interfaces)
+	for i := range out.Interfaces {
+		row := &out.Interfaces[i]
+		row.PVID, row.Enabled, row.LinkUp = cloneValue(row.PVID), cloneValue(row.Enabled), cloneValue(row.LinkUp)
+		row.Isolated, row.Description = cloneValue(row.Isolated), cloneValue(row.Description)
+	}
+	out.LAGs = slices.Clone(out.LAGs)
+	for i := range out.LAGs {
+		row := &out.LAGs[i]
+		row.Members = slices.Clone(row.Members)
+		if row.ActiveMembers != nil {
+			members := slices.Clone(*row.ActiveMembers)
+			row.ActiveMembers = &members
+		}
+	}
+	return out, nil
+}
+
+func (d *device) readInventory(ctx context.Context) (dsaInventory, error) {
+	return readsnapshot.Get(ctx, &d.reads, dsaInventoryKey, 0, d.loadInventory)
+}
+
+func (d *device) loadInventory(ctx context.Context) (dsaInventory, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	command := topologyCommand
 	if d.supportsGLMT6000() {
 		command = stockTopologyCommand
 	}
-	topology, err := d.session.Read(ctx, "DSA topology", command)
+	topology, err := d.session.Command(ctx, "Read DSA topology", command)
 	if err != nil {
-		return switches.Inventory{}, nil, err
+		return dsaInventory{}, err
 	}
 	bridge, ports, err := selectBridge(topology, d.bridge)
 	if err != nil {
-		return switches.Inventory{}, nil, err
+		return dsaInventory{}, err
 	}
-	config, err := d.session.Read(ctx, "UCI VLANs", uciCommand)
+	config, err := d.session.Command(ctx, "Read UCI VLANs", uciCommand)
 	if err != nil {
-		return switches.Inventory{}, nil, err
+		return dsaInventory{}, err
 	}
 	// selectBridge validated the Linux interface name before it is embedded
 	// in the fixed read-only netlink query.
-	status, err := d.session.Read(ctx, "kernel bridge VLAN table (requires ucode rtnl)", kernelVLANCommand(bridge))
+	status, err := d.session.Command(ctx, "Read bridge VLANs", kernelVLANCommand(bridge))
 	if err != nil {
-		return switches.Inventory{}, nil, err
+		return dsaInventory{}, fmt.Errorf("read kernel bridge VLAN table (requires ucode rtnl): %w", err)
 	}
 	out, err := decodeInventory(bridge, ports, config, status)
-	if err == nil {
-		d.bridge = bridge
+	if err != nil {
+		return dsaInventory{}, err
 	}
-	return out, ports, err
+	d.bridge = bridge
+	return dsaInventory{inventory: out, status: decodePortStatus(out.Interfaces, ports)}, nil
 }
 
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
-	state, err := d.Inventory(ctx)
-	return state.VLANs, err
+	state, err := d.readInventory(ctx)
+	return copyVLANs(state.inventory.VLANs), err
 }
 
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
-	state, err := d.Inventory(ctx)
+	state, err := d.readInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ports := make([]switches.PortVLAN, 0, len(state.Interfaces))
-	for _, port := range state.Interfaces {
-		row := switches.PortVLAN{Port: port.Port, Isolated: port.Isolated}
+	ports := make([]switches.PortVLAN, 0, len(state.inventory.Interfaces))
+	for _, port := range state.inventory.Interfaces {
+		row := switches.PortVLAN{Port: port.Port, Isolated: cloneValue(port.Isolated)}
 		if port.PVID != nil {
 			row.PVID = *port.PVID
 		}
@@ -278,9 +336,30 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 }
 
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
-	state, topology, err := d.readInventory(ctx)
+	state, err := d.readInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return decodePortStatus(state.Interfaces, topology), nil
+	status := slices.Clone(state.status)
+	for i := range status {
+		row := &status[i]
+		row.Enabled, row.LinkUp, row.Description = cloneValue(row.Enabled), cloneValue(row.LinkUp), cloneValue(row.Description)
+	}
+	return status, nil
+}
+
+func copyVLANs(vlans []switches.VLAN) []switches.VLAN {
+	out := slices.Clone(vlans)
+	for i := range out {
+		out[i].Tagged, out[i].Untagged = slices.Clone(out[i].Tagged), slices.Clone(out[i].Untagged)
+	}
+	return out
+}
+
+func cloneValue[T any](ptr *T) *T {
+	if ptr == nil {
+		return nil
+	}
+	value := *ptr
+	return &value
 }

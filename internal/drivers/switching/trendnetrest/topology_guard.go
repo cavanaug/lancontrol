@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) stockTopology() bool {
@@ -68,7 +68,7 @@ func (d *device) checkTopologyPorts(ctx context.Context, s writeState, ports []s
 		}
 		return s.checkPortMembership(ports)
 	}
-	groups, err := d.LinkAggregation(ctx)
+	groups, err := d.readLiveLAGMembership(ctx)
 	if err != nil {
 		return err
 	}

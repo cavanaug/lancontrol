@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestFirmwareUpgradeRoutes(t *testing.T) {
@@ -76,7 +76,7 @@ func TestConsoleInstallReviewsFirmwareBeforeConfirmation(t *testing.T) {
 				wantDataHome = xdgHome
 			}
 			t.Setenv("XDG_DATA_HOME", tc.dataHome)
-			backupRoot := filepath.Join(wantDataHome, "switchctl", "backups")
+			backupRoot := filepath.Join(wantDataHome, "lanctl", "backups")
 			if tc.configured {
 				backupRoot = filepath.Join(t.TempDir(), "firmware backups")
 				configDir := filepath.Join(configHome, "lancontrol")
@@ -108,7 +108,7 @@ func TestConsoleInstallReviewsFirmwareBeforeConfirmation(t *testing.T) {
 			if review < 0 || warning < review || confirm < warning || (c.device == nil) != tc.apply || (service.deployments == 1) != tc.apply {
 				t.Fatalf("expected review before permission to deploy; deployments=%d, output=%q", service.deployments, &out)
 			}
-			parent := filepath.Join(backupRoot, "switchctl-upgrade-openwrt-family")
+			parent := filepath.Join(backupRoot, "lanctl-upgrade-openwrt-family")
 			backups, err := filepath.Glob(filepath.Join(parent, "*", "config.tar.gz"))
 			if err != nil || (len(backups) == 1) != tc.apply {
 				t.Fatalf("local backups = %v, %v", backups, err)
@@ -136,7 +136,7 @@ func TestConsoleInstallPreservesBackupsFromTheSameMinute(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
-	parent := filepath.Join(dataHome, "switchctl", "backups", "switchctl-upgrade-openwrt-family")
+	parent := filepath.Join(dataHome, "lanctl", "backups", "lanctl-upgrade-openwrt-family")
 	minute := time.Now().Truncate(time.Minute)
 	for _, stamp := range []time.Time{minute, minute.Add(time.Minute)} {
 		directory := filepath.Join(parent, stamp.Format("2006-01-02-15-04"))

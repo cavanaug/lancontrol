@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestRPC3182SharedUIReadsUseItsOwnLayout(t *testing.T) {
@@ -480,8 +480,11 @@ func TestRPCSpanningTreeReportsRootAndPreservesLogicalPort(t *testing.T) {
 	conn := f.open(t, true)
 	got, err := conn.STP.SpanningTree(t.Context())
 	if err != nil || got.RootPort != "po1" || got.RootBridgeID != "80:00:02:00:00:00:00:03" ||
-		got.RootPathCost == nil || *got.RootPathCost != 20000 {
+		got.RootPathCost == nil || *got.RootPathCost != 20000 || len(got.Ports) != len(rows) {
 		t.Fatalf("root fields = %+v, %v", got, err)
+	}
+	if port := got.Ports[0]; port.RoleKind != switches.STPPortRoleRoot || port.StateKind != switches.STPPortStateForwarding {
+		t.Errorf("expected typed root forwarding: %+v", port)
 	}
 	f.mu.Lock()
 	f.config["stpRootPort"] = "37"

@@ -11,8 +11,9 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -44,6 +45,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 }
 
 func (d *device) runCableTest(ctx context.Context, port string, index int) (switches.CableTestResult, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	page, err := d.request(ctx, cablePage, nil)
 	if err != nil {
 		return switches.CableTestResult{}, err
@@ -69,7 +71,7 @@ func (d *device) runCableTest(ctx context.Context, port string, index int) (swit
 	}
 	uncertain := fmt.Errorf("%w: TP-Link did not verify the cable result for port %s", switches.ErrApplyUncertain, port)
 	query := url.Values{"chk_" + port: {port}, "Apply": {"Apply"}}
-	ack, err := d.exchange(ctx, cableStartCGI, cablePage, query, nil)
+	ack, err := d.applyForm(ctx, cableStartCGI, cablePage, query, portGroup)
 	if err != nil {
 		return switches.CableTestResult{}, uncertain
 	}

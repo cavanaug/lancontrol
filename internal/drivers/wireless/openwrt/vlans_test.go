@@ -12,7 +12,7 @@ Name-Type: VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD
 bridge.0  | 0  | bridge
 bridge.20 | 20 | bridge
 bridge.40 | 40 | bridge
---wifictl-netifd--
+--lanctl-netifd--
 {"interface":[
   {"interface":"example_lan","device":"bridge.20","l3_device":"bridge.20","up":true},
   {"interface":"example_guest","device":"bridge.40","l3_device":"bridge.40","up":true},
@@ -53,7 +53,7 @@ func TestWLANsRequireLiveAttachmentBeforeReportingVLAN(t *testing.T) {
 			f := newReadFixture(t)
 			f.outputs[snapshotCommand] = strings.Replace(fixture, tc.before, tc.after, 1)
 			f.outputs[vlanObservationCommand] = `br-test.50 | 50 | br-test
---wifictl-netifd--
+--lanctl-netifd--
 {"interface":[{"interface":"example_lan","device":"br-test.50","l3_device":"br-test.50","up":true}]}`
 			d := Device{session: f}
 			wlans, err := d.WLANs(t.Context())

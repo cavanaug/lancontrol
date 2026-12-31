@@ -1,16 +1,13 @@
 version: '3'
 
-vars:
-  CLI_PACKAGES: ./cmd/switchctl ./cmd/wifictl
-
 tasks:
   build:
-    desc: Build switchctl, wifictl, and switchctl-snmpd into dist/
+    desc: Build lanctl and lanctl-snmpd into dist/
     env:
       CGO_ENABLED: '0'
     cmds:
       - mkdir -p dist
-      - go build -mod=readonly -trimpath -o dist/ {{.CLI_PACKAGES}} ./cmd/switchctl-snmpd
+      - go build -mod=readonly -trimpath -o dist/ ./cmd/lanctl ./cmd/lanctl-snmpd
 
   test:
     desc: Run the full Go test suite with the race detector
@@ -18,13 +15,13 @@ tasks:
       - go test -race -mod=readonly -count=1 ./...
 
   schemas:
-    desc: Validate both OpenAPI specs and offline CLI JSON responses
+    desc: Validate both lanctl OpenAPI specs and offline API responses
     cmds:
       - mkdir -p dist
-      - CGO_ENABLED=0 go build -mod=readonly -trimpath -o dist/ {{.CLI_PACKAGES}}
+      - CGO_ENABLED=0 go build -mod=readonly -trimpath -o dist/ ./cmd/lanctl
       - python3 -m venv dist/.api-schema-venv
       - dist/.api-schema-venv/bin/python -m pip install --quiet -r scripts/requirements-api-schemas.txt
-      - dist/.api-schema-venv/bin/python scripts/check-api-schemas.py dist/switchctl dist/wifictl
+      - dist/.api-schema-venv/bin/python scripts/check-api-schemas.py dist/lanctl
 
   check:
     desc: Check formatting, vet, race tests, and API schemas

@@ -12,7 +12,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const ipConfigurationPath = "/ipConfiguration.html"
@@ -24,7 +24,7 @@ func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, e
 }
 
 func (d *device) managementIPv4(ctx context.Context) (switches.ManagementIPv4, *goquery.Selection, error) {
-	page, err := d.page(ctx, ipConfigurationPath, loginPath, nil)
+	page, err := d.page(ctx, "Read management IPv4", ipConfigurationPath, loginPath, nil)
 	if err != nil {
 		return switches.ManagementIPv4{}, nil, err
 	}
@@ -36,7 +36,7 @@ func (d *device) managementIPv4(ctx context.Context) (switches.ManagementIPv4, *
 	if err != nil {
 		return switches.ManagementIPv4{}, nil, err
 	}
-	page, err = d.page(ctx, dnsConfigurationPath, loginPath, nil)
+	page, err = d.page(ctx, "Read DNS", dnsConfigurationPath, loginPath, nil)
 	if err != nil {
 		return switches.ManagementIPv4{}, nil, err
 	}

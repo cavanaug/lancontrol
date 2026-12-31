@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const snmpPath = "/api/system/settings/snmp"

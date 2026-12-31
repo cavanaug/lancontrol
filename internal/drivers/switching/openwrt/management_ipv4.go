@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type netifdAddress struct {
@@ -45,7 +45,7 @@ func (r netifdRoute) mainUnicast() bool {
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	text, err := d.session.Read(ctx, "management IPv4", netifdDumpCommand)
+	text, err := d.session.Command(ctx, "Read management IPv4", netifdDumpCommand)
 	if err != nil {
 		return switches.ManagementIPv4{}, err
 	}

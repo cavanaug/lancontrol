@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var interfaceName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]{0,14}$`)
@@ -56,6 +56,10 @@ done`
 // membership of a non-DSA port.
 const topologyCommand = dsaPortLinkScan + `    printf '%s %s %s %s %s\n' "${n##*/}" "$b" "$link" "$speed" "$duplex"
 ` + dsaPortScanEnd
+
+// ErrNoDSA marks a successful observation that found no qualifying bridge.
+// An explicit invalid bridge selector and native read failures are not misses.
+var ErrNoDSA = fmt.Errorf("%w: no VLAN-filtering OpenWrt bridge with DSA ports", switches.ErrUnsupported)
 
 func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 	ports := make(map[string]dsaPort)
@@ -110,7 +114,7 @@ func selectBridge(text, requested string) (string, map[string]dsaPort, error) {
 		names := slices.Sorted(maps.Keys(bridges))
 		switch len(names) {
 		case 0:
-			return "", nil, fmt.Errorf("%w: no VLAN-filtering OpenWrt bridge with DSA ports", switches.ErrUnsupported)
+			return "", nil, ErrNoDSA
 		case 1:
 			requested = names[0]
 		default:

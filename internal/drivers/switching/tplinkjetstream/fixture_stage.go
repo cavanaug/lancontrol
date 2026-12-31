@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // The shared staged VLAN editor supports these fixtures. The shared staged

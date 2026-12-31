@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // The GL-MT6000 DTS labels gmac1, which uses factory MAC index 0.
@@ -17,7 +17,7 @@ const systemInfoCommand = `printf '%s\n' "$(cat /proc/sys/kernel/hostname)" "$(.
 func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	text, err := d.session.Read(ctx, "system information", systemInfoCommand)
+	text, err := d.session.Command(ctx, "Read system information", systemInfoCommand)
 	if err != nil {
 		return switches.SystemInfo{}, err
 	}

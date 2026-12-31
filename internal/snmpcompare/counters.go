@@ -5,7 +5,7 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type counterSpec struct {

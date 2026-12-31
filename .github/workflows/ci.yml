@@ -90,57 +90,64 @@ jobs:
           version_flags=()
           if [[ "$REF_TYPE" == tag && "$REF_NAME" == v* ]]; then
             test "$REF_NAME" = "$version"
-            version_flags=(-ldflags "-X github.com/cavanaug/switchctl/internal/version.release=$version")
+            version_flags=(-ldflags "-X github.com/cavanaug/lancontrol/internal/version.release=$version")
           else
             version="$version+dev"
           fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/ ./cmd/switchctl ./cmd/wifictl ./cmd/switchctl-snmpd
-          for name in switchctl wifictl switchctl-snmpd; do
+          CGO_ENABLED=0 go build -mod=readonly -trimpath "${version_flags[@]}" -o dist/ \
+            ./cmd/lanctl ./cmd/lanctl-snmpd
+          for name in lanctl lanctl-snmpd; do
             test "$(dist/$name --version </dev/null)" = "$name $version"
           done
-      - name: Smoke test switchctl
+      - name: Smoke test lanctl
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          dist/switchctl --help
-          status=0
-          env -u SWITCHCTL_PASSWORD dist/switchctl api get /device --host 192.0.2.10 > "$RUNNER_TEMP/switchctl-response.json" || status=$?
-          test "$status" = 1
-          jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
-            "$RUNNER_TEMP/switchctl-response.json"
-          bash scripts/package-binary.sh dist/switchctl "$RUNNER_TEMP/switchctl-$TARGET.tar.gz"
-      - name: Smoke test wifictl
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          binary=dist/wifictl
+          binary=dist/lanctl
           replay=internal/drivers/wireless/omada/testdata/eap773-v2
           "$binary" --help </dev/null
+          "$binary" api --help
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/lancontrol-smoke" LANCONTROL_CONFIG= LANCONTROL_INVENTORY=
           status=0
-          printf '%s\n' '{"api_version":2,"operation":"wlan.delete","ssid":"Fixture"}' |
-            "$binary" api --host 192.0.2.10 --apply > "$RUNNER_TEMP/wifictl-response.json" || status=$?
+          LANCONTROL_USERNAME= LANCONTROL_PASSWORD= "$binary" api get /device --schema switch-v1 \
+            --host http://127.0.0.1:1 > "$RUNNER_TEMP/switch-response.json" || status=$?
           test "$status" = 1
           jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
-            "$RUNNER_TEMP/wifictl-response.json"
-          "$binary" api wlans --replay "$replay" |
+            "$RUNNER_TEMP/switch-response.json"
+          status=0
+          printf '%s\n' '{"channel":36,"api_version":2}' |
+            "$binary" api patch /radios/radio1 --schema wireless-v1 --host ssh://127.0.0.1:1 \
+              --apply --data-file - > "$RUNNER_TEMP/wireless-response.json" || status=$?
+          test "$status" = 1
+          jq -se 'length == 1 and .[0].api_version == 1 and .[0].error.code == "invalid_request"' \
+            "$RUNNER_TEMP/wireless-response.json"
+          "$binary" api get /wlans --schema wireless-v1 --replay "$replay" |
             jq -se 'length == 1 and .[0].api_version == 1 and (.[0].data | length == 3)'
           "$binary" command --replay "$replay" show wlans | grep -E '^fixture-5g[[:space:]]'
           printf 'show wlans\nexit\n' |
-            "$binary" shell connect --replay "$replay" | grep -E '^fixture-5g[[:space:]]'
-          bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/wifictl-$TARGET.tar.gz" wifictl
-      - name: Smoke test switchctl-snmpd
+            "$binary" connect --replay "$replay" | grep -E '^fixture-5g[[:space:]]'
+          bash scripts/package-binary.sh "$binary" "$RUNNER_TEMP/lanctl-$TARGET.tar.gz"
+      - name: Smoke test lanctl-snmpd
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          dist/switchctl-snmpd --help </dev/null
-          bash scripts/package-binary.sh dist/switchctl-snmpd "$RUNNER_TEMP/switchctl-snmpd-$TARGET.tar.gz" switchctl-snmpd
+          dist/lanctl-snmpd --help </dev/null
+          state=$(mktemp -d "$RUNNER_TEMP/lanctl-snmpd-state.XXXXXX")
+          config="$RUNNER_TEMP/lanctl-snmpd.json"
+          jq --arg state "$state" '.state_dir = $state' deploy/snmpd/snmpd.example.json > "$config"
+          export EAST_SWITCH_PASSWORD=fixture-east-switch WEST_SWITCH_PASSWORD=fixture-west-switch
+          export EAST_SNMP_AUTH=fixture-east-auth WEST_SNMP_AUTH=fixture-west-auth
+          export EAST_SNMP_PRIVACY=fixture-east-privacy WEST_SNMP_PRIVACY=fixture-west-privacy
+          test "$(dist/lanctl-snmpd --config "$config" --check-config)" = 'configuration valid (2 targets)'
+          test -z "$(ls -A "$state")"
+          bash scripts/package-binary.sh dist/lanctl-snmpd "$RUNNER_TEMP/lanctl-snmpd-$TARGET.tar.gz" lanctl-snmpd
       - name: Validate OpenAPI and JSON contracts
         if: matrix.target == 'linux-amd64'
         run: |
           python3 -m venv "$RUNNER_TEMP/api-schema-venv"
           python="$RUNNER_TEMP/api-schema-venv/bin/python"
           "$python" -m pip install -r scripts/requirements-api-schemas.txt
-          "$python" scripts/check-api-schemas.py dist/switchctl dist/wifictl
+          "$python" scripts/check-api-schemas.py dist/lanctl
       - name: Verify binary archives
         env:
           TARGET: ${{ matrix.target }}
@@ -150,13 +157,10 @@ jobs:
           else
             checksum=(shasum -a 256)
           fi
-          for name in switchctl wifictl switchctl-snmpd; do
+          for name in lanctl lanctl-snmpd; do
             archive="$RUNNER_TEMP/$name-$TARGET.tar.gz"
             members=$(tar -tzf "$archive")
             files=("$name" LICENSE THIRD-PARTY-NOTICES.txt)
-            if [[ "$name" == switchctl ]]; then
-              files+=(switchctl-openapi.json)
-            fi
             test "$members" = "$(printf '%s\n' "${files[@]}" SHA256SUMS)"
             unpacked=$(mktemp -d "$RUNNER_TEMP/$name.XXXXXX")
             tar -xzf "$archive" -C "$unpacked"
@@ -164,25 +168,20 @@ jobs:
               cd "$unpacked"
               test -x "$name"
               "${checksum[@]}" "${files[@]}" | diff - SHA256SUMS
-              if [[ "$name" == switchctl ]]; then
-                "./$name" api openapi | diff - switchctl-openapi.json
+              if [[ "$name" == lanctl-snmpd ]]; then
+                grep -Fxq -- '--- third_party/gosnmpserver/LICENSE ---' THIRD-PARTY-NOTICES.txt
               fi
             )
           done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: switchctl-${{ matrix.target }}
-          path: ${{ runner.temp }}/switchctl-${{ matrix.target }}.tar.gz
+          name: lanctl-${{ matrix.target }}
+          path: ${{ runner.temp }}/lanctl-${{ matrix.target }}.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: switchctl-snmpd-${{ matrix.target }}
-          path: ${{ runner.temp }}/switchctl-snmpd-${{ matrix.target }}.tar.gz
-          if-no-files-found: error
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: wifictl-${{ matrix.target }}
-          path: ${{ runner.temp }}/wifictl-${{ matrix.target }}.tar.gz
+          name: lanctl-snmpd-${{ matrix.target }}
+          path: ${{ runner.temp }}/lanctl-snmpd-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   windows:
@@ -207,8 +206,9 @@ jobs:
           }
           ssh.exe -V
           go vet -mod=readonly ./...
-          go test -mod=readonly -count=1 ./cmd/switchctl ./internal/transport/openwrtssh
-          go test -mod=readonly -count=1 ./cmd/switchctl-snmpd ./internal/snmpadapter/... ./internal/snmpdaemon
+          go test -mod=readonly -count=1 ./internal/transport/openwrtssh ./internal/transport/arubassh
+          go test -mod=readonly -count=1 -run '^TestAruba(Shell|OneShot)' ./internal/lancli
+          go test -mod=readonly -count=1 ./cmd/lanctl ./cmd/lanctl-snmpd ./internal/snmpadapter/... ./internal/snmpdaemon
           go test -mod=readonly -count=1 -run 'TestRejectsTelnetTargetWithoutRequestingCredentials|TestJetStreamFixtureTargetIsLocalAndExplicit|TestWriteLockKeepsDeviceExclusiveUntilClose' `
             ./internal/drivers/switching ./internal/drivers/switching/trendnetrpc
       - name: Build and smoke test all executables
@@ -226,23 +226,24 @@ jobs:
             if ($env:REF_NAME -cne $version) {
               throw 'Release tag does not match internal/version/VERSION'
             }
-            $versionFlags = @('-ldflags', "-X github.com/cavanaug/switchctl/internal/version.release=$version")
+            $versionFlags = @('-ldflags', "-X github.com/cavanaug/lancontrol/internal/version.release=$version")
           } else {
             $version = "$version+dev"
           }
-          foreach ($name in @('switchctl', 'wifictl', 'switchctl-snmpd')) {
+          foreach ($name in @('lanctl', 'lanctl-snmpd')) {
             go build -mod=readonly -trimpath @versionFlags -o "$name.exe" "./cmd/$name"
             if ((& ".\$name.exe" --version) -cne "$name $version") {
               throw "Unexpected $name version"
             }
           }
-          .\switchctl-snmpd.exe --help
+          .\lanctl.exe --help
+          .\lanctl-snmpd.exe --help
           $replay = 'internal/drivers/wireless/omada/testdata/eap773-v2'
-          $wlans = .\wifictl.exe api wlans --replay $replay | ConvertFrom-Json
+          $wlans = .\lanctl.exe api get /wlans --schema wireless-v1 --replay $replay | ConvertFrom-Json
           if ($wlans.api_version -ne 1 -or $wlans.data.Count -ne 3) {
-            throw 'Unexpected wifictl replay response'
+            throw 'Unexpected wireless replay response'
           }
-          $shellOutput = @('show wlans', 'exit') | .\wifictl.exe shell connect --replay $replay
+          $shellOutput = @('show wlans', 'exit') | .\lanctl.exe connect --replay $replay
           if (-not ($shellOutput -match '^fixture-5g\s')) {
             throw 'Expected the fixture WLAN in shell output'
           }
@@ -281,19 +282,20 @@ jobs:
             echo "Release tags must use vMAJOR.MINOR.PATCH."
             exit 1
           fi
-          src="$RUNNER_TEMP/switchctl-$TAG"
+          src="$RUNNER_TEMP/lancontrol-$TAG"
           mkdir "$src"
           git archive HEAD | tar -xf - -C "$src"
           go mod vendor -o "$src/vendor"
-          tar -C "$RUNNER_TEMP" -czf dist/switchctl-source.tar.gz "switchctl-$TAG"
-          tar -xOf dist/switchctl-linux-amd64.tar.gz switchctl-openapi.json > dist/switchctl-openapi.json
+          tar -C "$RUNNER_TEMP" -czf dist/lancontrol-source.tar.gz "lancontrol-$TAG"
+          lanctl="$RUNNER_TEMP/lanctl"
+          tar -xzf dist/lanctl-linux-amd64.tar.gz -C "$RUNNER_TEMP" lanctl
+          "$lanctl" api openapi --schema switch-v1 > dist/lanctl-switch-v1-openapi.json
+          "$lanctl" api openapi --schema wireless-v1 > dist/lanctl-wireless-v1-openapi.json
           (
             cd dist
-            sha256sum switchctl-linux-amd64.tar.gz switchctl-linux-arm64.tar.gz \
-              switchctl-darwin-arm64.tar.gz switchctl-snmpd-linux-amd64.tar.gz \
-              switchctl-snmpd-linux-arm64.tar.gz switchctl-snmpd-darwin-arm64.tar.gz \
-              wifictl-linux-amd64.tar.gz wifictl-linux-arm64.tar.gz wifictl-darwin-arm64.tar.gz \
-              switchctl-source.tar.gz switchctl-openapi.json > SHA256SUMS
+            sha256sum lanctl-linux-amd64.tar.gz lanctl-linux-arm64.tar.gz lanctl-darwin-arm64.tar.gz \
+              lanctl-snmpd-linux-amd64.tar.gz lanctl-snmpd-linux-arm64.tar.gz lanctl-snmpd-darwin-arm64.tar.gz \
+              lancontrol-source.tar.gz lanctl-switch-v1-openapi.json lanctl-wireless-v1-openapi.json > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - name: Create the draft
@@ -303,8 +305,7 @@ jobs:
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "lancontrol $TAG" --generate-notes \
-            dist/switchctl-linux-amd64.tar.gz dist/switchctl-linux-arm64.tar.gz \
-            dist/switchctl-darwin-arm64.tar.gz dist/switchctl-snmpd-linux-amd64.tar.gz \
-            dist/switchctl-snmpd-linux-arm64.tar.gz dist/switchctl-snmpd-darwin-arm64.tar.gz \
-            dist/wifictl-linux-amd64.tar.gz dist/wifictl-linux-arm64.tar.gz dist/wifictl-darwin-arm64.tar.gz \
-            dist/switchctl-source.tar.gz dist/switchctl-openapi.json dist/SHA256SUMS
+            dist/lanctl-linux-amd64.tar.gz dist/lanctl-linux-arm64.tar.gz dist/lanctl-darwin-arm64.tar.gz \
+            dist/lanctl-snmpd-linux-amd64.tar.gz dist/lanctl-snmpd-linux-arm64.tar.gz dist/lanctl-snmpd-darwin-arm64.tar.gz \
+            dist/lancontrol-source.tar.gz dist/lanctl-switch-v1-openapi.json \
+            dist/lanctl-wireless-v1-openapi.json dist/SHA256SUMS

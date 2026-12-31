@@ -19,8 +19,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestStockRPCGlobalRSTPServices(t *testing.T) {

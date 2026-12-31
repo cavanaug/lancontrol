@@ -9,7 +9,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // These views and data declarations are from TL-SG108E v4.0 stock firmware
@@ -114,7 +115,15 @@ func ipv4Host(addr netip.Addr) bool {
 	return addr.Is4() && addr.As4()[0] != 0 && (addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast())
 }
 
+const loopGroup = "easy-smart-loop"
+
+var loopKey = readsnapshot.NewKey[switches.LoopDetectionConfig](loopGroup)
+
 func (d *device) LoopDetectionConfig(ctx context.Context) (switches.LoopDetectionConfig, error) {
+	return readsnapshot.Get(ctx, &d.reads, loopKey, 0, d.loadLoopConfig)
+}
+
+func (d *device) loadLoopConfig(ctx context.Context) (switches.LoopDetectionConfig, error) {
 	var enabled int
 	if err := d.readData(ctx, "/LoopPreventionRpm.htm", "lpEn", &enabled); err != nil {
 		return switches.LoopDetectionConfig{}, err
@@ -150,16 +159,32 @@ type igmpData struct {
 	LAGMembers  []uint   `json:"lagMbrs"`
 }
 
-func (d *device) readIGMP(ctx context.Context) (igmpData, error) {
+type igmpSnapshot struct {
+	enabled     bool
+	suppression int
+	groups      []switches.MulticastGroup
+	groupsErr   error
+}
+
+var igmpKey = readsnapshot.NewKey[igmpSnapshot]("easy-smart-igmp", portGroup, vlanGroup)
+
+func (d *device) readIGMP(ctx context.Context) (igmpSnapshot, error) {
+	return readsnapshot.Get(ctx, &d.reads, igmpKey, 0, d.loadIGMP)
+}
+
+func (d *device) loadIGMP(ctx context.Context) (igmpSnapshot, error) {
 	var data igmpData
 	if err := d.readData(ctx, "/IgmpSnoopingRpm.htm", "igmp_ds", &data); err != nil {
-		return igmpData{}, err
+		return igmpSnapshot{}, err
 	}
 	if data.Enabled == nil || (*data.Enabled != 0 && *data.Enabled != 1) ||
 		data.Suppression == nil || (*data.Suppression != 0 && *data.Suppression != 1) {
-		return igmpData{}, fmt.Errorf("invalid TP-Link IGMP snooping configuration")
+		return igmpSnapshot{}, fmt.Errorf("invalid TP-Link IGMP snooping configuration")
 	}
-	return data, nil
+	// Global configuration can still be read if the operational rows are
+	// incomplete. Retain only their validated projection or validation error.
+	groups, err := data.groups()
+	return igmpSnapshot{enabled: *data.Enabled == 1, suppression: *data.Suppression, groups: groups, groupsErr: err}, nil
 }
 
 func (d *device) IGMPConfig(ctx context.Context) (switches.MulticastSnoopingConfig, error) {
@@ -168,7 +193,7 @@ func (d *device) IGMPConfig(ctx context.Context) (switches.MulticastSnoopingConf
 		return switches.MulticastSnoopingConfig{}, err
 	}
 	return switches.MulticastSnoopingConfig{
-		Global: switches.MulticastSnoopingGlobal{Enabled: *data.Enabled == 1, ReportSuppression: data.Suppression},
+		Global: switches.MulticastSnoopingGlobal{Enabled: data.enabled, ReportSuppression: &data.suppression},
 		VLANs:  []switches.MulticastSnoopingVLAN{}, VLANsUnavailable: true,
 	}, nil
 }
@@ -178,17 +203,24 @@ func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 	if err != nil {
 		return switches.IGMPStatus{}, err
 	}
+	if data.groupsErr != nil {
+		return switches.IGMPStatus{}, data.groupsErr
+	}
+	return switches.IGMPStatus{Enabled: data.enabled, Groups: slices.Clone(data.groups)}, nil
+}
+
+func (data igmpData) groups() ([]switches.MulticastGroup, error) {
 	if data.Count == nil || *data.Count < 0 || data.Address == nil || data.VLAN == nil || data.Members == nil ||
 		len(data.Address) != *data.Count || len(data.VLAN) != *data.Count || len(data.Members) != *data.Count {
-		return switches.IGMPStatus{}, fmt.Errorf("incomplete TP-Link IGMP group table")
+		return nil, fmt.Errorf("incomplete TP-Link IGMP group table")
 	}
 	if data.LAGMembers == nil || len(data.LAGMembers) > lagCount {
-		return switches.IGMPStatus{}, fmt.Errorf("incomplete TP-Link IGMP LAG layout")
+		return nil, fmt.Errorf("incomplete TP-Link IGMP LAG layout")
 	}
 	var lagPorts uint
 	for _, mask := range data.LAGMembers {
 		if mask>>portCount != 0 || mask&lagPorts != 0 {
-			return switches.IGMPStatus{}, fmt.Errorf("invalid TP-Link IGMP LAG layout")
+			return nil, fmt.Errorf("invalid TP-Link IGMP LAG layout")
 		}
 		lagPorts |= mask
 	}
@@ -200,7 +232,7 @@ func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 		address := netip.AddrFrom4(octets)
 		vlan, members := data.VLAN[i], data.Members[i]
 		if !address.IsMulticast() || !validVLAN(vlan) || members>>portCount != 0 {
-			return switches.IGMPStatus{}, fmt.Errorf("invalid TP-Link IGMP group row")
+			return nil, fmt.Errorf("invalid TP-Link IGMP group row")
 		}
 		// The stock summary reports a LAG when any of its physical members
 		// is present, then lists the remaining standalone physical ports.
@@ -214,13 +246,13 @@ func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 		for _, port := range ports {
 			row := switches.MulticastGroup{Address: address.String(), VLAN: vlan, Port: port}
 			if seen[row] {
-				return switches.IGMPStatus{}, fmt.Errorf("duplicate TP-Link IGMP group membership")
+				return nil, fmt.Errorf("duplicate TP-Link IGMP group membership")
 			}
 			seen[row] = true
 			groups = append(groups, row)
 		}
 	}
-	return switches.IGMPStatus{Enabled: *data.Enabled == 1, Groups: groups}, nil
+	return groups, nil
 }
 
 func (d *device) IGMPGroups(ctx context.Context) ([]switches.MulticastGroup, error) {

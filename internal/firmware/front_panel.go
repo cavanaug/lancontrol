@@ -28,12 +28,13 @@ type FrontPanelJack struct {
 // Rows is empty for a single upper row, "lower" for a single lower row, or
 // "stacked" for consecutive pairs with the lower number above the higher one.
 type FrontPanelBank struct {
-	First       int    `json:"first"`
-	Last        int    `json:"last"`
-	Rows        string `json:"rows"`
-	SFP         bool   `json:"sfp"`
-	LabelPrefix string `json:"label_prefix"`
-	LabelSuffix string `json:"label_suffix"`
+	First         int    `json:"first"`
+	Last          int    `json:"last"`
+	Rows          string `json:"rows"`
+	SFP           bool   `json:"sfp"`
+	LabelPrefix   string `json:"label_prefix"`
+	LabelSuffix   string `json:"label_suffix"`
+	LabelUnpadded bool   `json:"label_unpadded"`
 }
 
 type frontPanelEntry struct {
@@ -89,7 +90,7 @@ func (p FrontPanelLayout) validate() error {
 		previousRate = rate
 	}
 
-	columns, leadingPort := 0, 0
+	columns, leadingPort := 0, -1
 	if jack := p.LeadingJack; jack != nil {
 		if strings.TrimSpace(jack.ID) == "" || strings.TrimSpace(jack.Label) == "" {
 			return errors.New("the leading jack requires an ID and label")
@@ -101,7 +102,7 @@ func (p FrontPanelLayout) validate() error {
 		columns++
 	}
 	for i, bank := range p.Banks {
-		if bank.First < 1 || bank.Last < bank.First || bank.Last > 65535 {
+		if bank.First < 0 || bank.Last < bank.First || bank.Last > 65535 {
 			return fmt.Errorf("invalid port range for bank %d", i+1)
 		}
 		count := bank.Last - bank.First + 1

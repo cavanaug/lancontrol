@@ -2,6 +2,7 @@ package trendnetrest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const topologyLAGPath = "/api/lag"
@@ -33,34 +34,50 @@ func (a lagTopology) equal(b lagTopology) bool {
 }
 
 func (d *device) LinkAggregationConfig(ctx context.Context) (switches.LinkAggregationConfig, error) {
-	state, err := d.readLAGTopology(ctx)
-	return state.config, err
+	if !d.hasStockLayer2Reads() {
+		return switches.LinkAggregationConfig{}, switches.ErrUnsupported
+	}
+	view, err := d.readLAGView(ctx)
+	if err != nil {
+		return switches.LinkAggregationConfig{}, err
+	}
+	if view.configErr != nil {
+		return switches.LinkAggregationConfig{}, view.configErr
+	}
+	config := view.config
+	config.PortLACP = slices.Clone(config.PortLACP)
+	config.Slots = slices.Clone(config.Slots)
+	for i := range config.Slots {
+		config.Slots[i].Members = slices.Clone(config.Slots[i].Members)
+	}
+	return config, nil
 }
 
 func (d *device) readLAGTopology(ctx context.Context) (lagTopology, error) {
 	if !d.hasStockLayer2Reads() {
 		return lagTopology{}, switches.ErrUnsupported
 	}
-	var reply struct {
-		Config struct {
-			Priority  *int   `json:"systemPriority"`
-			Algorithm string `json:"loadBalanceAlgorithm"`
-			Slots     []struct {
-				ID      int     `json:"lagID"`
-				Mode    *int    `json:"mode"`
-				Members *string `json:"memberPorts"`
-				Active  *string `json:"activePorts"`
-			} `json:"portTrunkings"`
-			Timeouts []struct {
-				Port    int                      `json:"portNo"`
-				Timeout switches.LACPPortTimeout `json:"timeout"`
-			} `json:"portTimeout"`
-		} `json:"lagConfs"`
-	}
-	if err := d.get(ctx, topologyLAGPath, &reply); err != nil {
+	native, err := d.readLAGResponse(ctx)
+	if err != nil {
 		return lagTopology{}, err
 	}
-	p, native := d.profile, reply.Config
+	return d.decodeLAGTopology(native)
+}
+
+func (d *device) decodeLAGTopology(data json.RawMessage) (lagTopology, error) {
+	var native struct {
+		Priority  *int            `json:"systemPriority"`
+		Algorithm string          `json:"loadBalanceAlgorithm"`
+		Slots     []nativeLAGSlot `json:"portTrunkings"`
+		Timeouts  []struct {
+			Port    int                      `json:"portNo"`
+			Timeout switches.LACPPortTimeout `json:"timeout"`
+		} `json:"portTimeout"`
+	}
+	if err := decodeLAGResponse(data, &native); err != nil {
+		return lagTopology{}, err
+	}
+	p := d.profile
 	if len(native.Slots) != p.trunkPorts || native.Priority == nil || *native.Priority < 0 || *native.Priority > 65535 ||
 		!validLACPAlgorithm(native.Algorithm) {
 		return lagTopology{}, errors.New("TRENDnet incomplete or invalid LAG or LACP configuration")

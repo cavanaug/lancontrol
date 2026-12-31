@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type startupSaveState struct {
@@ -143,7 +143,7 @@ func (s *session) saveStartup(ctx context.Context) (number, error) {
 
 	// The stock UI selects the current slot before issuing the asynchronous
 	// save. Neither setter is retried, including after a lost response.
-	if err := s.rpc(ctx, "CommonSet", map[string]string{
+	if err := s.rpc(ctx, "Select startup slot", "CommonSet", map[string]string{
 		"Template": "sysConfig", "configOperConfigID": fmt.Sprint(before.Next),
 	}, nil); err != nil {
 		return 0, attempted(err)
@@ -158,7 +158,7 @@ func (s *session) saveStartup(ctx context.Context) (number, error) {
 	if err := s.checkStartupSaveTransfer(ctx, prepared.Status); err != nil {
 		return 0, attempted(err)
 	}
-	if err := s.rpc(ctx, "CommonSet", map[string]string{"Template": "sysConfig", "configOper": "3"}, nil); err != nil {
+	if err := s.rpc(ctx, "Save configuration", "CommonSet", map[string]string{"Template": "sysConfig", "configOper": "3"}, nil); err != nil {
 		return 0, attempted(err)
 	}
 	if err := s.verifyStartupSave(ctx, prepared, previous, expected); err != nil {
@@ -184,7 +184,7 @@ func (s *session) checkStartupSaveTransfer(ctx context.Context, configStatus *nu
 }
 
 func (s *session) readStartupVLANConfig(ctx context.Context, slot number) (startupVLANConfig, error) {
-	image, err := s.client.request(ctx, fmt.Sprintf("/iss%d.conf", slot), url.Values{"Gambit": {s.token}}.Encode(), "")
+	image, err := s.client.request(ctx, "Read startup config", fmt.Sprintf("/iss%d.conf", slot), url.Values{"Gambit": {s.token}}.Encode(), "")
 	if err != nil {
 		return startupVLANConfig{}, err
 	}

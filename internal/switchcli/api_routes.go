@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type apiRead func(*switchclient.Client, context.Context, string) (any, error)
@@ -18,6 +18,56 @@ type apiRead func(*switchclient.Client, context.Context, string) (any, error)
 type apiRoute struct {
 	apiOperation
 	read apiRead
+}
+
+// Only map routes when the profile flag covers the exact requested operation.
+// For example, no configurable web timeout does not mean GET management/web
+// is unsupported: the firmware may report a fixed timeout.
+var apiFirmwareFeature = map[string]switches.FirmwareFeature{
+	"/ntp":                        switches.FirmwareNTP,
+	"/syslog":                     switches.FirmwareSyslog,
+	"/syslog/{id}":                switches.FirmwareSyslog,
+	"/lldp/local":                 switches.FirmwareLLDPLocal,
+	"/lldp/config":                switches.FirmwareLLDPConfig,
+	"/lldp/neighbors":             switches.FirmwareLLDP,
+	"/mirror-sessions":            switches.FirmwareMirroring,
+	"/mirror-sessions/{id}":       switches.FirmwareMirroring,
+	"/qos":                        switches.FirmwareQoS,
+	"/qos/ports":                  switches.FirmwarePortQoS,
+	"/qos/ports/{id}":             switches.FirmwarePortQoS,
+	"/storm-control":              switches.FirmwareStormControl,
+	"/storm-control/{id}":         switches.FirmwareStormControl,
+	"/jumbo-frames":               switches.FirmwareJumboFrames,
+	"/dhcp-snooping":              switches.FirmwareDHCPSnooping,
+	"/dhcp-snooping/bindings":     switches.FirmwareDHCPSnooping,
+	"/arp-inspection":             switches.FirmwareDAI,
+	"/lag-config":                 switches.FirmwareLAGConfig,
+	"/lag-config/{id}":            switches.FirmwareLAGConfig,
+	"/igmp-snooping/config":       switches.FirmwareIGMPConfig,
+	"/loop-detection":             switches.FirmwareLoopConfig,
+	"/boot/firmware":              switches.FirmwareImageBoot,
+	"/poe/ports":                  switches.FirmwarePoE,
+	"/interfaces/{id}/poe":        switches.FirmwarePoE,
+	"/startup-config/save":        switches.FirmwareStartupSave,
+	"/system/reboot":              switches.FirmwareReboot,
+	"/interfaces/{id}/cable-test": switches.FirmwareCableTest,
+}
+
+func (r apiRoute) capabilityError(client *switchclient.Client, err error) error {
+	if !errors.Is(err, switches.ErrUnsupported) || errors.Is(err, switches.ErrApplyUncertain) {
+		return err
+	}
+	operation := r.Method + " " + r.Path
+	if client.FirmwareLacks(apiFirmwareFeature[r.Path]) {
+		return &apiFailure{Code: "fw_unsupported", Message: "The exact stock firmware was confirmed not to support " + operation + "."}
+	}
+	var missing switches.MissingCapability
+	// The option alone does not establish why the capability is absent.
+	// Preserve a qualification rejection only when the driver reports one.
+	if errors.As(err, &missing) {
+		return switches.MissingCapability(operation)
+	}
+	return err
 }
 
 func getRoute[T any](path, opID, schema string, read func(*switchclient.Client, context.Context) (T, error)) apiRoute {
@@ -104,6 +154,7 @@ var apiRoutes = []apiRoute{
 	firmwareRoute("/firmware/deploy", "deployFirmware", "deploy", "firmware_deploy_request"),
 	firmwareRoute("/firmware/upgrade", "upgradeFirmware", "upgrade", "firmware_upgrade_request"),
 	getRoute("/vlans", "listVLANs", "vlans", (*switchclient.Client).VLANs),
+	getRoute("/vlan-definitions", "listVLANDefinitions", "vlan_definitions", (*switchclient.Client).VLANDefinitions),
 	instanceRoute("/vlans/{id}", "getVLAN", "vlan", "integer", (*switchclient.Client).VLANs,
 		func(row switchclient.VLAN) string { return strconv.Itoa(row.ID) }),
 	writeRoute("POST", "/vlans", "createVLAN", "vlan", "", "", "create"),
@@ -127,6 +178,7 @@ var apiRoutes = []apiRoute{
 			return client.InterfaceVLAN(ctx, id)
 		},
 	},
+	patchRoute("/interfaces/{id}/vlan", "patchAccessVLAN", "access_vlan", "port", "string"),
 	getRoute("/poe/ports", "listPoEPorts", "poe_ports", (*switchclient.Client).PoEPorts),
 	instanceRoute("/interfaces/{id}/poe", "getInterfacePoE", "poe_port", "string", (*switchclient.Client).PoEPorts,
 		func(row switches.PoEPort) string { return row.Port }),
@@ -291,6 +343,7 @@ var apiWriteFields = map[string][]string{
 
 	"vlan":             {"vlan_id", "name", "tagged_ports"},
 	"interface":        {"port", "pvid", "description", "enabled", "admission", "isolated", "force"},
+	"access_vlan":      {"port", "vlan_id"},
 	"vlan_mode":        {"mode"},
 	"telnet_cli":       {"enabled"},
 	"ssh_cli":          {"enabled"},

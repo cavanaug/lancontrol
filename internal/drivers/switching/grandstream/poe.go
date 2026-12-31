@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type nativePoEPort struct {
@@ -45,7 +45,7 @@ var poeStateNames = [...]string{
 }
 
 // Grandstream priority: 0=HIGHEST, 1=MEDIUM, 2=LOWEST.
-// switchctl priority:   0=low,     1=medium, 2=high, 3=critical.
+// lanctl priority:   0=low,     1=medium, 2=high, 3=critical.
 func nativeToTypedPoEPriority(native int) (int, error) {
 	switch native {
 	case 2:
@@ -150,6 +150,7 @@ func (d *device) decodePoEPort(row nativePoEPort) (switches.PoEPort, error) {
 		OperationalEnabled: enabled,
 		Status:             status,
 		PowerDrawWatts:     drawWatts,
+		Standard:           switches.PoE8023at, // All qualified GWN7721P copper PoE ports support PoE+.
 	}, nil
 }
 

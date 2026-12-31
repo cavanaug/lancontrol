@@ -1,6 +1,6 @@
 package trendnetrest
 
-import "github.com/cavanaug/switchctl/internal/switches"
+import "github.com/cavanaug/lancontrol/internal/switches"
 
 type portLayout struct {
 	physicalPorts, fiberPorts, trunkPorts int

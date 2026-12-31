@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"os"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func loadFixtureSyslog(ctx context.Context, root *os.Root) (*switches.SyslogConfig, error) {

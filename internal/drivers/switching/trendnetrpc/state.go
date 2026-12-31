@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -106,41 +106,6 @@ func (n *number) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (c *Client) Read(ctx context.Context) (State, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	s, err := c.login(ctx)
-	if err != nil {
-		return State{}, err
-	}
-	defer s.close()
-	if _, err := s.identify(ctx); err != nil {
-		return State{}, err
-	}
-	return s.read(ctx)
-}
-
-// PhysicalStatus reads the qualified physical interface table without VLAN policy.
-func (c *Client) PhysicalStatus(ctx context.Context) (map[int]Interface, error) {
-	return readQualified(ctx, c, func(s *session) (map[int]Interface, error) {
-		return s.physicalInterfaces(ctx, nil)
-	})
-}
-
-// StaticVLANs reads the configured membership from dot1qVlanStaticEntry.
-func (c *Client) StaticVLANs(ctx context.Context) (map[int]VLAN, error) {
-	return readQualified(ctx, c, func(s *session) (map[int]VLAN, error) {
-		return s.vlans(ctx)
-	})
-}
-
-// PortVLANs reads the native port VLAN policy table independently of inventory.
-func (c *Client) PortVLANs(ctx context.Context) (map[int]Interface, error) {
-	return readQualified(ctx, c, func(s *session) (map[int]Interface, error) {
-		return s.portVLANs(ctx)
-	})
-}
-
 type nativeIdentity struct {
 	Description string `json:"sysInfoDescr"`
 	Firmware    string `json:"sysInfoFirmwareVersion"`
@@ -206,22 +171,30 @@ func (s *session) read(ctx context.Context) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	p := s.profile
-	for index := 1; index <= p.ports; index++ {
-		port := ports[index]
-		policy := pvids[index]
-		if _, present := vlans[policy.PVID]; !present {
-			return State{}, errors.New("TRENDnet PVID refers to an unknown VLAN")
-		}
-		port.PVID, port.Admission, port.ingressFiltering = policy.PVID, policy.Admission, policy.ingressFiltering
-		ports[index] = port
+	if err := bindPortVLANs(ports, pvids, vlans); err != nil {
+		return State{}, err
 	}
+	p := s.profile
 	lags, err := s.lags(ctx, protection)
 	if err != nil {
 		return State{}, err
 	}
 	return State{Model: p.model, Firmware: p.firmware, VLANs: vlans, Interfaces: ports,
 		LAGs: lags, topology: protection}, nil
+}
+
+// bindPortVLANs fills policy on a caller-owned physical interface map.
+func bindPortVLANs(ports, pvids map[int]Interface, vlans map[int]VLAN) error {
+	for index := 1; index <= len(ports); index++ {
+		port := ports[index]
+		policy := pvids[index]
+		if _, present := vlans[policy.PVID]; !present {
+			return errors.New("TRENDnet PVID refers to an unknown VLAN")
+		}
+		port.PVID, port.Admission, port.ingressFiltering = policy.PVID, policy.Admission, policy.ingressFiltering
+		ports[index] = port
+	}
+	return nil
 }
 
 func (s *session) physicalInterfaces(ctx context.Context, protection *topologyProtection) (map[int]Interface, error) {
@@ -240,7 +213,7 @@ func (s *session) physicalInterfaces(ctx context.Context, protection *topologyPr
 		Jumbo       json.RawMessage `json:"phyInfJumboFrameEnable"`
 	}
 	// The interface page is a separate authenticated lookup, not an RPC.
-	if err := s.fields(ctx, "/iss/specific/phyInfEntry.js", &rows); err != nil {
+	if err := s.fields(ctx, "Read physical ports", "/iss/specific/phyInfEntry.js", &rows); err != nil {
 		return nil, err
 	}
 	p := s.profile

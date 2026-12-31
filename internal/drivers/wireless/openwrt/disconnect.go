@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -35,9 +35,9 @@ else print(banned ? "banned" : "absent");'`
 
 func (d *Device) disconnectClient(ctx context.Context, client wireless.ClientDisconnect, apply bool) (wireless.Change, error) {
 	client.MAC = strings.ToLower(client.MAC)
-	boot, err := d.read(ctx, "boot identity", clientBootCommand)
+	boot, err := d.read(ctx, "Read boot ID", clientBootCommand)
 	if err != nil || !mutationBootIDPattern.MatchString(strings.TrimSpace(boot)) {
-		return wireless.Change{}, wireless.Unavailable("could not identify the OpenWrt boot for client disconnect")
+		return wireless.Change{}, wireless.OperationFailed("could not identify the OpenWrt boot for client disconnect")
 	}
 	runtime, digest, err := d.readMutationRuntime(ctx)
 	if err != nil {
@@ -58,7 +58,7 @@ func (d *Device) disconnectClient(ctx context.Context, client wireless.ClientDis
 		return wireless.Change{}, wlanConflict("the selected interface does not identify one running access point")
 	}
 	object := "hostapd." + client.Interface
-	methods, err := d.read(ctx, "client disconnect support", "ubus -v list "+object)
+	methods, err := d.read(ctx, "Check client disconnect", "ubus -v list "+object)
 	if err != nil {
 		return wireless.Change{}, err
 	}
@@ -66,7 +66,7 @@ func (d *Device) disconnectClient(ctx context.Context, client wireless.ClientDis
 		return wireless.Change{}, wireless.Unsupported("the selected interface does not expose client disconnect")
 	}
 	association := clientAssociationCommand(client)
-	state, err := d.read(ctx, "client association and block list", association)
+	state, err := d.read(ctx, "Read client access", association)
 	if err != nil {
 		return wireless.Change{}, err
 	}
@@ -76,7 +76,7 @@ func (d *Device) disconnectClient(ctx context.Context, client wireless.ClientDis
 		return wireless.Change{}, wireless.Conflict("client_association_changed",
 			"the station is no longer associated on the selected interface or is already blocked")
 	default:
-		return wireless.Change{}, wireless.Unavailable("could not establish a client association baseline")
+		return wireless.Change{}, wireless.OperationFailed("could not establish a client association baseline")
 	}
 	change := wireless.Change{
 		Resource: "client_disconnect", Changed: true, ClientDisconnect: &client, ReconnectBlockSeconds: clientBlockSeconds,
@@ -103,27 +103,27 @@ station=$(
 finish disconnected`
 	verified := false
 	runner := d.session.(sensitiveMutationRunner) // checked by the write capability
-	status, txErr := runner.RunTransaction(ctx, "client disconnect", strings.TrimSpace(boot), script, func(ctx context.Context, status string) {
+	status, txErr := runner.RunTransaction(ctx, "Disconnect client", strings.TrimSpace(boot), script, func(ctx context.Context, status string) {
 		if status != "disconnected" {
 			return
 		}
 		_, afterDigest, err := d.readMutationRuntime(ctx)
 		if err == nil && afterDigest == digest {
-			after, err := d.read(ctx, "client association and block list", association)
+			after, err := d.read(ctx, "Verify client access", association)
 			verified = err == nil && strings.TrimSpace(after) == "banned"
 		}
 	})
 	if status == "not_started" {
-		return wireless.Change{}, wireless.Unavailable("could not open a verified OpenWrt client disconnect channel")
+		return wireless.Change{}, wireless.OperationFailed("could not open a verified OpenWrt client disconnect channel")
 	}
 	if txErr == nil {
 		switch status {
 		case "busy":
-			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
+			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another lanctl apply holds the device lock")
 		case "stale":
 			return wireless.Change{}, wireless.Conflict("client_association_changed", "the AP interface or station association changed before disconnect")
 		case "precheck_failed":
-			return wireless.Change{}, wireless.Unavailable("could not recheck the client association before disconnect")
+			return wireless.Change{}, wireless.OperationFailed("could not recheck the client association before disconnect")
 		case "disconnected":
 			if verified {
 				change.Applied, change.Verification = true, clientDisconnectVerified

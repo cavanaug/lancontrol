@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
@@ -25,7 +25,7 @@ func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, err
     break
   done
 done`
-	text, err := d.session.Read(ctx, "DSA port counters", command)
+	text, err := d.session.Command(ctx, "Read port counters", command)
 	if err != nil {
 		return nil, err
 	}

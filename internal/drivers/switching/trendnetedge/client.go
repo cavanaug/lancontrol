@@ -16,8 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -49,6 +50,7 @@ type device struct {
 
 	mu       sync.Mutex // Keeps Close, coherent reads, and local mutations separate.
 	loggedIn bool
+	reads    readsnapshot.Cache
 }
 
 func Connect(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
@@ -248,6 +250,7 @@ func (d *device) Identity() switches.Identity { return d.identity }
 func (d *device) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.reads.Invalidate()
 	defer d.client.CloseIdleConnections()
 	if d.loggedIn {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -276,7 +279,15 @@ func (d *device) request(ctx context.Context, method, path string, form url.Valu
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	res, err := d.client.Do(req)
+	if method == http.MethodPost {
+		switch path {
+		case "/cgi/login.cgi", "/cgi/logout.cgi", "/cgi/dft_sel_port.cgi", "/cgi/changePage.cgi":
+			// Authentication and FDB navigation are not configuration changes.
+		default:
+			defer d.reads.Invalidate("switch-state")
+		}
+	}
+	res, err := webmgmt.Do(d.client, req, requestDescription(req.URL.Path))
 	if err != nil {
 		return "", fmt.Errorf("EdgeSmart %s: %w", path, err)
 	}
@@ -292,6 +303,83 @@ func (d *device) request(ctx context.Context, method, path string, form url.Valu
 		return "", errReplyTooLarge
 	}
 	return string(body), nil
+}
+
+func requestDescription(path string) string {
+	switch path {
+	case "/login.html":
+		return "Probe TRENDnet Edge"
+	case "/cgi/login.cgi":
+		return "Log in"
+	case "/cgi/logout.cgi":
+		return "Log out"
+	case "/":
+		return "Check login"
+	case identityScript:
+		return "Identify device"
+	case layoutScript:
+		return "Read port layout"
+	case systemScript:
+		return "Read system info"
+	case portScript:
+		return "Read port status"
+	case vlanScript:
+		return "List VLANs"
+	case "/DS/PVLAN.js":
+		return "Read PVIDs"
+	case "/DS/AsyVlan.js":
+		return "Read asymmetric VLAN"
+	case "/DS/MgtVlan.js":
+		return "Read management VLAN"
+	case "/DS/SurvVlan.js":
+		return "Read surveillance VLAN"
+	case "/DS/VoiceVLAN.js":
+		return "Read voice VLAN"
+	case "/DS/Trunking.js":
+		return "List LAGs"
+	case "/DS/Statistics.js":
+		return "Read port counters"
+	case "/DS/STP.js":
+		return "Read STP"
+	case "/DS/STP_Port.js":
+		return "Read STP ports"
+	case "/DS/LBD.js":
+		return "Read loop detection"
+	case "/DS/IGMP.js":
+		return "Read IGMP snooping"
+	case igmpGroupsScript:
+		return "Read IGMP groups"
+	case "/DS/Mirror.js":
+		return "Read port mirroring"
+	case cableResultScript:
+		return "Read cable results"
+	case fdbScript:
+		return "Read MAC table"
+	case "/cgi/dft_sel_port.cgi":
+		return "Select MAC table port"
+	case "/cgi/changePage.cgi":
+		return "Read more MAC entries"
+	case "/cgi/CableDiag.cgi":
+		return "Start cable test"
+	case "/cgi/IGMPSNState.cgi":
+		return "Apply IGMP snooping"
+	case "/cgi/lbdpersys.cgi":
+		return "Apply loop detection"
+	case "/cgi/PortMirroring.cgi":
+		return "Apply port mirroring"
+	case "/cgi/q_vlan_add_edit.cgi":
+		return "Apply VLAN"
+	case "/cgi/q_vlan_del.cgi":
+		return "Delete VLAN"
+	case "/cgi/q_vlan_set_pvid.cgi":
+		return "Apply PVIDs"
+	case "/cgi/set_ip.cgi":
+		return "Apply management IPv4"
+	case "/cgi/set_port.cgi":
+		return "Apply port config"
+	default:
+		return "Request TRENDnet route"
+	}
 }
 
 func (d *device) script(ctx context.Context, path string) (dataScript, error) {

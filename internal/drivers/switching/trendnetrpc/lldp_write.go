@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *Client) MutateLLDP(ctx context.Context, intent switches.LLDPIntent, apply bool) (switches.Result, error) {
@@ -57,7 +57,7 @@ func (c *Client) MutateLLDP(ctx context.Context, intent switches.LLDPIntent, app
 			status = "1"
 		}
 		fields := map[string]string{"Template": "lldpSystem", "lldpSysStatus": status}
-		if err := s.rpc(ctx, "CommonSet", fields, nil); err != nil {
+		if err := s.rpc(ctx, "Apply LLDP config", "CommonSet", fields, nil); err != nil {
 			return attempted(err)
 		}
 		actual, err := s.lldpConfig(ctx)

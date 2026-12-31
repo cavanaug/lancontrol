@@ -1,4 +1,4 @@
-// Package switching wires the built-in switch families into switchctl.
+// Package switching wires the built-in switch families into lanctl.
 package switching
 
 import (
@@ -12,19 +12,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/grandstream"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/hrui"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/netgear"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/openwrt"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/tplink"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/tplinkeasymanaged"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetedge"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrest"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/grandstream"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/hrui"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/netgear"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/netgearhtml"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/openwrt"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/tplink"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/tplinkeasymanaged"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetedge"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetrest"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetrpc"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type opener func(context.Context, string, bool, switches.Credentials) (*switches.Connection, error)
@@ -123,6 +123,23 @@ type Options struct {
 }
 
 func Open(ctx context.Context, target string, options Options, credentials switches.Credentials) (*switches.Connection, error) {
+	connection, sshTarget, err := Discover(ctx, target, options, credentials)
+	if sshTarget == "" || err != nil {
+		return connection, err
+	}
+	if options.VerifiedOnly {
+		ctx = webmgmt.WithVerifiedOnly(ctx)
+	}
+	if !IsSSH(target) {
+		credentials = options.OpenWrtSSH
+	}
+	return openSSH(ctx, sshTarget, credentials)
+}
+
+// Discover opens a recognized switch web or replay protocol, or returns the
+// SSH origin to authenticate. A successful result contains exactly one of
+// the connection and the SSH origin. It does not authenticate over SSH.
+func Discover(ctx context.Context, target string, options Options, credentials switches.Credentials) (*switches.Connection, string, error) {
 	if options.VerifiedOnly {
 		ctx = webmgmt.WithVerifiedOnly(ctx)
 	}
@@ -131,13 +148,14 @@ func Open(ctx context.Context, target string, options Options, credentials switc
 		if logger := debuglog.FromContext(ctx); logger.Enabled(1) && err == nil {
 			logger.Printf(1, "replay driver=%q%s outcome=ok", connection.Family, debugIdentity(connection).LogFields())
 		}
-		return connection, err
+		return connection, "", err
 	}
 	if IsSSH(target) {
-		return openSSH(ctx, target, credentials)
+		return nil, target, nil
 	}
 	if options.OpenWrtSSH == nil || options.AllowHTTP || strings.Contains(target, "://") {
-		return families.openWeb(ctx, target, options, credentials)
+		device, err := families.openWeb(ctx, target, options, credentials)
+		return device, "", err
 	}
 	loginRequested := false
 	device, err := families.openWeb(ctx, target, options, func(usernameRequired bool) (string, string, error) {
@@ -147,17 +165,17 @@ func Open(ctx context.Context, target string, options Options, credentials switc
 	if !loginRequested && ctx.Err() == nil && (errors.Is(err, switches.ErrNoMatch) ||
 		errors.Is(err, webmgmt.ErrProbeClosed) || errors.Is(err, webmgmt.ErrHTTPSCertificate)) {
 		if sshTarget := openWrtSSHTarget(ctx, target); sshTarget != "" {
-			debuglog.FromContext(ctx).Printf(3, "discovery fallback from=web to=ssh target=%s", sshTarget)
-			return openSSH(ctx, sshTarget, options.OpenWrtSSH)
+			debuglog.FromContext(ctx).Transportf(3, debuglog.Debug, "ssh", "fallback", "Try SSH fallback", "from=web")
+			return nil, sshTarget, nil
 		}
 	}
-	return device, err
+	return device, "", err
 }
 
 func openSSH(ctx context.Context, target string, credentials switches.Credentials) (*switches.Connection, error) {
 	connection, err := openwrt.Connect(ctx, target, credentials)
 	if debuglog.FromContext(ctx).Enabled(1) {
-		debuglog.SSHQualification(ctx, target, "OpenWrt DSA", debugIdentity(connection), err)
+		debuglog.SSHQualification(ctx, "OpenWrt DSA", debugIdentity(connection), err)
 	}
 	return connection, err
 }
@@ -194,19 +212,19 @@ func (registry familyRegistry) openWeb(ctx context.Context, target string, optio
 	}
 	logger := debuglog.FromContext(ctx)
 	if logger.Enabled(1) {
-		target := debuglog.Origin(origin)
 		start := time.Now()
-		logger.Printf(1, "discovery target=%s", target)
+		logger.Eventf(1, debuglog.Info, "", "Discover device", "")
 		defer func() {
 			elapsed := time.Since(start).Round(time.Microsecond)
 			if err == nil && connection != nil {
-				logger.Printf(1, "discovery driver=%q%s outcome=ok elapsed=%s", connection.Family, debugIdentity(connection).LogFields(), elapsed)
+				logger.Eventf(1, debuglog.Info, "", "Qualify device", "driver=%q%s outcome=ok elapsed=%s",
+					connection.Family, debugIdentity(connection).LogFields(), elapsed)
 			} else {
 				outcome := debuglog.Outcome(err)
 				if errors.Is(err, switches.ErrLoginRejected) {
 					outcome = "login_rejected"
 				}
-				logger.Printf(1, "discovery target=%s outcome=%s elapsed=%s", target, outcome, elapsed)
+				logger.Eventf(1, debuglog.Info, "", "Qualify device", "outcome=%s elapsed=%s", outcome, elapsed)
 			}
 		}()
 	}
@@ -224,7 +242,7 @@ func (registry familyRegistry) openWeb(ctx context.Context, target string, optio
 		cachePath = fallbackCachePath(origin.Host)
 		warm = cachedHTTPFallback(cachePath)
 		if warm {
-			logger.Printf(3, "discovery using cached HTTP fallback hint for %s", debuglog.Origin(origin))
+			logger.Printf(3, "discovery using cached HTTP fallback hint")
 			var stop func()
 			probeCtx, stop = webmgmt.WithQuickIPProbe(ctx)
 			defer stop()
@@ -237,15 +255,15 @@ func (registry familyRegistry) openWeb(ctx context.Context, target string, optio
 	device, err := open(probeCtx, target, allowHTTP, probeCredentials)
 	// Only a public HTTPS probe can request a retry. Honor explicit schemes.
 	if !loginRequested && !allowHTTP && !explicitScheme && errors.Is(err, webmgmt.ErrHTTPSUnavailable) {
-		logger.Printf(3, "discovery fallback from=https to=http host=%s", origin.Host)
-		logger.Printf(1, "discovery target=http://%s", origin.Host)
+		logger.Transportf(3, debuglog.Warn, "http", "fallback", "Try HTTP fallback", "from=https")
+		logger.Eventf(1, debuglog.Info, "", "Discover over HTTP", "")
 		device, err = open(ctx, target, true, trackedCredentials)
 		if device != nil && err == nil {
 			rememberHTTPFallback(cachePath)
 		} else if warm && !loginRequested && ctx.Err() == nil {
 			// A cached timeout is only a hint. If the previous HTTP
 			// surface is gone, give HTTPS its full budget before failing.
-			logger.Printf(3, "discovery retry scheme=https host=%s after cached fallback", origin.Host)
+			logger.Printf(3, "discovery retry scheme=https after cached fallback")
 			secure, secureErr := open(ctx, target, false, trackedCredentials)
 			if !errors.Is(secureErr, webmgmt.ErrHTTPSUnavailable) {
 				device, err = secure, secureErr
@@ -275,7 +293,7 @@ func probeHTTPSForPreferredFamily(ctx context.Context, origin *url.URL) error {
 		return errors.New("could not create public HTTPS probe")
 	}
 	req.Header.Set("Referer", origin.String()+"/")
-	resp, err := client.Do(req)
+	resp, err := webmgmt.Do(client, req, "Probe login page")
 	switch {
 	case err == nil:
 		resp.Body.Close()
@@ -312,8 +330,14 @@ func (registry familyRegistry) openPreferred(ctx context.Context, target string,
 func (registry familyRegistry) open(ctx context.Context, target string, allowHTTP bool, credentials switches.Credentials) (*switches.Connection, error) {
 	var probeClosed error
 	for _, open := range registry {
-		device, err := open(ctx, target, allowHTTP, credentials)
+		loginRequested := false
+		device, err := open(ctx, target, allowHTTP, func(usernameRequired bool) (string, string, error) {
+			loginRequested = true
+			return credentials(usernameRequired)
+		})
 		switch {
+		case loginRequested:
+			return verifiedConnection(ctx, device, err)
 		case errors.Is(err, webmgmt.ErrProbeClosed):
 			// Some embedded servers close the connection for an unfamiliar path.
 			// Another family still needs a matching public fingerprint to log in.

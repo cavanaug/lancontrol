@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var backupPath = regexp.MustCompile(`^/?backup/[A-Za-z0-9][A-Za-z0-9_.-]*\.cfg$`)

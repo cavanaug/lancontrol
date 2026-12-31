@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -20,14 +20,18 @@ func (d *device) BPDUPassthrough(ctx context.Context) ([]switches.BPDUPassthroug
 	if !d.writeUI || !d.profile.is7124Stock() {
 		return nil, switches.ErrUnsupported
 	}
-	native, err := d.nativePorts(ctx)
+	view, err := d.readPortTable(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]switches.BPDUPassthroughPort, d.profile.physicalPorts)
+	return slices.Clone(view.bpdu), view.bpduErr
+}
+
+func (p portLayout) decodeBPDUPassthrough(native []nativePort) ([]switches.BPDUPassthroughPort, error) {
+	rows := make([]switches.BPDUPassthroughPort, p.physicalPorts)
 	for _, row := range native {
-		number := d.profile.portNumber(row.ID)
-		if number > d.profile.physicalPorts {
+		number := p.portNumber(row.ID)
+		if number > p.physicalPorts {
 			continue
 		}
 		if number == 0 || rows[number-1].Port != "" || row.BPDU == nil {

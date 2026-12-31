@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type protectedManagement struct {
@@ -21,6 +22,7 @@ func (m protectedManagement) same(other protectedManagement) bool {
 }
 
 func (d *device) MutateLoopDetection(ctx context.Context, intent switches.LoopDetectionIntent, apply bool) (switches.Result, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if err := intent.ValidateEnabled(); err != nil {
 		return switches.Result{}, err
 	}
@@ -68,8 +70,8 @@ func (d *device) MutateLoopDetection(ctx context.Context, intent switches.LoopDe
 	if desired.Enabled {
 		value = "1"
 	}
-	_, sendErr := d.exchange(ctx, "/loop_prevention_set.cgi", "/LoopPreventionRpm.htm",
-		url.Values{"lpEn": {value}, "apply": {"Apply"}}, nil)
+	_, sendErr := d.applyForm(ctx, "/loop_prevention_set.cgi", "/LoopPreventionRpm.htm",
+		url.Values{"lpEn": {value}, "apply": {"Apply"}}, loopGroup, portGroup)
 	actual, readErr := d.LoopDetectionConfig(ctx)
 	protected, actualManagement, protectionErr := d.readProtectedLoopState(ctx)
 	if sendErr != nil || readErr != nil || protectionErr != nil || actual != desired ||

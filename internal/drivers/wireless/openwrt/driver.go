@@ -3,6 +3,7 @@ package openwrt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/netip"
 	"net/url"
@@ -12,13 +13,14 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/transport/openwrtssh"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/transport/sshmgmt"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type runner interface {
-	Read(context.Context, string, string) (string, error)
+	sshmgmt.Commander
 	Close()
 }
 
@@ -32,6 +34,7 @@ type Device struct {
 	firmware.OpenWrtReleaseSource
 	session          runner
 	identity         wireless.Device
+	snapshots        readsnapshot.Cache
 	verifiedOnly     bool
 	bands            []wireless.Band
 	radioIDs         []string
@@ -93,21 +96,51 @@ func Open(ctx context.Context, target, username string, verifiedOnly bool) (*Dev
 	if err != nil {
 		return nil, err
 	}
-	session, err := openwrtssh.Dial(ctx, host, user, port)
+	session, err := sshmgmt.DialOpenWrt(ctx, host, user, port)
 	if err != nil {
-		return nil, wireless.Unavailable("OpenWrt SSH connection failed; check the host key and SSH public-key credentials")
+		return nil, wireless.OperationFailed("OpenWrt SSH connection failed; check the host key and SSH public-key credentials")
 	}
 	return qualify(ctx, session, verifiedOnly)
 }
 
-func qualify(ctx context.Context, session runner, verifiedOnly bool) (_ *Device, err error) {
+func qualify(ctx context.Context, session runner, verifiedOnly bool) (*Device, error) {
+	d, err := qualifySession(ctx, session, verifiedOnly, false)
+	if err != nil {
+		session.Close()
+	}
+	return d, err
+}
+
+// ErrNoWireless marks an authenticated OpenWrt endpoint with no observed
+// configured or running wireless radios, not a qualification failure.
+var ErrNoWireless = errors.New("OpenWrt endpoint has no configured wireless radios")
+
+// QualifySession binds wireless services to an already authenticated OpenWrt
+// shell. A rejected capability probe leaves closing the session to its caller.
+func QualifySession(ctx context.Context, session *sshmgmt.OpenWrtSession, verifiedOnly bool) (*Device, error) {
+	return qualifySession(ctx, session, verifiedOnly, true)
+}
+
+// Some wired endpoints have no wireless UCI package. Confirm its absence
+// and check the public ubus object listing. If netifd publishes the object,
+// only accept an independently observed empty status as absence. Keep all
+// status contents on the endpoint; the response is only a presence flag.
+const wirelessPresenceCommand = `if [ -e /etc/config/wireless ]; then printf 'present\n'; exit 0; fi
+objects=$(ubus list) || exit 1
+case "
+$objects
+" in
+  *'
+network.wireless
+'*)
+    status=$(ubus call network.wireless status) || exit 1
+    [ "$(printf '%s' "$status" | tr -d '[:space:]')" = '{}' ] || exit 1;;
+esac
+printf 'absent\n'`
+
+func qualifySession(ctx context.Context, session runner, verifiedOnly, probeOptional bool) (*Device, error) {
 	d := &Device{session: session, verifiedOnly: verifiedOnly}
-	defer func() {
-		if err != nil {
-			d.Close()
-		}
-	}()
-	text, err := d.read(ctx, "board identity", "ubus call system board")
+	text, err := d.read(ctx, "Identify device", "ubus call system board")
 	if err != nil {
 		return nil, err
 	}
@@ -135,12 +168,31 @@ func qualify(ctx context.Context, session runner, verifiedOnly bool) (_ *Device,
 		firmware.WarnOpenWrt(ctx, board.Release.Version)
 	}
 	d.OpenWrtReleaseSource = firmware.DecodeOpenWrtReleaseSource(text)
+	if probeOptional {
+		presence, err := d.read(ctx, "Check wireless support", wirelessPresenceCommand)
+		if err != nil {
+			return nil, err
+		}
+		switch strings.TrimSpace(presence) {
+		case "absent":
+			return nil, ErrNoWireless
+		case "present":
+		default:
+			return nil, wireless.OperationFailed("invalid OpenWrt wireless capability response")
+		}
+	}
 	snapshot, err := d.readSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(snapshot.radios) == 0 {
-		return nil, wireless.Unsupported("OpenWrt endpoint has no configured wireless radios")
+		if probeOptional {
+			if len(snapshot.status) != 0 || len(snapshot.interfaces) != 0 {
+				return nil, wireless.OperationFailed("inconsistent OpenWrt wireless inventory")
+			}
+			return nil, ErrNoWireless
+		}
+		return nil, wireless.Unsupported(ErrNoWireless.Error())
 	}
 	runtime, err := d.interfaceInfo(ctx)
 	if err != nil {
@@ -201,13 +253,16 @@ func (d *Device) Capabilities(ctx context.Context) (wireless.Capabilities, error
 	return caps, nil
 }
 
-func (d *Device) Close() { d.session.Close() }
+func (d *Device) Close() {
+	d.snapshots.Invalidate()
+	d.session.Close()
+}
 
 // Native diagnostics may contain configuration and are never returned to callers.
-func (d *Device) read(ctx context.Context, label, command string) (string, error) {
-	text, err := d.session.Read(ctx, label, command)
+func (d *Device) read(ctx context.Context, description, command string) (string, error) {
+	text, err := d.session.Command(ctx, description, command)
 	if err != nil {
-		return "", wireless.Unavailable("could not read OpenWrt " + label)
+		return "", wireless.OperationFailed("OpenWrt command failed: " + description)
 	}
 	return text, nil
 }

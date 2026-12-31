@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) supportsAccessVLAN() bool {
@@ -51,7 +51,7 @@ func (d *device) AccessVLANs(ctx context.Context) ([]switches.AccessVLAN, error)
 	if err := d.checkWriteIdentity(ctx); err != nil {
 		return nil, err
 	}
-	state, err := d.readWriteState(ctx)
+	state, err := d.readAccessState(ctx)
 	if err != nil {
 		return nil, err
 	}

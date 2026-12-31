@@ -1,17 +1,49 @@
 package netgearhtml
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
+
+func tracedDiagnostic(t *testing.T, origin *url.URL) (*device, context.Context, *bytes.Buffer) {
+	t.Helper()
+	trace := new(bytes.Buffer)
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "2", "--debug-output", "stderr"}, "fixture", trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { finish(!t.Failed()) })
+	client, err := webmgmt.Client(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	return &device{origin: origin, client: client}, ctx, trace
+}
+
+func checkDiagnosticDescriptions(t *testing.T, trace *bytes.Buffer, descriptions ...string) {
+	t.Helper()
+	output := strings.Join(strings.Fields(trace.String()), " ")
+	for _, want := range descriptions {
+		if !strings.Contains(output, "http/get "+want) {
+			t.Errorf("missing %q in trace:\n%s", want, trace.String())
+		}
+	}
+	t.Logf("GS324T fixture trace:\n%s", trace.String())
+}
 
 func TestLegacyPortStatusReadsSFPModuleMedia(t *testing.T) {
 	row := func(port, compliance string) string {
@@ -70,8 +102,8 @@ func TestLegacyPortStatusReadsSFPModuleMedia(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &device{origin: origin, client: server.Client()}
-			rows, err := d.PortStatus(t.Context())
+			d, ctx, trace := tracedDiagnostic(t, origin)
+			rows, err := d.PortStatus(ctx)
 			if err != nil || len(rows) != physicalPorts {
 				t.Fatalf("port status: %v, %v", rows, err)
 			}
@@ -81,6 +113,8 @@ func TestLegacyPortStatusReadsSFPModuleMedia(t *testing.T) {
 			if rows[1].SFPModule != switches.SFPModuleUnknown || !*rows[24].LinkUp || rows[24].Negotiated != "1000" {
 				t.Errorf("unexpected copper or link state: %+v, %+v", rows[1], rows[24])
 			}
+			checkDiagnosticDescriptions(t, trace, "Read port status url=/portsConfiguration.html",
+				"Read transceivers url=/portsTransceiverInformation.html")
 		})
 	}
 }
@@ -145,15 +179,17 @@ func TestLegacyLLDPDiagnostic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diagnostics, ok := any(&device{origin: origin, client: server.Client()}).(switches.LLDPReader)
+	d, ctx, trace := tracedDiagnostic(t, origin)
+	diagnostics, ok := any(d).(switches.LLDPReader)
 	if !ok {
 		t.Fatal("GS324T does not expose LLDP neighbors")
 	}
-	neighbors, err := diagnostics.LLDPNeighbors(t.Context())
+	neighbors, err := diagnostics.LLDPNeighbors(ctx)
 	if err != nil || len(neighbors) != 1 || neighbors[0].LocalPort != "g4" ||
 		neighbors[0].RemotePort != "eth1" || neighbors[0].SystemName != "neighbor" {
 		t.Fatalf("LLDP: %+v, %v", neighbors, err)
 	}
+	checkDiagnosticDescriptions(t, trace, "Read LLDP neighbors url=/lldpRemoteDevice.html")
 }
 
 func TestGS324TIGMPGroupsAndGlobalConfig(t *testing.T) {
@@ -287,14 +323,18 @@ func TestGS324TSpanningTreeRootState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &device{origin: origin, client: server.Client()}
-			stp, err := d.SpanningTree(t.Context())
+			d, ctx, trace := tracedDiagnostic(t, origin)
+			stp, err := d.SpanningTree(ctx)
 			if err != nil || stp.BridgeID != "8000.02:00:00:00:00:01" || stp.RootBridgeID != test.root ||
 				stp.RootPort != test.port || len(stp.Ports) != physicalPorts ||
 				(test.cost != nil && (stp.RootPathCost == nil || *stp.RootPathCost != *test.cost)) ||
 				(test.cost == nil && stp.RootPathCost != nil) {
 				t.Fatalf("unexpected spanning tree status: %+v, %v", stp, err)
 			}
+			if port := stp.Ports[0]; port.RoleKind != switches.STPPortRoleDesignated || port.StateKind != switches.STPPortStateForwarding {
+				t.Errorf("expected typed designated forwarding: %+v", port)
+			}
+			checkDiagnosticDescriptions(t, trace, "Read STP url=/stpConfiguration.html", "Read STP ports url=/cstPortStatus.html")
 		})
 	}
 }

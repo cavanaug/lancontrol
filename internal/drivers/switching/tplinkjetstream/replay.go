@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // Replay requests model the demo browser's JSON store operations. The demo

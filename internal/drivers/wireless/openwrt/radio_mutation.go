@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const radioMutationVerification = "saved_configuration_and_runtime_status"
@@ -72,7 +72,7 @@ type radioMutationConfig struct {
 }
 
 func (d *Device) readRadioMutationConfig(ctx context.Context) (radioMutationConfig, error) {
-	out, err := d.read(ctx, "radio mutation configuration", radioMutationConfigCommand)
+	out, err := d.read(ctx, "Read radio config", radioMutationConfigCommand)
 	if err != nil {
 		return radioMutationConfig{}, err
 	}
@@ -85,7 +85,7 @@ func (d *Device) readRadioMutationConfig(ctx context.Context) (radioMutationConf
 	if !complete || len(fields) != 3 || !mutationHash.MatchString(fields[0]) ||
 		!mutationHash.MatchString(fields[1]) || !mutationBootIDPattern.MatchString(fields[2]) ||
 		json.Unmarshal([]byte(body), &config.radios) != nil || len(config.radios) == 0 {
-		return radioMutationConfig{}, wireless.Unavailable("OpenWrt returned incomplete radio mutation configuration")
+		return radioMutationConfig{}, wireless.OperationFailed("OpenWrt returned incomplete radio mutation configuration")
 	}
 	copy(config.baseline[:], fields)
 	return config, nil
@@ -196,10 +196,10 @@ func (d *Device) planRadio(ctx context.Context, req wireless.RadioUpdate) (radio
 		return radioCandidate{}, wlanConflict(fmt.Sprintf("saved channel is %d but the radio is operating on %d; specify the intended channel explicitly",
 			configured.channel, operating.channel))
 	}
-	channelRows, err := d.read(ctx, "regulatory channel restrictions", "radio=$(LC_ALL=C iw phy "+phy+" info) || exit 1\n"+
+	channelRows, err := d.read(ctx, "Read channel limits", "radio=$(LC_ALL=C iw phy "+phy+" info) || exit 1\n"+
 		`printf '%s\n' "$radio" | `+mutationChannelRows(band))
 	if err != nil {
-		return radioCandidate{}, wireless.Unavailable("could not read OpenWrt radio channel restrictions")
+		return radioCandidate{}, wireless.OperationFailed("could not read OpenWrt radio channel restrictions")
 	}
 	options := parseChannelOptions(channelRows)
 	desired := saved
@@ -257,7 +257,7 @@ func (d *Device) planRadio(ctx context.Context, req wireless.RadioUpdate) (radio
 func (d *Device) radioStationCount(ctx context.Context, names []string) *int {
 	var count int
 	for _, name := range names {
-		out, err := d.read(ctx, "radio mutation station count", "LC_ALL=C iw dev "+name+" station dump")
+		out, err := d.read(ctx, "Count radio stations", "LC_ALL=C iw dev "+name+" station dump")
 		if err != nil {
 			return nil
 		}
@@ -541,7 +541,7 @@ func appendRadioSettingsCommit(script *strings.Builder, edits []radioMutationEdi
 	script.WriteString(`guard || { report stale; exit 0; }
 ucode -e '
   import { cursor } from "uci";
-  let c = cursor("/etc/config", "/var/lock/wifictl-wireless", "");
+  let c = cursor("/etc/config", "/var/lock/lanctl-wireless", "");
   if (!c.load("wireless")) exit(1);
 `)
 	// Section and option names come from the profile and fixed option list.
@@ -563,7 +563,7 @@ finish committed`)
 
 func (d *Device) applyRadio(ctx context.Context, candidate radioCandidate, req wireless.RadioUpdate) (wireless.Change, error) {
 	if ctx.Err() != nil {
-		return wireless.Change{}, wireless.Unavailable("OpenWrt radio mutation was canceled before apply")
+		return wireless.Change{}, wireless.OperationFailed("OpenWrt radio mutation was canceled before apply")
 	}
 	runner, ok := d.session.(sensitiveMutationRunner)
 	if !ok {
@@ -571,7 +571,8 @@ func (d *Device) applyRadio(ctx context.Context, candidate radioCandidate, req w
 	}
 	change := candidate.change
 	verification := ""
-	status, err := runner.RunTransaction(ctx, "radio mutation apply", candidate.config.baseline[2], candidate.writeCommand(), func(ctx context.Context, status string) {
+	defer d.snapshots.Invalidate("wireless")
+	status, err := runner.RunTransaction(ctx, "Apply radio config", candidate.config.baseline[2], candidate.writeCommand(), func(ctx context.Context, status string) {
 		if status != "committed" && status != "reload_failed" {
 			return
 		}
@@ -585,12 +586,12 @@ func (d *Device) applyRadio(ctx context.Context, candidate radioCandidate, req w
 		}
 	})
 	if status == "not_started" {
-		return wireless.Change{}, wireless.Unavailable("could not open a verified OpenWrt radio write channel")
+		return wireless.Change{}, wireless.OperationFailed("could not open a verified OpenWrt radio write channel")
 	}
 	if err == nil {
 		switch status {
 		case "busy":
-			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
+			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another lanctl apply holds the device lock")
 		case "stale":
 			return wireless.Change{}, wireless.Conflict("state_changed", "OpenWrt configuration, radio topology, or channel restrictions changed before staging")
 		case "committed":
@@ -672,7 +673,7 @@ func radioOtherInterfacesMatch(before, after map[string]interfaceObservation, ta
 
 func (d *Device) radioCACIsPending(ctx context.Context, candidate radioCandidate, operating radioOperating) bool {
 	for _, name := range candidate.names {
-		text, err := d.read(ctx, "radio radar check", `ucode -e '
+		text, err := d.read(ctx, "Check radar", `ucode -e '
 import { connect } from "ubus";
 let s = connect().call("hostapd.`+name+`", "get_status", {});
 if (type(s) != "object") exit(1);
@@ -696,7 +697,7 @@ print(sprintf("%J", {phy: s.phy, status: s.status, channel: s.channel, freq: s.f
 
 func (d *Device) radioPowerMatches(ctx context.Context, names []string, power int) bool {
 	for _, name := range names {
-		out, err := d.read(ctx, "radio mutation transmit power", "LC_ALL=C iw dev "+name+" info")
+		out, err := d.read(ctx, "Read TX power", "LC_ALL=C iw dev "+name+" info")
 		if err != nil {
 			return false
 		}

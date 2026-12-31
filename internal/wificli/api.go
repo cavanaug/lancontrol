@@ -14,29 +14,31 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/apisession"
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/apisession"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const maxRequest = 1 << 20
 
 const usage = `Usage:
-  wifictl --version
-  wifictl devices
-  wifictl [shell] [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
-  wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
-  wifictl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey|rf|regulatory} --host HOST
-  wifictl api POST /scan --host HOST --radio RADIO [--frequency MHZ ...]
-  wifictl api METHOD /RESOURCE --host HOST {--dry-run|--apply} [--data-file FILE|-]
-  wifictl api GET /{device|capabilities|wlans|radios|rf} --replay DIRECTORY
-  wifictl api openapi
-  wifictl api session --host HOST [--username USER]
+  lanctl --version
+  lanctl devices
+  lanctl backup-key generate
+  lanctl [shell] [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]
+  lanctl command [--output MODE] --host HOST [--username USER] show RESOURCE
+  lanctl api GET /{device|capabilities|wlans|radios|clients|neighbors|survey|rf|regulatory} --host HOST
+  lanctl api POST /scan --host HOST --radio RADIO [--frequency MHZ ...]
+  lanctl api METHOD /RESOURCE --host HOST {--dry-run|--apply} [--data-file FILE|-]
+  lanctl api GET /{device|capabilities|wlans|radios|rf} --replay DIRECTORY
+  lanctl api openapi
+  lanctl api session --host HOST [--username USER]
 
-Put --debug LEVEL (1–3) before the command to enable network logging.
+Put --debug LEVEL (1–4) before the command to enable network logging.
 Add --debug-output stderr|DIRECTORY to override the default log directory.
 Use --verified-only on shell, command, API requests, or API sessions to
 require a verified OpenWrt build for firmware-dependent features.
@@ -54,12 +56,12 @@ HOST can also be a configured device alias. An optional --username overrides the
 Use GET /capabilities (legacy: api capabilities) to check profile support.
 
 Legacy aliases:
-  wifictl api RESOURCE --host HOST
-  wifictl api scan --host HOST -X POST --radio RADIO
-  wifictl api RESOURCE --host HOST -X METHOD --input - {--dry-run|--apply} < request.json
-  wifictl api --host HOST {--dry-run|--apply} < request.json
+  lanctl api RESOURCE --host HOST
+  lanctl api scan --host HOST -X POST --radio RADIO
+  lanctl api RESOURCE --host HOST -X METHOD --input - {--dry-run|--apply} < request.json
+  lanctl api --host HOST {--dry-run|--apply} < request.json
 
-Use wifictl api openapi to export the complete contract offline.
+Use lanctl api openapi to export the complete contract offline.
 `
 
 type Target struct {
@@ -82,6 +84,27 @@ func (t Target) resolve() (Target, error) {
 type CLI struct {
 	Version string
 	Connect func(context.Context, Target) (wireless.Backend, error)
+	// ConnectInventory preserves the resolved origin and lazy auth profile for
+	// connectors that need them. The ordinary connector receives just the endpoint.
+	ConnectInventory func(context.Context, Target, inventory.Target) (wireless.Backend, error)
+}
+
+func (c CLI) openBackend(ctx context.Context, target Target) (wireless.Backend, error) {
+	if c.ConnectInventory != nil && target.Replay == "" {
+		resolved, err := inventory.Resolve(target.Host)
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
+		return c.ConnectInventory(ctx, target, resolved)
+	}
+	if c.Connect == nil {
+		return nil, wireless.OperationFailed("no wireless connector is configured")
+	}
+	resolved, err := target.resolve()
+	if err != nil {
+		return nil, err
+	}
+	return c.Connect(ctx, resolved)
 }
 
 type envelope struct {
@@ -98,9 +121,9 @@ type apiFailure struct {
 }
 
 func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) (status int) {
-	ctx, args, finish, err := debuglog.Start(ctx, args, "wifictl", stderr)
+	ctx, args, finish, err := debuglog.Start(ctx, args, "lanctl", stderr)
 	if err != nil {
-		fmt.Fprintln(stderr, "wifictl:", err)
+		fmt.Fprintln(stderr, "lanctl:", err)
 		return 1
 	}
 	if finish != nil {
@@ -114,18 +137,23 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 		args[0] == "api" && (asksHelp(args[1:]) ||
 			len(args) == 3 && !strings.HasPrefix(args[1], "-") && asksHelp(args[2:]) ||
 			len(args) == 4 && validMethod(strings.ToUpper(args[1])) && strings.HasPrefix(args[2], "/") && asksHelp(args[3:])) {
-		fmt.Fprint(out, usage+apisession.Example("wifictl", "ap.example",
+		fmt.Fprint(out, usage+apisession.Example("lanctl", "ap.example",
 			`{"op":"stage","method":"delete","path":"/wlans/Old%20Guest"}`))
 		return 0
 	}
 	if len(args) == 1 && args[0] == "--version" {
-		fmt.Fprintln(out, "wifictl", c.Version)
+		fmt.Fprintln(out, "lanctl", c.Version)
 		return 0
 	}
 	switch args[0] {
+	case "backup-key":
+		if len(args) != 2 || args[1] != "generate" {
+			return humanStatus(stderr, invalid("usage: lanctl backup-key generate"))
+		}
+		return humanStatus(stderr, generateBackupKey(out))
 	case "devices":
 		if len(args) != 1 {
-			return humanStatus(stderr, invalid("usage: wifictl devices"))
+			return humanStatus(stderr, invalid("usage: lanctl devices"))
 		}
 		if err := inventory.List(out); err != nil {
 			return humanStatus(stderr, invalid(err.Error()))
@@ -137,13 +165,13 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 		}
 		return humanStatus(stderr, c.runShell(ctx, args, in, out, stderr))
 	case "command":
-		return humanStatus(stderr, c.runCommand(ctx, args[1:], out))
+		return humanStatus(stderr, c.runCommand(ctx, args[1:], in, out, stderr))
 	}
 	if strings.HasPrefix(args[0], "--editing-mode=") || strings.HasPrefix(args[0], "--output=") {
 		return humanStatus(stderr, c.runShell(ctx, args, in, out, stderr))
 	}
 	if args[0] != "api" {
-		fmt.Fprintln(stderr, "wifictl: unknown subcommand; see --help")
+		fmt.Fprintln(stderr, "lanctl: unknown subcommand; see --help")
 		return 1
 	}
 	if len(args) > 1 && args[1] == "session" {
@@ -152,9 +180,13 @@ func (c CLI) Run(ctx context.Context, args []string, in io.Reader, out, stderr i
 	if len(args) == 2 && args[1] == "openapi" {
 		return humanStatus(stderr, writeOpenAPI(out))
 	}
+	return c.runAPIOneShot(ctx, args[1:], in, out)
+}
+
+func (c CLI) runAPIOneShot(ctx context.Context, args []string, in io.Reader, out io.Writer) int {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	data, err := c.execute(ctx, args[1:], in)
+	data, err := c.execute(ctx, args, in)
 	reply := envelope{Version: 1, Data: data}
 	if err != nil {
 		reply.Data = nil
@@ -237,7 +269,7 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 			return nil, invalid("mutations require exactly one of --dry-run or --apply")
 		}
 		if target.Replay != "" {
-			return nil, wireless.Unsupported("local Omada replay supports reads only")
+			return nil, wireless.NotImplemented("mutations in local Omada replay")
 		}
 		var err error
 		if canonical {
@@ -259,14 +291,7 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	} else if *preview || *apply || !validRead(operation) {
 		return nil, invalid("unknown read operation or invalid read flags")
 	}
-	if c.Connect == nil {
-		return nil, wireless.Unavailable("no wireless connector is configured")
-	}
-	target, err := target.resolve()
-	if err != nil {
-		return nil, err
-	}
-	backend, err := c.Connect(ctx, target)
+	backend, err := c.openBackend(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +302,9 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 	capabilities, err := backend.Capabilities(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if mode := readOperatingMode(backend); mode.restriction != "" && operation != "capabilities" {
+		return nil, mode.unsupported()
 	}
 	if operation == "" {
 		change, err := runMutation(ctx, backend, capabilities, mutation, *apply)
@@ -297,7 +325,7 @@ func (c CLI) execute(ctx context.Context, args []string, in io.Reader) (any, err
 		}
 		return change, nil
 	}
-	data, err := runRead(ctx, backend, operation, radio, capabilities, frequencies...)
+	data, err := runRead(readsnapshot.Ensure(ctx), backend, operation, radio, capabilities, frequencies...)
 	if err != nil && operation == "scan" {
 		failure := oneShotFailure(err)
 		if failure.Code == "conflict" {
@@ -320,7 +348,7 @@ func oneShotFailure(err error) *apiFailure {
 	}
 	var detail *wireless.Failure
 	if !errors.As(err, &detail) {
-		detail = &wireless.Failure{Code: "unavailable", Message: "wireless operation failed"}
+		detail = &wireless.Failure{Code: "operation_failed", Message: "wireless operation failed"}
 	}
 	failure = &apiFailure{Failure: detail}
 	if detail.Code == "conflict" {
@@ -424,7 +452,7 @@ func runMutation(ctx context.Context, backend wireless.Backend, caps wireless.Ca
 	if mutator, ok := backend.(wireless.Mutator); ok {
 		return mutator.Mutate(ctx, mutation, apply)
 	}
-	return wireless.Change{}, wireless.Unsupported("wireless mutations are unavailable")
+	return wireless.Change{}, wireless.NotImplemented("wireless mutations")
 }
 
 func singleValue(value *string) func(string) error {
@@ -460,7 +488,7 @@ func readMutationBody(ctx context.Context, in io.Reader) ([]byte, error) {
 		}
 	case <-ctx.Done():
 	}
-	return nil, wireless.Unavailable("canceled while reading wireless mutation")
+	return nil, wireless.OperationFailed("canceled while reading wireless mutation")
 }
 
 func readBoundedMutationBody(in io.Reader) ([]byte, error) {
@@ -575,5 +603,5 @@ func runRead(ctx context.Context, backend wireless.Backend, operation, radio str
 			return reader.Scan(ctx, radio, frequencies...)
 		}
 	}
-	return nil, wireless.Unsupported("operation is not available on this profile")
+	return nil, wireless.NotImplemented("the " + operation + " operation")
 }

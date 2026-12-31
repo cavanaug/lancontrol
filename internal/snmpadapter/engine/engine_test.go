@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,41 @@ func TestOpenSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestOpenUpgradesPreviousEngineMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		state, pending string
+		want           string
+	}{
+		{"retained state", "4", "4", "5"},
+		{"interrupted reservation", "4", "5", "6"},
+		{"interrupted marker migration", "4", "5", "6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			previous := func(boots string) string {
+				return fmt.Sprintf("switchctl-snmp-engine-v1\n636f7265\n%s\n%s\n", fixtureID, boots)
+			}
+			writeForTest(t, committedPath(dir), previous(tc.state))
+			pending := previous(tc.pending)
+			if tc.name == "interrupted marker migration" {
+				pending = stateFixture("core", fixtureID, tc.pending)
+			}
+			writeForTest(t, pendingPath(dir), pending)
+			lease := openForTest(t, dir, "core")
+			if hex.EncodeToString(lease.ID()) != fixtureID || strconv.FormatUint(uint64(lease.Boots()), 10) != tc.want {
+				t.Fatalf("upgrade changed engine identity or counter: ID %x, boots %d", lease.ID(), lease.Boots())
+			}
+			for _, path := range []string{committedPath(dir), pendingPath(dir)} {
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != stateFixture("core", fixtureID, tc.want) {
+					t.Fatalf("state was not upgraded in %s: %v", filepath.Base(path), err)
+				}
+			}
+		})
+	}
+}
+
 func TestTargetsHaveSeparateStateAndLocks(t *testing.T) {
 	dir := t.TempDir()
 	first := openForTest(t, dir, "core")
@@ -121,7 +157,7 @@ func TestOpenRejectsPathAliases(t *testing.T) {
 func TestOpenRejectsDamagedState(t *testing.T) {
 	valid := stateFixture("core", fixtureID, "1")
 	tests := map[string]string{
-		"partial":           "switchctl-snmp-engine-v1\n636f7265\n",
+		"partial":           "lanctl-snmp-engine-v1\n636f7265\n",
 		"wrong target":      stateFixture("other", fixtureID, "1"),
 		"wrong version":     strings.Replace(valid, "-v1", "-v2", 1),
 		"short engine ID":   stateFixture("core", "80007ed905", "1"),
@@ -265,7 +301,7 @@ const (
 )
 
 func stateFixture(target, id, boots string) string {
-	return fmt.Sprintf("switchctl-snmp-engine-v1\n%x\n%s\n%s\n", target, id, boots)
+	return fmt.Sprintf("lanctl-snmp-engine-v1\n%x\n%s\n%s\n", target, id, boots)
 }
 
 func committedPath(dir string) string { return filepath.Join(dir, "snmp-engine-636f7265.state") }

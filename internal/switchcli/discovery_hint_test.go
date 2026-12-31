@@ -28,7 +28,7 @@ func TestAliasDiscoveryHintEntryPoints(t *testing.T) {
 		{name: "console", args: []string{"connect", "core"}, input: "exit\n", output: "GS324T"},
 		{name: "one-shot", args: []string{"command", "--host", "core", "show", "version"}, output: "GS324T"},
 		{name: "API", args: []string{"api", "get", "/device", "--host", "core"}, output: `"model":"GS324T"`},
-		{name: "JSON Lines", args: []string{"api", "session", "--host", "core", "--verified-only"}, input: sessionInput, output: `"code":"unsupported"`},
+		{name: "JSON Lines", args: []string{"api", "session", "--host", "core", "--verified-only"}, input: sessionInput, output: `"code":"unavailable"`},
 		{name: "firmware", args: []string{"api", "post", "/firmware/prepare", "--host", "core", "-d", firmwareRequest},
 			output: `"code":"unsupported"`, wantReportedError: true},
 		{name: "direct URL", args: []string{"api", "get", "/device", "--host"}, output: `"model":"GS324T"`, direct: true},
@@ -56,7 +56,7 @@ func TestAliasDiscoveryHintEntryPoints(t *testing.T) {
 
 			dir := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", dir)
-			t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+			t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 			if err := os.Mkdir(filepath.Join(dir, "lancontrol"), 0700); err != nil {
 				t.Fatal(err)
 			}

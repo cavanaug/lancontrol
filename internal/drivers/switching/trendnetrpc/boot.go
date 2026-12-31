@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const dualBootLoader = "2.00.001"
@@ -91,7 +91,7 @@ func (c *Client) SelectConfigurationBoot(ctx context.Context, intent *switches.B
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.rpc(ctx, "CommonSet", map[string]string{
+		if err := s.rpc(ctx, "Select boot config", "CommonSet", map[string]string{
 			"Template": "sysConfig", "configStartUpConfigID": fmt.Sprint(desired.Next),
 		}, nil); err != nil {
 			return attempted(err)

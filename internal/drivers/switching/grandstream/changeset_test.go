@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func handlerWithHook(f *gwnFixture, beforeSet func(cmd string)) http.Handler {

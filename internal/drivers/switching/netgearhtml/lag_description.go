@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) LogicalPortDescription(ctx context.Context, port string) (switches.LogicalDescription, error) {
@@ -41,7 +41,7 @@ type lagDescriptionForm struct {
 }
 
 func (d *device) readLAGDescriptionForm(ctx context.Context, index int) (lagDescriptionForm, error) {
-	page, err := d.page(ctx, lagConfigurationPath, loginPath, nil)
+	page, err := d.page(ctx, "Read LAG descriptions", lagConfigurationPath, loginPath, nil)
 	if err != nil {
 		return lagDescriptionForm{}, err
 	}
@@ -118,7 +118,7 @@ func (d *device) mutateLAGDescription(ctx context.Context, intent switches.Inter
 	}
 	form.values.Set(form.descriptionKey, description)
 	form.settings[index][lagDescriptionIndex] = description
-	response, writeErr := d.page(ctx, lagConfigurationPath+"/a1", lagConfigurationPath, form.values)
+	response, writeErr := d.postChange(ctx, "Apply LAG description", lagConfigurationPath+"/a1", lagConfigurationPath, form.values)
 	after, readErr := d.readLAGDescriptionForm(ctx, index)
 	afterMembers, memberErr := d.lagMembers(ctx, index+1, intent.Port)
 	if writeErr != nil || !xuiAck(response, lagConfigurationPath) || readErr != nil ||

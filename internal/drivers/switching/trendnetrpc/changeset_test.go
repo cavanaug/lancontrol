@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestVLANChangeSetPreviewsCommitsAndSkipsUnchanged(t *testing.T) {

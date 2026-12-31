@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const boardFixture = `{
@@ -64,6 +65,44 @@ phy#0
 		channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
 		txpower 15.00 dBm`
 
+func TestWirelessViewsShareNativeInventoryWithinRead(t *testing.T) {
+	f := newReadFixture(t)
+	d := &Device{session: f}
+	for _, channel := range []int{6, 11} {
+		if channel == 11 {
+			f.outputs["LC_ALL=C iw dev"] = strings.ReplaceAll(iwFixture, "channel 6 (2437 MHz)", "channel 11 (2462 MHz)")
+		}
+		ctx := readsnapshot.Scope(t.Context())
+		f.commands = nil
+		radios, err := d.Radios(ctx)
+		if err != nil || len(radios) != 3 {
+			t.Fatalf("radios: %d, %v", len(radios), err)
+		}
+		if radios[0].ID != "radio_a" || radios[0].Channel == nil || *radios[0].Channel != channel || radios[0].FrequencyMHz == nil {
+			t.Fatalf("read did not observe channel %d: %+v", channel, radios[0])
+		}
+		*radios[0].FrequencyMHz = 0 // Mutating output must not poison the sample.
+		wlans, err := d.WLANs(ctx)
+		if err != nil || len(wlans) != 3 {
+			t.Fatalf("WLANs: %d, %v", len(wlans), err)
+		}
+		if radio := wlans[0].Instances[0]; radio.FrequencyMHz == nil || *radio.FrequencyMHz == 0 {
+			t.Fatal("a caller's edit to a returned radio leaked into WLAN inventory")
+		}
+		for _, cmd := range []string{snapshotCommand, "LC_ALL=C iw dev"} {
+			count := 0
+			for _, actual := range f.commands {
+				if actual == cmd {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("inventory command issued %d times", count)
+			}
+		}
+	}
+}
+
 func TestUnknownBandDoesNotHideDuplicateWLAN(t *testing.T) {
 	f := newReadFixture(t)
 	f.outputs[snapshotCommand] = `{
@@ -112,7 +151,7 @@ type wirelessFixtureRunner struct {
 	closed   bool
 }
 
-func (f *wirelessFixtureRunner) Read(_ context.Context, _, command string) (string, error) {
+func (f *wirelessFixtureRunner) Command(_ context.Context, _, command string) (string, error) {
 	f.t.Helper()
 	f.commands = append(f.commands, command)
 	if err := f.failures[command]; err != nil {
@@ -133,9 +172,9 @@ func newReadFixture(t *testing.T) *wirelessFixtureRunner {
 		"ubus call system board": boardFixture,
 		snapshotCommand:          snapshotFixture,
 		"LC_ALL=C iw dev":        iwFixture,
-		vlanObservationCommand:   "\n--wifictl-netifd--\n{\"interface\":[]}",
-		phyInfoCommand("phy0"):   "Permanent MAC: 02:00:5e:10:20:01\nWiphy phy0\n\t* 2437.0 MHz [6] (20.0 dBm)",
-		phyInfoCommand("phy2"):   "Permanent MAC: 00:00:00:00:00:00\nWiphy phy2\n\t* 5180.0 MHz [36] (20.0 dBm)",
+		vlanObservationCommand:   "\n--lanctl-netifd--\n{\"interface\":[]}",
+		phyInfoCommand("phy0"):   "Permanent MAC: 02:00:5e:10:20:01\nWiphy phy0\n	* 2437.0 MHz [6] (20.0 dBm)",
+		phyInfoCommand("phy2"):   "Permanent MAC: 00:00:00:00:00:00\nWiphy phy2\n	* 5180.0 MHz [36] (20.0 dBm)",
 	}}
 }
 

@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestRadioAndNeighborTablesShowReportedDetails(t *testing.T) {
@@ -90,7 +91,7 @@ func TestConsoleConnectReplacesAPAfterPendingChangesAreResolved(t *testing.T) {
 			case target.Replay == "fixture" && old.closed == 1:
 				return replay, nil
 			case target.Host == "missing":
-				return nil, wireless.Unavailable("access point not found")
+				return nil, wireless.OperationFailed("access point not found")
 			default:
 				t.Fatalf("opened %+v before closing the previous session", target)
 				return nil, nil
@@ -119,7 +120,7 @@ func TestConsoleConnectReplacesAPAfterPendingChangesAreResolved(t *testing.T) {
 		t.Fatalf("replacement did not reset the old session: %v", err)
 	}
 	if err := s.execute(t.Context(), []string{"connect", "missing"}); err == nil ||
-		s.backend != nil || replay.closed != 1 || s.prompt() != "wifictl# " {
+		s.backend != nil || replay.closed != 1 || s.prompt() != "lanctl# " {
 		t.Fatalf("failed replacement left an active session: %v (prompt %q)", err, s.prompt())
 	}
 }
@@ -237,7 +238,7 @@ func TestConsolePreviewsAndAppliesOnlyOnCommit(t *testing.T) {
 	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) {
 		return ap, nil
 	}}
-	const input = "connect ap\nconfigure session\nwlan delete \"Fixture WLAN\"\ncommit --dry-run\ncommit\nexit\n"
+	const input = "connect ap\nconfigure session\nno wlan \"Fixture WLAN\"\nend\ncommit --dry-run\ncommit\nexit\n"
 	var out, errOut bytes.Buffer
 	exit := cli.Run(t.Context(), []string{"shell"}, strings.NewReader(input), &out, &errOut)
 	if exit != 0 || ap.previews != 1 || ap.writes != 1 || ap.request.SSID != "Fixture WLAN" {
@@ -249,14 +250,22 @@ func TestConsolePreviewsAndAppliesOnlyOnCommit(t *testing.T) {
 	}
 }
 
+func TestPreviewOnlyBlocksWirelessCommitBeforeBackendAccess(t *testing.T) {
+	var s console // No backend or draft is needed to reject apply.
+	ctx := shellio.WithPreviewOnly(t.Context())
+	if err := s.commit(ctx, true); err == nil || !strings.Contains(err.Error(), "preview-only") {
+		t.Fatalf("preview-only boundary: expected apply rejection, got %v", err)
+	}
+}
+
 func TestConsoleRadioPreviewIncludesResolvedSettingsAndStationAdvisory(t *testing.T) {
-	ap := &routedAP{change: wireless.Change{
+	ap := &consoleAP{change: &wireless.Change{
 		Resource: "radio", Changed: true,
 		Proposed:           &wireless.RadioUpdate{ID: "radio1", Channel: new(40), WidthMHz: new(80)},
 		AssociatedStations: new(1),
 	}}
 	cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return ap, nil }}
-	const input = "connect ap\nconfigure session\nradio radio1 channel 40\ncommit --dry-run\nabort\nexit\n"
+	const input = "connect ap\nconfigure session\nradio 5ghz\nchannel 40\nexit\nshow pending\nend\ncommit --dry-run\nabort\nexit\n"
 	var out, errOut bytes.Buffer
 	exit := cli.Run(t.Context(), []string{"shell"}, strings.NewReader(input), &out, &errOut)
 	if exit != 0 || ap.writes != 0 || !strings.Contains(out.String(), "channel 40, width 80 MHz") ||
@@ -302,7 +311,13 @@ func TestConsoleStagesPassphraseThroughPromptAndAborts(t *testing.T) {
 		},
 	}
 	for _, line := range []string{
-		`wlan create "Fixture WLAN" wpa2-personal 5ghz 50`,
+		`wlan "New WLAN"`,
+		`radio policy dot11 5ghz`,
+		`no security wpa akm dot1x`,
+		`security wpa wpa2`,
+		`security wpa akm psk`,
+		`vlan 50`,
+		`security wpa psk set-key`,
 		`show pending`,
 		`commit --dry-run`,
 		`abort`,
@@ -324,7 +339,7 @@ func TestConsoleStagesPassphraseThroughPromptAndAborts(t *testing.T) {
 	if strings.Contains(out.String(), secret) {
 		t.Fatal("the console exposed the prompted credential")
 	}
-	for _, summary := range []string{"Pending:", "Preview:", "Fixture WLAN;", "VLAN 50", "passphrase: set"} {
+	for _, summary := range []string{"Pending:", "Preview:", "New WLAN;", "VLAN 50", "passphrase: set"} {
 		if !strings.Contains(out.String(), summary) {
 			t.Fatalf("missing summary %q in %q", summary, &out)
 		}
@@ -381,6 +396,7 @@ func (ap *rfConsoleAP) Scan(_ context.Context, radio string, frequencies ...int)
 type consoleAP struct {
 	closed, previews, writes int
 	request                  wireless.Mutation
+	change                   *wireless.Change
 }
 
 func (*consoleAP) Device(context.Context) (wireless.Device, error) {
@@ -388,11 +404,15 @@ func (*consoleAP) Device(context.Context) (wireless.Device, error) {
 }
 
 func (*consoleAP) Capabilities(context.Context) (wireless.Capabilities, error) {
-	return wireless.Capabilities{WLANs: true, WLANWrite: true, RadioWrite: true, Bands: []wireless.Band{wireless.Band5GHz}}, nil
+	return wireless.Capabilities{WLANs: true, WLANWrite: true, Radios: true, RadioWrite: true, Bands: []wireless.Band{wireless.Band5GHz}}, nil
 }
 
 func (*consoleAP) WLANs(context.Context) ([]wireless.WLANState, error) {
 	return []wireless.WLANState{{SSID: "Fixture WLAN", Security: wireless.WPA2, Bands: []wireless.Band{wireless.Band5GHz}}}, nil
+}
+
+func (*consoleAP) Radios(context.Context) ([]wireless.Radio, error) {
+	return []wireless.Radio{{ID: "radio1", Band: wireless.Band5GHz}}, nil
 }
 
 func (ap *consoleAP) Close() { ap.closed++ }
@@ -403,6 +423,9 @@ func (ap *consoleAP) Mutate(_ context.Context, m wireless.Mutation, apply bool) 
 		ap.writes++
 	} else {
 		ap.previews++
+	}
+	if ap.change != nil {
+		return *ap.change, nil
 	}
 	return wireless.Change{Changed: true, Applied: apply, Resource: "wlan"}, nil
 }

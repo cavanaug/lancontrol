@@ -1,6 +1,10 @@
 package wireless
 
-import "context"
+import (
+	"context"
+
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+)
 
 // RFReport combines independent RF reads. An omitted section was unavailable;
 // a present empty array means the read succeeded without observations.
@@ -15,6 +19,7 @@ type RFReport struct {
 
 // ReadRFReport reads existing telemetry. It never triggers a scan.
 func ReadRFReport(ctx context.Context, backend Backend, caps Capabilities) (RFReport, error) {
+	ctx = readsnapshot.Ensure(ctx)
 	radioReader, ok := backend.(RadioReader)
 	if !ok || !caps.Radios {
 		return RFReport{}, Unsupported("RF reports require radio inventory")

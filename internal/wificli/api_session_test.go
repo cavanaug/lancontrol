@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type sessionAP struct {
@@ -21,7 +21,7 @@ func (a *sessionAP) Close() { a.closed = true }
 
 func (a *sessionAP) PreviewChangeSet(context.Context, []changeset.Operation[wireless.Mutation]) (changeset.Preview, error) {
 	if a.broken {
-		return changeset.Preview{}, wireless.Unavailable("fixture shell closed")
+		return changeset.Preview{}, wireless.OperationFailed("fixture shell closed")
 	}
 	return changeset.Preview{}, nil
 }
@@ -52,7 +52,7 @@ func TestAPISessionReconnectsOnNextRequestAfterReadFailure(t *testing.T) {
 	var out, stderr bytes.Buffer
 	code := cli.Run(t.Context(), []string{"api", "session", "--host", "ap.example"}, in, &out, &stderr)
 	if code != 0 || calls != 2 || len(second.operations) != 1 || second.operations[0].Mutation.SSID != "." ||
-		!strings.Contains(out.String(), `"code":"unavailable"`) {
+		!strings.Contains(out.String(), `"code":"operation_failed"`) {
 		t.Fatalf("exit %d, connections %d, responses %s", code, calls, &out)
 	}
 }

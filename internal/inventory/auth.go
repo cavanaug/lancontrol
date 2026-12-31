@@ -18,11 +18,15 @@ import (
 )
 
 type authProfile struct {
-	Username     string    `yaml:"username"`
-	AllowedHosts []string  `yaml:"allowed_hosts"`
-	Command      []string  `yaml:"command"`
-	SOPS         *sopsAuth `yaml:"sops"`
-	Env          string    `yaml:"env"`
+	Username       string   `yaml:"username"`
+	AllowedHosts   []string `yaml:"allowed_hosts"`
+	secretProvider `yaml:",inline"`
+}
+
+type secretProvider struct {
+	Command []string  `yaml:"command"`
+	SOPS    *sopsAuth `yaml:"sops"`
+	Env     string    `yaml:"env"`
 }
 
 type sopsAuth struct {
@@ -37,12 +41,24 @@ func validateAuthProfile(name string, p authProfile) error {
 	if strings.ContainsFunc(p.Username, unsafeCharacter) {
 		return fmt.Errorf("%w: invalid username in auth profile %q", errConfig, name)
 	}
+	if err := validateSecretProvider(p.secretProvider); err != nil {
+		return fmt.Errorf("%w: auth profile %q: %v", errConfig, name, err)
+	}
+	for _, pattern := range p.AllowedHosts {
+		if !validHostPattern(pattern) {
+			return fmt.Errorf("%w: invalid allowed_hosts entry %q in auth profile %q", errConfig, pattern, name)
+		}
+	}
+	return nil
+}
+
+func validateSecretProvider(p secretProvider) error {
 	providers := 0
 	if len(p.Command) > 0 {
 		providers++
 		for _, arg := range p.Command {
 			if arg == "" || strings.ContainsFunc(arg, unicode.IsControl) {
-				return fmt.Errorf("%w: invalid command argument in auth profile %q", errConfig, name)
+				return errors.New("invalid command argument")
 			}
 		}
 	}
@@ -50,22 +66,17 @@ func validateAuthProfile(name string, p authProfile) error {
 		providers++
 		if strings.TrimSpace(p.SOPS.File) == "" || strings.TrimSpace(p.SOPS.Key) == "" ||
 			strings.ContainsFunc(p.SOPS.File, unicode.IsControl) || strings.ContainsFunc(p.SOPS.Key, unsafeCharacter) {
-			return fmt.Errorf("%w: sops auth profile %q requires file and key", errConfig, name)
+			return errors.New("sops provider requires file and key")
 		}
 	}
 	if p.Env != "" {
 		providers++
 		if strings.ContainsFunc(p.Env, unsafeCharacter) {
-			return fmt.Errorf("%w: invalid env var in auth profile %q", errConfig, name)
+			return errors.New("invalid env var")
 		}
 	}
 	if providers != 1 {
-		return fmt.Errorf("%w: auth profile %q must specify exactly one provider (command, sops, or env)", errConfig, name)
-	}
-	for _, pattern := range p.AllowedHosts {
-		if !validHostPattern(pattern) {
-			return fmt.Errorf("%w: invalid allowed_hosts entry %q in auth profile %q", errConfig, pattern, name)
-		}
+		return errors.New("must specify exactly one provider (command, sops, or env)")
 	}
 	return nil
 }
@@ -146,6 +157,10 @@ func resolveAuthPassword(ctx context.Context, configDir string, profileName stri
 	if !hostAllowed(targetHost, p.AllowedHosts) {
 		return "", fmt.Errorf("auth profile %q does not allow authenticating to host %q", profileName, extractHostname(targetHost))
 	}
+	return resolveSecret(ctx, configDir, profileName, p.secretProvider)
+}
+
+func resolveSecret(ctx context.Context, configDir, profileName string, p secretProvider) (string, error) {
 	switch {
 	case len(p.Command) > 0:
 		cmd := exec.CommandContext(ctx, p.Command[0], p.Command[1:]...)

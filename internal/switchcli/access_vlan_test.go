@@ -3,13 +3,15 @@ package switchcli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type accessVLANCLIFixture struct {
@@ -115,5 +117,36 @@ func TestConfigureSessionStagesAccessVLAN(t *testing.T) {
 	runInterfaceAdminCommands(t, c, "commit")
 	if c.pending() || f.current.VLAN != 30 || f.writes != 1 {
 		t.Fatalf("access VLAN commit failed: %+v, writes=%d", f.current, f.writes)
+	}
+}
+
+func TestTypedAccessVLANMove(t *testing.T) {
+	route, id, err := findAPIRoute("patch", "/interfaces/l1/vlan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := readAPIMutation(route, id, apiOptions{data: `{"vlan_id":20}`}, nil)
+	if err != nil || request.AccessVLAN == nil || *request.AccessVLAN != (switches.AccessVLAN{Port: "l1", VLAN: 20}) {
+		t.Fatalf("request = %+v, %v", request, err)
+	}
+	for _, body := range []string{`{"pvid":20}`, `{"vlan_id":20,"port":"l2"}`, `{"vlan_id":20,"force":true}`} {
+		if _, err := readAPIMutation(route, id, apiOptions{data: body}, nil); err == nil {
+			t.Fatalf("accepted %s", body)
+		}
+	}
+	f := &accessVLANCLIFixture{current: switches.AccessVLAN{Port: "l1", VLAN: 1}}
+	conn := &switches.Connection{Services: switches.Services{AccessVLANChangeSet: f}}
+	client := switchclient.BindConnection(conn)
+	preview, err := client.Plan(t.Context(), request)
+	if err != nil || !preview.Changed || preview.Before != f.current || preview.After != *request.AccessVLAN || f.writes != 0 {
+		t.Fatalf("preview = %+v, %v; writes = %d", preview, err, f.writes)
+	}
+	applied, err := client.Apply(t.Context(), request)
+	if err != nil || !applied.Changed || applied.After != *request.AccessVLAN || f.writes != 1 {
+		t.Fatalf("apply = %+v, %v; writes = %d", applied, err, f.writes)
+	}
+	conn.AccessVLANChangeSet = nil
+	if _, err := client.Plan(t.Context(), request); !errors.Is(err, switches.ErrUnsupported) {
+		t.Fatalf("missing writer: %v", err)
 	}
 }

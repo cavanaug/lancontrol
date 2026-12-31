@@ -11,10 +11,55 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/lanconfig"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const runningConfigCommand = "show running-config"
+
+// RunningConfigDomain binds the qualified wired configuration operations of
+// an already-connected switch without opening another session.
+func (s *LanConsole) RunningConfigDomain() lanconfig.Domain {
+	if s == nil {
+		return lanconfig.Domain{Kind: lanconfig.Switch}
+	}
+	return s.state.runningConfigDomain()
+}
+
+func (c *console) runningConfigDomain() lanconfig.Domain {
+	domain := lanconfig.Domain{Kind: lanconfig.Switch}
+	if c.device == nil || len(c.runningConfigReads()) == 0 {
+		return domain
+	}
+	// The typed switch projection contains no credential fields or native
+	// config blobs. Only this projection is eligible for sanitized display.
+	domain.Show = func(ctx context.Context) (string, error) {
+		config, err := c.readRunningConfig(ctx, c.runningConfigReads())
+		if err != nil {
+			return "", safeConfigCopyError(err, "could not read switch configuration")
+		}
+		var body strings.Builder
+		if err := config.show(&body, "", ""); err != nil {
+			return "", err
+		}
+		return strings.TrimSuffix(body.String(), "end\n"), nil
+	}
+	if c.device.ConfigDisplayOnly {
+		return domain
+	}
+	domain.Export = func(ctx context.Context) (string, bool, error) {
+		body, err := domain.Show(readsnapshot.Bypass(ctx))
+		return body, false, err
+	}
+	domain.Preview = func(ctx context.Context, contents string) (lanconfig.Plan, error) {
+		var report strings.Builder
+		plan, err := c.previewConfigCopy(ctx, &report, contents, true, true)
+		plan.Report = report.String()
+		return plan, err
+	}
+	return domain
+}
 
 type configurationView struct {
 	globals           []string
@@ -85,8 +130,12 @@ func (c *console) runningConfigReads() []runningConfigRead {
 		lagMembership = runningConfigSource("link aggregation membership", s.ConfiguredLAG, switches.LAGMembershipReader.ConfiguredLAGs, (*configurationView).addLAGMembership)
 	}
 	webFixed := c.device.FirmwareLimitations&switches.FirmwareWebIdleTimeout != 0
+	system, ntp, syslog, definitions := s.SystemInfoRead, s.NTPRead, s.SyslogRead, s.VLANDefinitionRead
+	if s.RunningConfigRead != nil {
+		system, ntp, syslog, definitions = nil, nil, nil, nil
+	}
 	reads := []runningConfigRead{
-		runningConfigSource("system settings", s.SystemInfoRead, switches.SystemInfoReader.SystemInfo, (*configurationView).addSystem),
+		runningConfigSource("system settings", system, switches.SystemInfoReader.SystemInfo, (*configurationView).addSystem),
 		runningConfigSource("web management", s.ManagementWebRead, switches.ManagementWebReader.ManagementWeb, func(v *configurationView, cfg switches.ManagementWeb) {
 			v.addManagementWeb(cfg, webFixed)
 		}),
@@ -95,8 +144,8 @@ func (c *console) runningConfigReads() []runningConfigRead {
 		runningConfigSource("trunk VLANs", s.TrunkVLANRead, switches.TrunkVLANReader.TrunkVLANs, (*configurationView).addTrunkVLANs),
 		lagMembership,
 		runningConfigSource("LLDP configuration", s.LLDPRead, switches.LLDPConfigReader.LLDPConfig, (*configurationView).addLLDP),
-		runningConfigSource("time servers", s.NTPRead, switches.NTPReader.NTP, (*configurationView).addNTP),
-		runningConfigSource("remote logging", s.SyslogRead, switches.SyslogReader.Syslog, func(view *configurationView, cfg switches.SyslogConfig) {
+		runningConfigSource("time servers", ntp, switches.NTPReader.NTP, (*configurationView).addNTP),
+		runningConfigSource("remote logging", syslog, switches.SyslogReader.Syslog, func(view *configurationView, cfg switches.SyslogConfig) {
 			view.addSyslog(cfg, s.SyslogWrite != nil)
 		}),
 		runningConfigSource("monitor sessions", s.MirroringRead, switches.PortMirroringReader.PortMirroring, (*configurationView).addMirroring),
@@ -109,21 +158,44 @@ func (c *console) runningConfigReads() []runningConfigRead {
 		reads = append(reads, runningConfigSource("VLAN and port inventory", s.Inventory, switches.InventoryReader.Inventory,
 			(*configurationView).addInventory))
 	} else {
-		reads = append(reads,
-			runningConfigSource("VLANs", s.VLAN, switches.VLANReader.VLANs, func(c *configurationView, vlans []switches.VLAN) { c.vlans = vlans }),
-			runningConfigSource("physical interface settings", s.Status, switches.StatusReader.PortStatus, (*configurationView).addPorts))
+		reads = append(reads, runningConfigSource("VLANs", s.VLAN, switches.VLANReader.VLANs, func(c *configurationView, vlans []switches.VLAN) { c.vlans = vlans }))
+		if !s.StatusOperationalOnly {
+			reads = append(reads, runningConfigSource("physical interface settings", s.Status, switches.StatusReader.PortStatus, (*configurationView).addPorts))
+		}
 	}
 	reads = append(reads, runningConfigSource("interface descriptions", s.InterfaceDescRead,
 		switches.InterfaceDescriptionReader.InterfaceDescriptions, (*configurationView).addPorts))
+	reads = append(reads, runningConfigSource("configured VLAN names", definitions,
+		switches.VLANDefinitionReader.VLANDefinitions, (*configurationView).addVLANDefinitions),
+		runningConfigSource("running settings", s.RunningConfigRead, switches.RunningConfigReader.RunningConfigSettings, func(c *configurationView, cfg switches.RunningConfigSettings) {
+			c.addSystem(cfg.System)
+			c.addNTP(cfg.NTP)
+			c.addSyslog(cfg.Syslog, s.SyslogWrite != nil)
+			c.addVLANDefinitions(cfg.VLANs)
+		}))
 	return slices.DeleteFunc(reads, func(read runningConfigRead) bool { return read == nil })
+}
+
+func (c *configurationView) addVLANDefinitions(rows []switches.VLANDefinition) {
+	for _, row := range rows {
+		i := slices.IndexFunc(c.vlans, func(v switches.VLAN) bool { return v.ID == row.ID })
+		if i < 0 {
+			c.vlans = append(c.vlans, switches.VLAN{ID: row.ID, Name: row.Name})
+		} else {
+			c.vlans[i].Name = row.Name
+		}
+	}
 }
 
 func (c *console) readRunningConfig(ctx context.Context, reads []runningConfigRead) (configurationView, error) {
 	var config configurationView
+	attempt := readsnapshot.Ensure(ctx)
 	err := c.retryExpiredRead(ctx, func() error {
+		readCtx := attempt
+		attempt = readsnapshot.Refresh(ctx)
 		config = configurationView{ports: map[string]switches.Interface{}}
 		for _, read := range reads {
-			if err := read(ctx, &config); err != nil {
+			if err := read(readCtx, &config); err != nil {
 				return err
 			}
 		}

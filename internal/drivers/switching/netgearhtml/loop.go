@@ -10,7 +10,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -87,7 +87,7 @@ func (d *device) readKeepAlive(ctx context.Context) (*goquery.Selection, keepAli
 	if d.identity.Boot != keepAliveBoot {
 		return nil, keepAliveGlobals{}, switches.ErrUnsupported
 	}
-	page, err := d.page(ctx, keepAlivePath, loginPath, nil)
+	page, err := d.page(ctx, "Read loop detection", keepAlivePath, loginPath, nil)
 	if err != nil {
 		return nil, keepAliveGlobals{}, err
 	}
@@ -185,7 +185,7 @@ func (d *device) MutateLoopDetection(ctx context.Context, intent switches.LoopDe
 	if err := ctx.Err(); err != nil {
 		return switches.Result{}, err
 	}
-	reply, err := d.page(ctx, keepAlivePath+"/a1", keepAlivePath, values)
+	reply, err := d.postChange(ctx, "Apply loop detection", keepAlivePath+"/a1", keepAlivePath, values)
 	if err != nil || !xuiAck(reply, keepAlivePath) {
 		return switches.Result{}, fmt.Errorf("%w: NETGEAR Keep Alive Apply was not acknowledged", switches.ErrApplyUncertain)
 	}
@@ -230,14 +230,14 @@ func keepAliveApply(form *goquery.Selection, globals keepAliveGlobals) (url.Valu
 }
 
 func (d *device) checkKeepAliveGuard(ctx context.Context, ports [physicalPorts]keepAlivePort) error {
-	lags, err := d.LinkAggregation(ctx)
+	lags, err := d.liveLAGGroups(ctx)
 	if err != nil {
 		return err
 	}
 	if len(lags) != 0 {
 		return fmt.Errorf("%w: NETGEAR Keep Alive requires standalone interfaces", switches.ErrConflict)
 	}
-	status, err := d.portStatusRows(ctx)
+	status, err := d.loadPortStatusRows(ctx)
 	if err != nil {
 		return err
 	}

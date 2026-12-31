@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestGS308TManagementWebReadAndMutate(t *testing.T) {

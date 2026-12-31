@@ -1,4 +1,4 @@
-// Package switchcli implements the switchctl command and interactive console.
+// Package switchcli implements the lanctl command and interactive console.
 package switchcli
 
 import (
@@ -16,28 +16,28 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const connectUsage = "usage: connect HOST [USERNAME]"
 
-// Main runs switchctl using the process arguments and standard streams.
+// Main runs lanctl using the process arguments and standard streams.
 func Main(version string) {
 	if err := runWithVersion(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, version); err != nil {
 		if !errors.Is(err, errAPIReported) {
-			fmt.Fprintln(os.Stderr, "switchctl:", err)
+			fmt.Fprintln(os.Stderr, "lanctl:", err)
 		}
 		os.Exit(1)
 	}
 }
 
 func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut io.Writer, version string) (err error) {
-	ctx, args, finish, err := debuglog.Start(ctx, args, "switchctl", errOut)
+	ctx, args, finish, err := debuglog.Start(ctx, args, "lanctl", errOut)
 	if err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 		switch args[0] {
 		case "devices":
 			if len(args) != 1 {
-				return errors.New("usage: switchctl devices")
+				return errors.New("usage: lanctl devices")
 			}
 			return inventory.List(out)
 		case "api":
@@ -60,9 +60,9 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 			args = args[1:]
 		}
 	}
-	flags := flag.NewFlagSet("switchctl", flag.ContinueOnError)
+	flags := flag.NewFlagSet("lanctl", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	showVersion := flags.Bool("version", false, "print the switchctl version and exit")
+	showVersion := flags.Bool("version", false, "print the lanctl version and exit")
 	allowHTTP := flags.Bool("allow-http", false, "force plain HTTP for bare switch hosts")
 	verifiedOnly := flags.Bool("verified-only", false, "exclude draft profiles and local replay")
 	editingMode := flags.String("editing-mode", "auto", "interactive editing mode: auto, emacs, or vi")
@@ -70,33 +70,33 @@ func runWithVersion(ctx context.Context, args []string, in *os.File, out, errOut
 	flags.Bool("apply", false, "") // Legacy shell flag; commit now authorizes the write.
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, `Program:
-  switchctl --version
-  switchctl devices
-  Put --debug LEVEL (1–3) before the command to enable network logging.
+  lanctl --version
+  lanctl devices
+  Put --debug LEVEL (1–4) before the command to enable network logging.
   Add --debug-output stderr|DIRECTORY to override the default log directory.
 
 Interactive shell:
-  switchctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE]
-  switchctl [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE] connect HOST [USERNAME]
+  lanctl [shell] [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE]
+  lanctl [--allow-http] [--verified-only] [--editing-mode MODE] [--output MODE] connect HOST [USERNAME]
   Editing modes are auto (from $EDITOR), emacs, and vi.
   Use --output simple for classic tables; terminal tables default to pretty.
 
 One-shot command:
-  switchctl command [--dry-run] [--output MODE] --host HOST COMMAND
+  lanctl command [--dry-run] [--output MODE] --host HOST COMMAND
   Place one-shot options before COMMAND. Tables default to simple.
-  See switchctl command --help.
+  See lanctl command --help.
 
 Automation API:
-  switchctl api openapi
-  switchctl api session --host HOST [CONNECTION OPTIONS]
-  switchctl api METHOD /RESOURCE --host HOST [API OPTIONS]
-  Put all API request options after METHOD /RESOURCE. See switchctl api --help.
+  lanctl api openapi
+  lanctl api session --host HOST [CONNECTION OPTIONS]
+  lanctl api METHOD /RESOURCE --host HOST [API OPTIONS]
+  Put all API request options after METHOD /RESOURCE. See lanctl api --help.
   The offline OpenAPI contract describes paths, JSON schemas, and process arguments.
 
 HOST can also be a configured device alias. Bare hosts detect HTTP or HTTPS.
 Use an explicit http:// or https:// URL to force the scheme.
 OpenWrt DSA uses ssh://[USER@]HOST[:PORT][/BRIDGE] and SSH keys.
-Set SWITCHCTL_USERNAME for a default login and SWITCHCTL_PASSWORD for web authentication.
+Set LANCONTROL_USERNAME for a default login and LANCONTROL_PASSWORD for web authentication.
 JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 	}
 	if err := flags.Parse(args); err != nil {
@@ -106,7 +106,7 @@ JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 		return err
 	}
 	if *showVersion {
-		_, err := fmt.Fprintln(out, "switchctl", version)
+		_, err := fmt.Fprintln(out, "lanctl", version)
 		return err
 	}
 
@@ -139,7 +139,7 @@ JetStream local replay uses jetstream-fixture:///absolute/directory.`)
 		verifiedOnly: *verifiedOnly,
 	}
 	defer c.disconnect()
-	c.editor, err = shellio.Open(in, out, errOut, "switchctl", vi, c.complete)
+	c.editor, err = shellio.Open(in, out, errOut, "lanctl", vi, c.complete)
 	if err != nil {
 		return err
 	}
@@ -168,6 +168,7 @@ type console struct {
 	credentials   switches.Credentials
 	promptHost    string
 	promptUser    string
+	hidePanelHost bool
 	configuring   bool
 	liveConfig    bool
 	liveLogical   bool
@@ -287,36 +288,45 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 		}
 		c.disconnect()
 	}
-	target, err := inventory.Resolve(args[0])
-	if err != nil {
-		return err
-	}
-	var loginUsername, loginPassword string
 	var explicitUsername string
 	if len(args) == 2 {
 		explicitUsername = args[1]
 	}
+	_, _, err := c.openTarget(ctx, args[0], explicitUsername, len(args) == 2, false)
+	return err
+}
+
+// openTarget shares inventory credential resolution between the standalone
+// console and lanctl, which handles SSH capability qualification itself.
+func (c *console) openTarget(ctx context.Context, name, explicitUsername string, userExplicit, lan bool) (string, string, error) {
+	target, err := inventory.Resolve(name)
+	if err != nil {
+		return "", "", err
+	}
+	var loginUsername, loginPassword string
 	host, sshUsername := target.Endpoint(explicitUsername)
 	configuredUsername := sshUsername
-	if configuredUsername == "" && len(args) == 1 {
+	if configuredUsername == "" && !userExplicit {
 		configuredUsername = usernameFromEnvironment(host)
 	}
 	options := switching.Options{
-		AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: true,
-		Vendor: target.Vendor, Model: target.Model,
+		AllowHTTP: c.allowHTTP, VerifiedOnly: c.verifiedOnly, CacheDiscovery: !lan,
+	}
+	if !lan {
+		options.Vendor, options.Model = target.Vendor, target.Model
 	}
 	options.OpenWrtSSH = func(bool) (string, string, error) {
 		return sshUsername, "", nil
 	}
-	device, err := switching.Open(ctx, host, options, func(usernameRequired bool) (string, string, error) {
+	credentials := func(usernameRequired bool) (string, string, error) {
 		username := configuredUsername
-		if usernameRequired && username == "" && len(args) == 1 {
-			if !term.IsTerminal(int(c.stdin.Fd())) {
+		if usernameRequired && username == "" && !userExplicit {
+			if c.stdin == nil || !shellio.IsTerminal(c.stdin) {
 				return "", "", errors.New("provide a username when running without a terminal")
 			}
 			var line string
 			var err error
-			if c.editor != nil {
+			if lan || c.editor != nil {
 				line, err = shellio.ReadPrompt(ctx, c.stdin, c.out, "Username: ", false)
 			} else {
 				line, err = c.readLine(ctx, "Username: ")
@@ -346,22 +356,39 @@ func (c *console) openDevice(ctx context.Context, args []string) error {
 			loginPassword = password
 		}
 		return username, password, err
-	})
-	if err != nil {
-		return err
 	}
-	c.device = device
+	var device *switches.Connection
+	if lan {
+		var sshTarget string
+		device, sshTarget, err = switching.Discover(ctx, host, options, credentials)
+		if sshTarget != "" && err == nil {
+			if switching.IsSSH(host) {
+				sshUsername = configuredUsername
+			}
+			return sshTarget, sshUsername, nil
+		}
+	} else {
+		device, err = switching.Open(ctx, host, options, credentials)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	c.bindDevice(device, host, loginUsername)
 	if _, ok := device.Session.(switches.SessionRenewal); ok {
 		c.credentials = func(bool) (string, string, error) {
 			return loginUsername, loginPassword, nil
 		}
 	}
+	return "", "", nil
+}
+
+func (c *console) bindDevice(device *switches.Connection, host, loginUsername string) {
+	c.device = device
 	c.promptHost = promptHost(host)
 	c.promptUser = loginUsername
 	if device.LoginUsername != "" {
 		c.promptUser = device.LoginUsername
 	}
-	return nil
 }
 
 func usernameFromEnvironment(target string) string {
@@ -371,16 +398,15 @@ func usernameFromEnvironment(target string) string {
 			return ""
 		}
 	}
-	return strings.TrimSpace(os.Getenv("SWITCHCTL_USERNAME"))
+	return strings.TrimSpace(os.Getenv("LANCONTROL_USERNAME"))
 }
 
 func (c *console) password(ctx context.Context) (string, error) {
-	if password := os.Getenv("SWITCHCTL_PASSWORD"); password != "" {
+	if password := os.Getenv("LANCONTROL_PASSWORD"); password != "" {
 		return password, nil
 	}
-	fd := int(c.stdin.Fd())
-	if !term.IsTerminal(fd) {
-		return "", errors.New("inject SWITCHCTL_PASSWORD when running without a terminal")
+	if c.stdin == nil || !shellio.IsTerminal(c.stdin) {
+		return "", errors.New("inject LANCONTROL_PASSWORD when running without a terminal")
 	}
 	password, readErr := shellio.ReadPrompt(ctx, c.stdin, c.out, "Switch password: ", true)
 	if readErr != nil {
@@ -462,7 +488,7 @@ func (c *console) execute(ctx context.Context, words []string) error {
 		for _, entry := range group.commands {
 			if command == entry.name || command == entry.alias {
 				if entry.run == nil {
-					return c.unsupported(command)
+					return c.unsupported(entry.capabilityLabel())
 				}
 				return entry.run(ctx)
 			}

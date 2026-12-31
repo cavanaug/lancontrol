@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func nativePersonalEncryption(security wireless.Security) string {
@@ -41,7 +41,7 @@ func nativeWLANInstance(name string, section mutationOptions, config map[string]
 	instance.network = networks[0]
 	options, valid := stationValues(section[".option_names"])
 	if !valid {
-		return wlanInstance{}, wireless.Unavailable("OpenWrt did not identify the WLAN's configured options")
+		return wlanInstance{}, wireless.OperationFailed("OpenWrt did not identify the WLAN's configured options")
 	}
 	for option := range section {
 		options = append(options, option)
@@ -67,7 +67,7 @@ func nativeWLANInstance(name string, section mutationOptions, config map[string]
 	return instance, nil
 }
 
-func (d *Device) planNativeWLAN(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline) (wlanCandidate, error) {
+func (d *Device) planNativeWLAN(ctx context.Context, req wireless.Mutation, ssid string, baseline wlanBaseline, restore bool) (wlanCandidate, error) {
 	current := make(map[string]wlanInstance)
 	for name, section := range baseline.config.Wireless {
 		if section.value(".type") != "wifi-iface" || section.value("ssid") != ssid {
@@ -94,7 +94,7 @@ func (d *Device) planNativeWLAN(ctx context.Context, req wireless.Mutation, ssid
 		change: wireless.Change{Resource: "wlan", Steps: []string{}},
 	}
 	if req.WLAN != nil {
-		if err := d.planNativeWLANUpdate(ctx, &candidate, *req.WLAN); err != nil {
+		if err := d.planNativeWLANUpdate(ctx, &candidate, *req.WLAN, restore); err != nil {
 			return wlanCandidate{}, err
 		}
 	}
@@ -102,7 +102,7 @@ func (d *Device) planNativeWLAN(ctx context.Context, req wireless.Mutation, ssid
 	return candidate, nil
 }
 
-func (d *Device) planNativeWLANUpdate(ctx context.Context, candidate *wlanCandidate, request wireless.WLAN) error {
+func (d *Device) planNativeWLANUpdate(ctx context.Context, candidate *wlanCandidate, request wireless.WLAN, restore bool) error {
 	if len(request.Credentials) > 1 {
 		return wireless.Unsupported("multiple credentials are outside the qualified native WLAN write scope")
 	}
@@ -129,8 +129,15 @@ func (d *Device) planNativeWLANUpdate(ctx context.Context, candidate *wlanCandid
 		if len(request.Credentials) != 0 {
 			desired.key = request.Credentials[0].Passphrase
 		}
-		if vid != nil && *vid != configuredNativeVLAN(candidate.config.Network, prior.network) {
-			attachment, err := d.resolveVLAN(ctx, candidate.config.Network, "", *vid)
+		// Restore promises a numeric VLAN even when it preserves the UCI
+		// network. Pin that exact attachment without selecting an alias.
+		sameVLAN := vid != nil && *vid == configuredNativeVLAN(candidate.config.Network, prior.network)
+		if vid != nil && (restore || !sameVLAN) {
+			network := ""
+			if sameVLAN {
+				network = prior.network
+			}
+			attachment, err := d.resolveVLAN(ctx, candidate.config.Network, network, *vid)
 			if err != nil {
 				return err
 			}

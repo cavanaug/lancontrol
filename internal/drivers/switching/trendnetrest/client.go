@@ -16,8 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -34,6 +35,7 @@ type device struct {
 
 	mu                  sync.RWMutex
 	token               string
+	reads               readsnapshot.Cache
 	writeUI             bool
 	trafficCounters     bool
 	layer2DraftWrites   bool
@@ -461,6 +463,7 @@ func (d *device) checkLayout(ctx context.Context) error {
 func (d *device) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.reads.Invalidate()
 	defer d.client.CloseIdleConnections()
 	if d.token != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -490,8 +493,13 @@ func (d *device) RenewSession(ctx context.Context, credentials switches.Credenti
 	}
 	// Bound services keep the original device. Its HTTP client can use the
 	// new bearer token without replacing the transport or logging it out.
-	d.token, fresh.token = fresh.token, ""
+	d.adoptSessionLocked(fresh)
 	return nil
+}
+
+func (d *device) adoptSessionLocked(fresh *device) {
+	d.token, fresh.token = fresh.token, ""
+	d.reads.Invalidate()
 }
 
 func (d *device) get(ctx context.Context, path string, out any) error {
@@ -509,6 +517,9 @@ func (d *device) get(ctx context.Context, path string, out any) error {
 }
 
 func (d *device) rest(ctx context.Context, method, path, token string, body []byte, out any) error {
+	if method != http.MethodGet && path != "/api/system/login" && path != "/api/system/logout" {
+		defer d.reads.Invalidate("switch-state")
+	}
 	data, err := d.request(ctx, method, path, token, body, maxBody)
 	if err != nil {
 		return err
@@ -550,7 +561,7 @@ func (d *device) request(ctx context.Context, method, path, token string, body [
 		// The browser passes JSON.stringify output as a string request body.
 		req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 	}
-	res, err := d.client.Do(req)
+	res, err := webmgmt.Do(d.client, req, requestDescription(method, req.URL.Path))
 	if err != nil {
 		return nil, fmt.Errorf("TRENDnet %s: %w", path, err)
 	}

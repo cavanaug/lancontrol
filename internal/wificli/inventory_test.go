@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestCLIResolvesInventoryTargets(t *testing.T) {

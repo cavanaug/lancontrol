@@ -1,5 +1,5 @@
 // Package switchclient provides the vendor-neutral inventory and change interface
-// used by switchctl automation.
+// used by lanctl automation.
 package switchclient
 
 import (
@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	model "github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	model "github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var (
@@ -90,10 +91,18 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{connection: connection}, nil
+	return BindConnection(connection), nil
 }
 
+// BindConnection uses the same typed resources on an already qualified device.
+func BindConnection(connection *model.Connection) *Client { return &Client{connection: connection} }
+
 func (c *Client) Close() { c.connection.Close() }
+
+// FirmwareLacks reports only independently confirmed profile limitations.
+func (c *Client) FirmwareLacks(feature model.FirmwareFeature) bool {
+	return c.connection.FirmwareLimitations&feature != 0
+}
 
 func (c *Client) Device() Device {
 	id := c.connection.Identity()
@@ -115,6 +124,9 @@ func (c *Client) SNMPConfig(ctx context.Context) (model.SNMPConfig, error) {
 }
 
 func (c *Client) Syslog(ctx context.Context) (model.SyslogConfig, error) {
+	if err := c.connection.SyslogCapabilityError; err != nil {
+		return model.SyslogConfig{}, err
+	}
 	return readService(ctx, c.connection.SyslogRead, model.SyslogReader.Syslog)
 }
 
@@ -168,6 +180,8 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 	// Optional capabilities are advertised only when present, so profiles
 	// unaffected by the addition keep their existing snapshot shape.
 	for key, available := range map[string]bool{
+		"vlan_definitions":         s.VLANDefinitionRead != nil || s.VLAN != nil,
+		"access_vlan_write":        s.AccessVLANChangeSet != nil,
 		"boot_firmware":            s.FirmwareBootRead != nil,
 		"boot_firmware_write":      s.FirmwareBootWrite != nil,
 		"firmware_upgrade":         s.FirmwareUpgrade != nil,
@@ -258,6 +272,7 @@ func (c *Client) Capabilities() (map[string]bool, error) {
 }
 
 func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
+	ctx = readsnapshot.Ensure(ctx)
 	capabilities, err := c.Capabilities()
 	if err != nil {
 		return Snapshot{}, err
@@ -293,7 +308,7 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 func (c *Client) VLANs(ctx context.Context) ([]VLAN, error) {
 	s := c.connection.Services
 	if s.VLAN == nil {
-		return nil, ErrUnsupported
+		return nil, model.MissingCapability("VLAN inventory")
 	}
 	vlans, err := s.VLAN.VLANs(ctx)
 	if err != nil {
@@ -306,9 +321,26 @@ func (c *Client) VLANs(ctx context.Context) ([]VLAN, error) {
 	return nonNil(vlans), nil
 }
 
+func (c *Client) VLANDefinitions(ctx context.Context) ([]model.VLANDefinition, error) {
+	if service := c.connection.VLANDefinitionRead; service != nil {
+		rows, err := service.VLANDefinitions(ctx)
+		return nonNil(rows), err
+	}
+	vlans, err := c.VLANs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]model.VLANDefinition, 0, len(vlans))
+	for _, row := range vlans {
+		rows = append(rows, model.VLANDefinition{ID: row.ID, Name: row.Name})
+	}
+	return rows, nil
+}
+
 // InterfaceDetails includes description-capable interfaces outside the
 // port VLAN inventory used by Interfaces and Snapshot.
 func (c *Client) InterfaceDetails(ctx context.Context) ([]Interface, error) {
+	ctx = readsnapshot.Ensure(ctx)
 	s := c.connection.Services
 	var interfaces []Interface
 	if s.PortVLAN != nil {
@@ -357,7 +389,7 @@ func (c *Client) InterfaceDetails(ctx context.Context) ([]Interface, error) {
 func (c *Client) Interfaces(ctx context.Context) ([]Interface, error) {
 	s := c.connection.Services
 	if s.PortVLAN == nil {
-		return nil, ErrUnsupported
+		return nil, model.MissingCapability("interface VLAN inventory")
 	}
 	if s.Inventory != nil {
 		inventory, err := s.Inventory.Inventory(ctx)
@@ -387,7 +419,7 @@ func (c *Client) Interfaces(ctx context.Context) ([]Interface, error) {
 func (c *Client) LAGs(ctx context.Context) ([]LAG, error) {
 	reader := c.connection.LAG
 	if reader == nil {
-		return nil, ErrUnsupported
+		return nil, model.MissingCapability("LAG inventory")
 	}
 	groups, err := reader.LinkAggregation(ctx)
 	if err != nil {
@@ -403,6 +435,8 @@ func (c *Client) LAGs(ctx context.Context) ([]LAG, error) {
 func (c *Client) ManagementIPv4(ctx context.Context) (ManagementIPv4, error) {
 	reader := c.connection.ManagementIPv4Read
 	if reader == nil {
+		// Some drivers intentionally leave this reader unbound on IPv6
+		// sessions because they cannot identify the relevant IPv4 interface.
 		return ManagementIPv4{}, ErrUnsupported
 	}
 	return reader.ManagementIPv4(ctx)

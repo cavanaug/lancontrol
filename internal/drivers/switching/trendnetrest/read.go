@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type nativeVLAN struct {
@@ -32,40 +33,70 @@ func (d *device) nativeVLANs(ctx context.Context) ([]nativeVLAN, error) {
 	return reply.VLANs, nil
 }
 
-func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
+type vlanReadMetadata struct {
+	forbidden []string
+	advertise *bool
+}
+
+type vlanTableView struct {
+	vlans    []switches.VLAN
+	metadata map[int]vlanReadMetadata
+}
+
+var vlanTableKey = readsnapshot.NewKey[vlanTableView]("rest-vlan-table", "switch-state")
+
+func (d *device) readVLANTable(ctx context.Context) (vlanTableView, error) {
+	return readsnapshot.Get(ctx, &d.reads, vlanTableKey, 0, d.loadVLANTable)
+}
+
+func (d *device) loadVLANTable(ctx context.Context) (vlanTableView, error) {
 	rows, err := d.nativeVLANs(ctx)
 	if err != nil {
-		return nil, err
+		return vlanTableView{}, err
 	}
 	return d.profile.decodeVLANs(rows)
 }
 
-func (p portLayout) decodeVLANs(rows []nativeVLAN) ([]switches.VLAN, error) {
+func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
+	view, err := d.readVLANTable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows := slices.Clone(view.vlans)
+	for i := range rows {
+		rows[i].Tagged = slices.Clone(rows[i].Tagged)
+		rows[i].Untagged = slices.Clone(rows[i].Untagged)
+	}
+	return rows, nil
+}
+
+func (p portLayout) decodeVLANs(rows []nativeVLAN) (vlanTableView, error) {
 	if len(rows) == 0 {
-		return nil, errors.New("TRENDnet returned no VLAN rows")
+		return vlanTableView{}, errors.New("TRENDnet returned no VLAN rows")
 	}
 	vlans := make([]switches.VLAN, 0, len(rows))
-	seenVLAN := make(map[int]bool, len(rows))
+	metadata := make(map[int]vlanReadMetadata, len(rows))
 	for _, row := range rows {
-		if !validVLAN(row.ID) || seenVLAN[row.ID] || row.Name == nil ||
+		_, seen := metadata[row.ID]
+		if !validVLAN(row.ID) || seen || row.Name == nil ||
 			row.Tagged == nil || row.Untagged == nil || row.Forbidden == nil {
-			return nil, errors.New("TRENDnet returned an invalid or duplicate VLAN row")
+			return vlanTableView{}, errors.New("TRENDnet returned an invalid or duplicate VLAN row")
 		}
-		seenVLAN[row.ID] = true
 		seenMember := p.portSet()
 		tagged, errTagged := p.vlanMembers(*row.Tagged, seenMember)
 		untagged, errUntagged := p.vlanMembers(*row.Untagged, seenMember)
-		_, errForbidden := p.vlanMembers(*row.Forbidden, seenMember)
+		forbidden, errForbidden := p.vlanMembers(*row.Forbidden, seenMember)
 		if errTagged != nil || errUntagged != nil || errForbidden != nil {
-			return nil, fmt.Errorf("TRENDnet returned invalid membership for VLAN %d", row.ID)
+			return vlanTableView{}, fmt.Errorf("TRENDnet returned invalid membership for VLAN %d", row.ID)
 		}
 		vlans = append(vlans, switches.VLAN{ID: row.ID, Name: *row.Name, Tagged: tagged, Untagged: untagged})
+		metadata[row.ID] = vlanReadMetadata{forbidden: forbidden, advertise: row.Advertise}
 	}
-	if !seenVLAN[1] {
-		return nil, errors.New("TRENDnet VLAN table is missing default VLAN 1")
+	if _, seen := metadata[1]; !seen {
+		return vlanTableView{}, errors.New("TRENDnet VLAN table is missing default VLAN 1")
 	}
 	slices.SortFunc(vlans, func(a, b switches.VLAN) int { return a.ID - b.ID })
-	return vlans, nil
+	return vlanTableView{vlans: vlans, metadata: metadata}, nil
 }
 
 func validVLAN(id int) bool { return id >= 1 && id <= 4094 }
@@ -168,12 +199,62 @@ func (d *device) nativePorts(ctx context.Context) ([]nativePort, error) {
 	return reply.Ports, nil
 }
 
+type portTableView struct {
+	physical       []port
+	physicalErr    error
+	accessRows     []nativePort // Typed non-secret fields for access classification only.
+	descriptions   []switches.PortStatus
+	descriptionErr error
+	bpdu           []switches.BPDUPassthroughPort
+	bpduErr        error
+}
+
+var portTableKey = readsnapshot.NewKey[portTableView]("rest-port-table", "switch-state")
+
+func (d *device) readPortTable(ctx context.Context) (portTableView, error) {
+	return readsnapshot.Get(ctx, &d.reads, portTableKey, 0, func(ctx context.Context) (portTableView, error) {
+		rows, err := d.nativePorts(ctx)
+		if err != nil {
+			return portTableView{}, err
+		}
+		var view portTableView
+		view.physical, view.physicalErr = d.profile.decodePorts(rows)
+		if view.physicalErr == nil && d.supportsAccessVLAN() {
+			view.accessRows = rows
+		}
+		if d.writeUI && d.profile.logicalDescriptions {
+			view.descriptionErr = view.physicalErr
+			if view.descriptionErr == nil {
+				view.descriptions, view.descriptionErr = d.profile.decodeInterfaceDescriptions(rows, view.physical)
+			}
+		}
+		if d.writeUI && d.profile.is7124Stock() {
+			view.bpdu, view.bpduErr = d.profile.decodeBPDUPassthrough(rows)
+		}
+		return view, nil
+	})
+}
+
 func (d *device) ports(ctx context.Context) ([]port, error) {
-	rows, err := d.nativePorts(ctx)
+	view, err := d.readPortTable(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return d.profile.decodePorts(rows)
+	return view.physical, view.physicalErr
+}
+
+func cloneReadField[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	return new(*value)
+}
+
+func clonePortStatus(row switches.PortStatus) switches.PortStatus {
+	row.Enabled = cloneReadField(row.Enabled)
+	row.LinkUp = cloneReadField(row.LinkUp)
+	row.Description = cloneReadField(row.Description)
+	return row
 }
 
 func (p portLayout) decodePorts(rows []nativePort) ([]port, error) {
@@ -229,7 +310,9 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 	}
 	rows := make([]switches.PortVLAN, 0, len(ports))
 	for _, port := range ports {
-		rows = append(rows, port.vlan)
+		row := port.vlan
+		row.Isolated = cloneReadField(row.Isolated)
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -239,14 +322,21 @@ func (d *device) InterfaceDescriptions(ctx context.Context) ([]switches.PortStat
 	if !d.writeUI || !p.logicalDescriptions {
 		return nil, switches.ErrUnsupported
 	}
-	native, err := d.nativePorts(ctx)
+	view, err := d.readPortTable(ctx)
 	if err != nil {
 		return nil, err
 	}
-	physical, err := p.decodePorts(native)
-	if err != nil {
-		return nil, err
+	if view.descriptionErr != nil {
+		return nil, view.descriptionErr
 	}
+	rows := make([]switches.PortStatus, len(view.descriptions))
+	for i, row := range view.descriptions {
+		rows[i] = clonePortStatus(row)
+	}
+	return rows, nil
+}
+
+func (p portLayout) decodeInterfaceDescriptions(native []nativePort, physical []port) ([]switches.PortStatus, error) {
 	if len(native) != p.physicalPorts+p.trunkPorts {
 		return nil, errors.New("TRENDnet description table is missing logical ports")
 	}
@@ -305,7 +395,7 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 	}
 	rows := make([]switches.PortStatus, 0, len(ports))
 	for _, p := range ports {
-		rows = append(rows, p.status)
+		rows = append(rows, clonePortStatus(p.status))
 	}
 	if d.profile.sfpInfo {
 		// Optional reads share a deadline so an unavailable diagnostics page
@@ -384,7 +474,9 @@ func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
 		if !knownVLANs[port.vlan.PVID] {
 			return switches.Inventory{}, fmt.Errorf("TRENDnet inventory is inconsistent: port %s has PVID %d, absent from the VLAN table", port.vlan.Port, port.vlan.PVID)
 		}
-		interfaces = append(interfaces, switches.InterfaceFromPort(port.vlan, port.status))
+		vlan := port.vlan
+		vlan.Isolated = cloneReadField(vlan.Isolated)
+		interfaces = append(interfaces, switches.InterfaceFromPort(vlan, clonePortStatus(port.status)))
 	}
 	inventory := switches.Inventory{VLANs: vlans, Interfaces: interfaces, LAGs: []switches.Aggregate{}}
 	if d.hasStockLayer2Reads() {

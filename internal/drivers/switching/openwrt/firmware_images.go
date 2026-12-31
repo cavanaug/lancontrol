@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d firmwareDevice) FirmwareImages(ctx context.Context, check switches.FirmwareImageCheck) (switches.FirmwareImageInventory, error) {
@@ -50,7 +50,7 @@ func (d firmwareDevice) checkAttendedFirmware(ctx context.Context, boot string) 
 	const script = `command -v owut >/dev/null || { printf 'owut-missing\n'; exit 0; }
 LC_ALL=C TERM=dumb owut check --verbose 2>&1
 printf '\nowut-status %s\n' "$?"`
-	err := d.session.Transfer(ctx, "attended firmware check", boot, script, nil,
+	err := d.session.Transfer(ctx, "Check attended firmware", boot, script, nil,
 		&boundedFirmwareOutput{dst: &report, left: 256 << 10})
 	if err != nil {
 		return firmware.ImageBuild{}, switches.FirmwareNotChecked, err

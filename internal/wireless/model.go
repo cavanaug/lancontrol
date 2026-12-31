@@ -283,8 +283,15 @@ type Failure struct {
 
 func (f *Failure) Error() string { return f.Message }
 
-func Unavailable(message string) error { return &Failure{Code: "unavailable", Message: message} }
+func OperationFailed(message string) error {
+	return &Failure{Code: "operation_failed", Message: message}
+}
 func Unsupported(message string) error { return &Failure{Code: "unsupported", Message: message} }
+
+// NotImplemented reports a Lancontrol capability gap, not a firmware limitation.
+func NotImplemented(operation string) error {
+	return &Failure{Code: "unavailable", Message: "Unavailable: Lancontrol has not implemented " + operation + " for this profile."}
+}
 
 func Conflict(reason, message string) error {
 	return &Failure{Code: "conflict", Message: message, ConflictReason: reason}
@@ -308,6 +315,74 @@ type WLANPassphraseReader interface {
 type RadioReader interface {
 	Radios(context.Context) ([]Radio, error)
 }
+
+// RunningConfig contains only settings loaded by the AP's wireless manager,
+// not pending edits or operational RF samples. Only private readers populate
+// Credentials, which are excluded from JSON.
+type RunningConfig struct {
+	Radios []RunningRadioConfig
+	WLANs  []RunningWLANConfig
+}
+
+type RunningRadioConfig struct {
+	ID          string
+	Band        Band
+	Channel     string // A fixed channel number or "auto".
+	ChannelMode string // PHY mode and width, e.g. HE80.
+	TxPowerDBm  *int
+	Country     string
+	Disabled    bool
+}
+
+type RunningWLANConfig struct {
+	ID                    string // Native BSS configuration identifier, not the SSID or BSSID.
+	SSID                  string
+	RadioID               string
+	Security              Security
+	NativeSecurity        string // Recognized display-only mode without a typed write mapping.
+	Networks              []string
+	VLAN                  *int                // Only when the loaded network binding identifies one VLAN.
+	DefaultVLAN           bool                // Verified native default policy, not a numeric VLAN or an unknown attachment.
+	Credentials           []RunningCredential `json:"-"`
+	CredentialCount       *int
+	CredentialVLANs       []int
+	PPSK                  bool
+	CredentialPolicyKnown bool
+}
+
+type RunningCredential struct {
+	ID         string
+	Passphrase string `json:"-"`
+	VLAN       *int
+}
+
+type RunningConfigReader interface {
+	SupportsRunningConfig() bool
+	RunningConfig(context.Context) (RunningConfig, error)
+}
+
+// RunningConfigSecretsReader exposes loaded keys only through explicit human
+// display and private config-file copy, never through the automation API.
+type RunningConfigSecretsReader interface {
+	RunningConfigWithSecrets(context.Context) (RunningConfig, error)
+}
+
+// RunningWLANConfigSecretsReader privately reads the loaded configuration for
+// one exact SSID. Implementations must scope the native projection before any
+// credential leaves the AP and fail closed rather than read all keys. Returned
+// WLANs include every matching AP BSS and only their referenced radios; callers
+// must keep Credentials in-process or explicitly protect them before output.
+// This is not an automation wire API.
+type RunningWLANConfigSecretsReader interface {
+	SupportsRunningWLANConfigSecrets() bool
+	RunningWLANConfigWithSecrets(ctx context.Context, ssid string) (RunningConfig, error)
+}
+
+// RunningConfigBackupReader exposes loaded keys for private file copy only.
+type RunningConfigBackupReader interface {
+	RunningConfigForBackup(context.Context) (RunningConfig, error)
+}
+
 type RegulatoryReader interface {
 	Regulatory(context.Context) (Regulatory, error)
 }

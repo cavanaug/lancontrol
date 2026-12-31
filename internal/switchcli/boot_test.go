@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 func TestBootSelectionRoutes(t *testing.T) {
@@ -62,7 +62,7 @@ func TestBootSelectionRoutes(t *testing.T) {
 }
 
 func TestConfigurationBootAPIAndConsole(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	fixture.nextConfigSlot = "1"
 	server := httptest.NewServer(fixture)
@@ -86,7 +86,7 @@ func TestConfigurationBootAPIAndConsole(t *testing.T) {
 	}
 	consoleOut.Reset()
 	if err := runCommand(t.Context(), append(connection, "show", "capabilities"), nil, &consoleOut, &consoleOut); err != nil ||
-		!strings.Contains(consoleOut.String(), "boot startup-config {config1:|config2:} (switchctl extension)") {
+		!strings.Contains(consoleOut.String(), "boot startup-config {config1:|config2:} (lanctl extension)") {
 		t.Fatalf("console help: %q, %v", &consoleOut, err)
 	}
 	response, _, err = callAPI(t, "patch", path, "", append(connection, "--data", body, "--apply")...)

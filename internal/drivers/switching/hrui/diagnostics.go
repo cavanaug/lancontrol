@@ -12,7 +12,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func tableRows(page *goquery.Document, columns ...string) (*goquery.Selection, error) {
@@ -276,7 +277,7 @@ func (d *Device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		status.Ports = append(status.Ports, switches.STPPort{
 			Port: port, State: cellText(cells, 1), Role: cellText(cells, 2), PathCost: cellText(cells, 4),
 			Priority: cellText(cells, 5), P2P: cellText(cells, 7), Edge: cellText(cells, 9),
-		})
+		}.WithTopologyKinds(status.Version))
 	}
 	return status, nil
 }
@@ -356,15 +357,11 @@ func (d *Device) igmpGroups(page *goquery.Document) ([]switches.MulticastGroup, 
 }
 
 func (d *Device) LoopDetectionConfig(ctx context.Context) (switches.LoopDetectionConfig, error) {
-	page, err := d.readPage(ctx, loopPath)
+	view, err := d.readLoopView(ctx)
 	if err != nil {
 		return switches.LoopDetectionConfig{}, err
 	}
-	status, err := readLoopSettings(page)
-	if err != nil {
-		return switches.LoopDetectionConfig{}, err
-	}
-	return loopDetectionConfig(status)
+	return loopDetectionConfig(view.status)
 }
 
 func loopDetectionConfig(status switches.LoopStatus) (switches.LoopDetectionConfig, error) {
@@ -396,41 +393,79 @@ func (d *Device) LoopDetectionPorts(ctx context.Context) ([]switches.LoopDetecti
 }
 
 func (d *Device) LoopProtection(ctx context.Context) (switches.LoopStatus, error) {
-	page, err := d.readPage(ctx, loopPath)
+	view, err := d.readLoopView(ctx)
 	if err != nil {
 		return switches.LoopStatus{}, err
 	}
-	return d.parseLoopProtection(page)
+	if view.portsErr != nil {
+		return switches.LoopStatus{}, view.portsErr
+	}
+	status := view.status
+	status.Ports = slices.Clone(status.Ports)
+	return status, nil
 }
 
+type loopView struct {
+	status   switches.LoopStatus
+	portsErr error // A bad operational table does not invalidate global settings.
+}
+
+var loopViewKey = readsnapshot.NewKey[loopView]("hrui.loop", "configuration")
+
+func (d *Device) readLoopView(ctx context.Context) (loopView, error) {
+	return readsnapshot.Get(ctx, &d.snapshots, loopViewKey, 0, func(ctx context.Context) (loopView, error) {
+		page, err := d.readPage(ctx, loopPath)
+		if err != nil {
+			return loopView{}, err
+		}
+		status, err := readLoopSettings(page)
+		if err != nil {
+			return loopView{}, err
+		}
+		ports, portsErr := d.readLoopPorts(page, status.Mode)
+		status.Ports = ports
+		return loopView{status: status, portsErr: portsErr}, nil
+	})
+}
+
+// Mutation preflights parse the live form they are about to submit.
 func (d *Device) parseLoopProtection(page *goquery.Document) (switches.LoopStatus, error) {
 	status, err := readLoopSettings(page)
 	if err != nil {
 		return switches.LoopStatus{}, err
 	}
+	status.Ports, err = d.readLoopPorts(page, status.Mode)
+	if err != nil {
+		return switches.LoopStatus{}, err
+	}
+	return status, nil
+}
+
+func (d *Device) readLoopPorts(page *goquery.Document, mode string) ([]switches.LoopPortStatus, error) {
 	tables := tablesWithColumns(page, "Port", "Loop State", "Loop Status")
-	if tables.Length() == 0 && !strings.EqualFold(status.Mode, "Loop Prevention") {
-		return status, nil
+	if tables.Length() == 0 && !strings.EqualFold(mode, "Loop Prevention") {
+		return nil, nil
 	}
 	if tables.Length() != 1 {
-		return switches.LoopStatus{}, errors.New("unrecognized or ambiguous port loop status table")
+		return nil, errors.New("unrecognized or ambiguous port loop status table")
 	}
 	rows := tables.Find("tr")
 	seen := map[string]bool{}
+	var ports []switches.LoopPortStatus
 	for _, row := range rows.Slice(1, rows.Length()).EachIter() {
 		cells := row.ChildrenFiltered("td")
 		port, ok := d.portLabel(cellText(cells, 0))
 		state := cellText(cells, 2)
 		if cells.Length() != 3 || !ok || strings.HasPrefix(port, "Trunk") || seen[port] || state == "" {
-			return switches.LoopStatus{}, errors.New("invalid or duplicate port loop status row")
+			return nil, errors.New("invalid or duplicate port loop status row")
 		}
 		seen[port] = true
-		status.Ports = append(status.Ports, switches.LoopPortStatus{Port: port, State: state})
+		ports = append(ports, switches.LoopPortStatus{Port: port, State: state})
 	}
 	if len(seen) != d.profile.ports {
-		return switches.LoopStatus{}, errors.New("incomplete physical port loop status table")
+		return nil, errors.New("incomplete physical port loop status table")
 	}
-	return status, nil
+	return ports, nil
 }
 
 func readLoopSettings(page *goquery.Document) (switches.LoopStatus, error) {

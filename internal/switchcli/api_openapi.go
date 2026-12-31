@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/apisession"
-	switchctlschema "github.com/cavanaug/switchctl/schemas/switchctl/v1"
+	"github.com/cavanaug/lancontrol/internal/apisession"
+	switchschema "github.com/cavanaug/lancontrol/schemas/switch/v1"
 )
 
 // apiOperation is the part of a registered route that defines its public contract.
@@ -62,7 +62,7 @@ func apiOpenAPI(operations []apiOperation) ([]byte, error) {
 		}
 		paths[op.Path][method] = operation
 		if canStageSessionRoute(op) {
-			sessionRoute := apisession.Route{Method: op.Method, Path: op.Path, Force: op.WriteResource != "syslog"}
+			sessionRoute := apisession.Route{Method: op.Method, Path: op.Path, Force: op.WriteResource == "vlan" || op.WriteResource == "interface"}
 			if op.IDType == "integer" {
 				sessionRoute.IDPattern = `(?:[1-9][0-9]{0,2}|[1-3][0-9]{3}|40(?:[0-8][0-9]|9[0-4]))`
 			}
@@ -75,7 +75,7 @@ func apiOpenAPI(operations []apiOperation) ([]byte, error) {
 		ids[op.ID] = true
 	}
 	document["paths"] = paths
-	transport := document["x-switchctl-transport"].(apiSchema)
+	transport := document["x-lanctl-transport"].(apiSchema)
 	transport["session"] = apisession.OpenAPI(bundle.components,
 		[]string{"api", "session", "--host", "{host}"},
 		[][]string{{"--username", "{username}"}, {"--allow-http"}, {"--verified-only"}}, sessionRoutes)
@@ -87,7 +87,7 @@ func apiOpenAPI(operations []apiOperation) ([]byte, error) {
 }
 
 func loadAPISchema(name string) (apiSchema, error) {
-	source, err := switchctlschema.Files.ReadFile(name)
+	source, err := switchschema.Files.ReadFile(name)
 	if err != nil {
 		return nil, err
 	}
@@ -235,9 +235,9 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 			}
 			operation["requestBody"] = apiSchema{"required": true, "content": apiJSONContent(body)}
 			if op.ApplyOnly {
-				operation["x-switchctl-required-arguments"] = []string{"--apply"}
+				operation["x-lanctl-required-arguments"] = []string{"--apply"}
 			} else {
-				operation["x-switchctl-required-arguments"] = []string{}
+				operation["x-lanctl-required-arguments"] = []string{}
 			}
 			break
 		}
@@ -250,7 +250,7 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 			if err != nil {
 				return nil, err
 			}
-			operation["x-switchctl-required-arguments"] = []string{"--apply"}
+			operation["x-lanctl-required-arguments"] = []string{"--apply"}
 			break
 		}
 		expectedAction := map[string]string{"POST": "create", "PATCH": "update", "DELETE": "delete"}[op.Method]
@@ -274,12 +274,12 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 		data = apiComponentRef("change")
 		properties := apiSchema{"before": snapshot, "after": snapshot}
 		if op.WriteResource == "management_ipv4" && !op.PreviewOnly {
-			operation["x-switchctl-verification-address"] = apiSchema{
+			operation["x-lanctl-verification-address"] = apiSchema{
 				"flag": "--verify-address", "description": "Optional IPv4 address for readback after enabling DHCP with --apply.",
 			}
 		}
 		if op.PreviewOnly {
-			operation["x-switchctl-preview-only"] = true
+			operation["x-lanctl-preview-only"] = true
 			properties["dry_run"] = apiSchema{"const": true}
 		}
 		data["properties"] = properties
@@ -299,6 +299,7 @@ func (b apiSchemaBundle) operation(op apiOperation) (apiSchema, error) {
 // Result values come from the driver, so some operations report a scoped row
 // or a full configuration rather than the type used for the request body.
 var apiMutationResultShapes = map[string][]string{
+	"access_vlan":        {"access_vlan"},
 	"boot_firmware":      {"boot_firmware"},
 	"boot_configuration": {"boot_configuration"},
 
@@ -491,12 +492,15 @@ func apiOpenAPIEnvelope(key string, payload apiSchema) apiSchema {
 
 var apiOpenAPIFailures = [...]struct{ status, code, description string }{
 	{"400", "invalid_request", "Invalid arguments, path encoding, or request fields."},
+	{"401", "authentication_failed", "The device rejected authentication."},
 	{"404", "not_found", "The resource does not exist."},
 	{"405", "method_not_allowed", "The method is not registered for the requested path."},
 	{"409", "conflict", "A mutation conflicts with running state or a safety check."},
 	{"500", "apply_uncertain", "A write was attempted but the resulting state could not be verified. Reread live state before retrying."},
-	{"501", "unsupported", "The selected switch does not support the operation, requested field, or apply mode."},
-	{"503", "unavailable", "The CLI could not connect to, authenticate with, or read the switch."},
+	{"501", "unavailable", "Lancontrol has not implemented the requested operation for this profile."},
+	{"503", "operation_failed", "The invocation could not connect or complete a required operation, read, or probe."},
+	{"422", "unsupported", "Lancontrol cannot offer the requested operation, fields, or options; firmware absence is not established."},
+	{"424", "fw_unsupported", "The exact stock firmware was confirmed not to support the requested capability."},
 }
 
 func apiErrorResponses() apiSchema {

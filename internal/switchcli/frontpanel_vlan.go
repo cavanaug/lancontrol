@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -76,6 +76,7 @@ func (c *console) frontPanelVLANCommand(all bool) liveCommand {
 			}
 		}
 		view := c.frontPanelDirections(ctx, ports)
+		_ = c.readFrontPanelPoE(ctx, &view)
 		if err := ctx.Err(); err != nil {
 			return vlanPanel{}, err
 		}

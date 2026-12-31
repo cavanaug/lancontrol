@@ -15,7 +15,7 @@ func TestDebugFlagKeepsOfflineOpenAPIJSONClean(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "relative-state")
 	var out, stderr bytes.Buffer
 	cli := CLI{}
-	if status := cli.Run(t.Context(), []string{"--debug=2", "api", "openapi"}, nil, &out, &stderr); status != 0 || !json.Valid(out.Bytes()) {
+	if status := cli.Run(t.Context(), []string{"--debug=4", "api", "openapi"}, nil, &out, &stderr); status != 0 || !json.Valid(out.Bytes()) {
 		t.Fatalf("expected OpenAPI JSON, status %d, stderr %q", status, &stderr)
 	}
 	path := strings.TrimSpace(strings.TrimPrefix(stderr.String(), "Debug log: "))
@@ -28,7 +28,7 @@ func TestDebugFlagKeepsOfflineOpenAPIJSONClean(t *testing.T) {
 	}
 	out.Reset()
 	stderr.Reset()
-	if status := cli.Run(t.Context(), []string{"--debug", "4", "api", "openapi"}, nil, &out, &stderr); status == 0 ||
+	if status := cli.Run(t.Context(), []string{"--debug", "5", "api", "openapi"}, nil, &out, &stderr); status == 0 ||
 		out.Len() != 0 || !strings.Contains(stderr.String(), "--debug requires a level") {
 		t.Fatalf("invalid level: status %d, stdout %q, stderr %q", status, &out, &stderr)
 	}
@@ -37,7 +37,7 @@ func TestDebugFlagKeepsOfflineOpenAPIJSONClean(t *testing.T) {
 func TestDebugOutputWritesPrivateLogInRequestedDirectory(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	dir := filepath.Join(t.TempDir(), "custom logs", "wifictl")
+	dir := filepath.Join(t.TempDir(), "custom logs", "lanctl")
 	var out, stderr bytes.Buffer
 	args := []string{"--debug=2", "--debug-output=" + dir, "api", "openapi"}
 	if status := (CLI{}).Run(t.Context(), args, nil, &out, &stderr); status != 0 || !json.Valid(out.Bytes()) {
@@ -52,7 +52,7 @@ func TestDebugOutputWritesPrivateLogInRequestedDirectory(t *testing.T) {
 		t.Fatalf("log is not private: %v, %v", info, err)
 	}
 	log, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(log), "start program=wifictl command=api level=2") {
+	if err != nil || !strings.Contains(string(log), "start program=lanctl command=api level=2") {
 		t.Fatalf("unexpected custom log: %s, %v", log, err)
 	}
 	if _, err := os.Stat(filepath.Join(state, "lancontrol", "logs")); !os.IsNotExist(err) {

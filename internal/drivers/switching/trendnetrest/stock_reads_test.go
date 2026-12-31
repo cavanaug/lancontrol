@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestMatchedStockLayer2Reads(t *testing.T) {
@@ -270,6 +270,11 @@ func TestStock3524PoEReadsQualifiedHardware(t *testing.T) {
 			if err != nil || len(ports) != 48 || ports[47].Port != "48" || !ports[47].Enabled ||
 				ports[47].OperationalEnabled || ports[47].PowerLimitWatts != 24 {
 				t.Fatalf("PoE ports %v, error %v", ports, err)
+			}
+			for _, port := range ports {
+				if port.Standard != switches.PoE8023at {
+					t.Errorf("PoE port %s standard = %q, want 802.3at", port.Port, port.Standard)
+				}
 			}
 		})
 	}

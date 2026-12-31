@@ -8,41 +8,49 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/display"
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/display"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const connectHelp = "connect HOST [USERNAME] | connect --replay DIRECTORY"
 
 type console struct {
-	cli           CLI
-	out           io.Writer
-	backend       wireless.Backend
-	device        wireless.Device
-	host          string
-	caps          wireless.Capabilities
-	configuring   bool
-	interactive   bool
-	verifiedOnly  bool
-	draft         *wireless.Mutation
-	readKey       func() (string, error)
-	passphrases   wireless.WLANPassphraseReader
-	releases      firmware.OpenWrtReleaseReader
-	releaseNotice shellio.OpenWrtReleaseNotice
+	cli             CLI
+	out             io.Writer
+	stderr          io.Writer
+	backend         wireless.Backend
+	device          wireless.Device
+	mode            operatingMode
+	host            string
+	lanctl          bool
+	caps            wireless.Capabilities
+	configuring     bool
+	editMode        editMode
+	wlanTarget      wlanEditor
+	radioTarget     radioSelection
+	interactive     bool
+	plaintextPrompt func(context.Context) bool
+	verifiedOnly    bool
+	draft           *wireless.Mutation
+	readKey         func() (string, error)
+	passphrases     wireless.WLANPassphraseReader
+	releases        firmware.OpenWrtReleaseReader
+	releaseNotice   shellio.OpenWrtReleaseNotice
 }
 
 func humanStatus(stderr io.Writer, err error) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "wifictl:", humanError(err))
+	fmt.Fprintln(stderr, "lanctl:", humanError(err))
 	return 1
 }
 
@@ -65,7 +73,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 			_, err := fmt.Fprint(out, usage)
 			return err
 		}
-		return invalid("usage: wifictl shell [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]")
+		return invalid("usage: lanctl shell [--verified-only] [--editing-mode MODE] [--output MODE] [connect HOST [USERNAME]]")
 	}
 	outputMode, err := shellio.ParseOutputMode(*output)
 	if err != nil {
@@ -79,10 +87,11 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 	if err != nil {
 		return invalid("editing mode must be auto, emacs, or vi")
 	}
-	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode), verifiedOnly: *verifiedOnly}
+	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode), stderr: stderr, verifiedOnly: *verifiedOnly}
+	s.bindPlaintextConfirmation(in, out)
 	defer s.disconnect()
 	// The editor needs the original terminal file for line editing.
-	editor, err := shellio.Open(in, out, stderr, "wifictl", vi, func(line []rune, cursor int) ([][]rune, int) {
+	editor, err := shellio.Open(in, out, stderr, "lanctl", vi, func(line []rune, cursor int) ([][]rune, int) {
 		return shellio.Complete(inventory.CompleteConnect(s.commands(), line, cursor), line, cursor)
 	})
 	if err != nil {
@@ -96,7 +105,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 			if s.releaseNotice.PrintReady(s.out) {
 				fmt.Fprintln(s.out, firmwareUpgradeHint)
 			}
-			return editor.ReadLine(ctx, s.prompt())
+			return editor.ReadLineFiltered(ctx, s.prompt(), rememberWiFiCommand)
 		}
 		s.readKey = func() (string, error) {
 			return shellio.ReadPrompt(ctx, in.(*os.File), s.out, "WLAN passphrase: ", true)
@@ -147,11 +156,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 		if err == nil && len(words) == 0 {
 			continue
 		}
-		if err == nil && len(words) == 1 && (words[0] == "exit" || words[0] == "quit") {
-			if s.configuring {
-				s.configuring = false
-				continue
-			}
+		if err == nil && !s.configuring && len(words) == 1 && (words[0] == "exit" || words[0] == "quit") {
 			if s.draft == nil {
 				return nil
 			}
@@ -167,7 +172,7 @@ func (c CLI) runShell(ctx context.Context, args []string, in io.Reader, out, std
 			fmt.Fprintln(s.out, "%", humanError(err))
 		}
 	}
-	return wireless.Unavailable("shell canceled")
+	return wireless.OperationFailed("shell canceled")
 }
 
 func splitLine(line string) ([]string, error) {
@@ -178,17 +183,55 @@ func splitLine(line string) ([]string, error) {
 	return words, nil
 }
 
+func rememberWiFiCommand(line string) bool {
+	words, err := splitLine(line)
+	if err != nil || len(words) == 0 {
+		return false
+	}
+	// Valid credentials are read outside the line editor. Do not remember
+	// attempts to paste a shared or private key from a configuration file.
+	if slices.Contains(words, "set-key") || words[0] == "key" {
+		return slices.Equal(words, []string{"security", "wpa", "psk", "set-key"})
+	}
+	return true
+}
+
+func (s *console) bindPlaintextConfirmation(in io.Reader, out io.Writer) {
+	_, outputTerminal := shellio.TerminalWidth(out)
+	if !shellio.IsTerminal(in) || !outputTerminal {
+		return
+	}
+	s.interactive = true
+	s.plaintextPrompt = func(ctx context.Context) bool {
+		answer, err := shellio.ReadPrompt(ctx, in.(*os.File), s.out, "Display Wi-Fi credentials in plaintext? [y/N] ", false)
+		return err == nil && strings.EqualFold(strings.TrimSpace(answer), "y")
+	}
+}
+
+func (s *console) confirmPlaintext(ctx context.Context) bool {
+	return s.plaintextPrompt != nil && s.plaintextPrompt(ctx)
+}
+
 func (s *console) prompt() string {
 	if s.backend == nil {
-		return "wifictl# "
+		return "lanctl# "
 	}
-	label := strings.Map(func(r rune) rune {
+	label := s.device.Model
+	if s.lanctl && s.host != "" {
+		label += ":" + s.host
+	}
+	label = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
-	}, s.device.Model)
-	if s.configuring {
+	}, label)
+	switch {
+	case s.editMode == editWLAN:
+		label += "(config-wlan)"
+	case s.editMode == editRadio:
+		label += "(config-radio)"
+	case s.configuring:
 		label += "(config)"
 	}
 	return label + "# "
@@ -199,7 +242,7 @@ func (s *console) connect(ctx context.Context, target Target) error {
 		return invalid("pending change; commit or abort, then disconnect before connecting")
 	}
 	if s.cli.Connect == nil {
-		return wireless.Unavailable("no wireless connector is configured")
+		return wireless.OperationFailed("no wireless connector is configured")
 	}
 	target, err := target.resolve()
 	if err != nil {
@@ -212,27 +255,37 @@ func (s *console) connect(ctx context.Context, target Target) error {
 	if err != nil {
 		return err
 	}
+	if err := s.bindBackend(ctx, backend, target); err != nil {
+		backend.Close()
+		return err
+	}
+	return nil
+}
+
+func (s *console) bindBackend(ctx context.Context, backend wireless.Backend, target Target) error {
 	device, err := backend.Device(ctx)
 	if err != nil {
-		backend.Close()
 		return err
 	}
-	caps, err := backend.Capabilities(ctx)
-	if err != nil {
-		backend.Close()
-		return err
-	}
-	if target.Replay != "" {
-		caps.WLANWrite, caps.RadioWrite, caps.Scan = false, false, false
-	} else {
-		s.releases, _ = backend.(firmware.OpenWrtReleaseReader)
-		if s.interactive {
-			if reader, ok := backend.(wireless.WLANPassphraseReader); ok && reader.SupportsWLANPassphrase() {
-				s.passphrases = reader
+	mode := readOperatingMode(backend)
+	var caps wireless.Capabilities
+	if mode.restriction == "" {
+		caps, err = backend.Capabilities(ctx)
+		if err != nil {
+			return err
+		}
+		if target.Replay != "" {
+			caps.WLANWrite, caps.RadioWrite, caps.Scan = false, false, false
+		} else {
+			s.releases, _ = backend.(firmware.OpenWrtReleaseReader)
+			if s.interactive {
+				if reader, ok := backend.(wireless.WLANPassphraseReader); ok && reader.SupportsWLANPassphrase() {
+					s.passphrases = reader
+				}
 			}
 		}
 	}
-	s.backend, s.device, s.caps = backend, device, caps
+	s.backend, s.device, s.caps, s.mode = backend, device, caps, mode
 	s.host = visualEndpointHost(target.Host)
 	return nil
 }
@@ -243,9 +296,9 @@ func (s *console) disconnect() {
 		s.backend.Close()
 		s.backend = nil
 	}
-	s.device, s.caps = wireless.Device{}, wireless.Capabilities{}
+	s.device, s.caps, s.mode = wireless.Device{}, wireless.Capabilities{}, operatingMode{}
 	s.host = ""
-	s.draft, s.configuring = nil, false
+	s.resetConfiguration()
 	s.passphrases = nil
 	s.releases = nil
 }
@@ -296,12 +349,19 @@ func (s *console) execute(ctx context.Context, words []string) error {
 		}
 		s.disconnect()
 		return nil
+	case s.mode.restriction != "" && !isModeDiagnostic(words):
+		return s.mode.unsupported()
 	case len(words) >= 2 && words[0] == "show" && words[1] == "wlan":
 		return s.showPassphrase(ctx, words[2:])
 	case len(words) >= 2 && words[0] == "disconnect" && words[1] == "client":
+		if s.configuring || s.draft != nil {
+			return invalid("finish the configuration session before disconnecting a client")
+		}
 		return s.read(ctx, words)
 	case words[0] == "show" || words[0] == "scan":
 		return s.read(ctx, words)
+	case words[0] == "copy":
+		return s.copyConfig(ctx, words)
 	default:
 		return s.configure(ctx, words)
 	}
@@ -328,6 +388,24 @@ func (s *console) commands() []string {
 		return commands
 	}
 	commands = append(commands, "disconnect", "show version", "show device", "show capabilities")
+	if s.mode.restriction != "" {
+		return commands
+	}
+	if _, ok := s.runningConfigReader(); ok {
+		commands = append(commands, "show running-config", "show running-config sanitized")
+		if _, ok := s.backend.(wireless.RunningConfigSecretsReader); ok {
+			commands = append(commands, "show running-config --key-profile ALIAS")
+			if s.interactive {
+				commands = append(commands, "show running-config plaintext")
+			}
+		}
+		if _, ok := s.runningConfigBackupReader(); ok {
+			commands = append(commands, "copy running-config client:PATH [--key-profile ALIAS]")
+		}
+		if s.supportsConfigRestore() {
+			commands = append(commands, "copy client:PATH running-config {--dry-run|--apply} [--key-profile ALIAS]")
+		}
+	}
 	if s.releases != nil {
 		commands = append(commands, "show images available")
 	}
@@ -340,7 +418,7 @@ func (s *console) commands() []string {
 	if s.caps.Clients {
 		commands = append(commands, "show clients [detail]")
 	}
-	if s.caps.ClientDisconnect {
+	if s.caps.ClientDisconnect && !s.configuring && s.draft == nil {
 		commands = append(commands, "disconnect client MAC interface IFACE {--dry-run|--apply}")
 	}
 	if s.passphrases != nil {
@@ -365,13 +443,31 @@ func (s *console) commands() []string {
 	}
 	if s.configuring {
 		commands = append(commands, "end")
-		if s.draft == nil && s.caps.WLANWrite {
-			commands = append(commands, "wlan create SSID SECURITY BANDS VLAN", "wlan update SSID SECURITY BANDS VLAN [replace-key]", "wlan delete SSID")
+		if s.draft == nil {
+			commands = append(commands, "abort")
 		}
-		if s.draft == nil && s.caps.RadioWrite {
-			commands = append(commands, "radio ID channel NUMBER", "radio ID width MHZ", "radio ID tx-power DBM")
+		switch s.editMode {
+		case editWLAN:
+			commands = append(commands, "radio policy dot11 24ghz", "radio policy dot11 5ghz", "radio policy dot11 6ghz", "no security wpa akm dot1x",
+				"security wpa wpa2", "no security wpa wpa2", "security wpa wpa3", "no security wpa wpa3",
+				"security wpa akm psk", "security wpa akm sae", "vlan VLAN")
+			if s.readKey != nil {
+				commands = append(commands, "security wpa psk set-key")
+			}
+		case editRadio:
+			commands = append(commands, "channel NUMBER", "channel auto", "channel width MHZ", "tx-power DBM")
+		default:
+			if s.canEditWLAN() && (s.draft == nil || s.draft.WLAN != nil) {
+				commands = append(commands, "wlan SSID")
+				if s.draft == nil {
+					commands = append(commands, "no wlan SSID")
+				}
+			}
+			if s.canEditRadio() && (s.draft == nil || s.draft.Radio != nil) {
+				commands = append(commands, "radio 24ghz", "radio 5ghz", "radio 6ghz")
+			}
 		}
-	} else if s.caps.WLANWrite || s.caps.RadioWrite {
+	} else if s.canEditWLAN() || s.canEditRadio() {
 		commands = append(commands, "configure session")
 	}
 	return commands

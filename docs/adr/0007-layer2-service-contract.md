@@ -1,4 +1,4 @@
-# 0007: Scoped Layer 2 services in switchctl
+# 0007: Scoped Layer 2 services in lanctl
 
 Status: Accepted for implementation; field qualification is profile-specific.
 

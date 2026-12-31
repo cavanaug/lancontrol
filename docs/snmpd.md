@@ -1,7 +1,7 @@
-# switchctl-snmpd
+# lanctl-snmpd
 
-`switchctl-snmpd` lets an SNMP manager monitor supported Ethernet switches
-through their existing switchctl drivers. It runs as one executable with one
+`lanctl-snmpd` lets an SNMP manager monitor supported Ethernet switches
+through the Lancontrol switch drivers. It runs as one executable with one
 UDP listener per switch. Multiple listeners can use different ports on one
 host or the same port on different local addresses. Provision addresses
 separately. Net-SNMP tools are useful for verification and are not required to
@@ -29,7 +29,7 @@ From the repository root:
 ```sh
 docker compose -f deploy/snmpd/compose.yaml build
 docker compose -f deploy/snmpd/compose.yaml run --rm snmpd \
-  --config /etc/switchctl-snmpd/snmpd.json --check-config
+  --config /etc/lanctl-snmpd/snmpd.json --check-config
 docker compose -f deploy/snmpd/compose.yaml up -d
 ```
 
@@ -41,33 +41,52 @@ alongside its target, then run `up -d` again. If only the mounted JSON or
 credentials changed, use `up -d --force-recreate` to load them. Keep the
 `state` volume when upgrading or recreating the container. For OpenWrt SSH,
 mount the daemon's SSH configuration and keys read-only at
-`/home/switchctl-snmpd/.ssh`, accessible to container UID 10001.
+`/home/lanctl-snmpd/.ssh`, accessible to container UID 10001.
 
 ### systemd
 
-Install the binary at `/usr/local/bin/switchctl-snmpd` and create a dedicated
-system user and group named `switchctl-snmpd`, using
-`/var/lib/switchctl-snmpd` as its home. Copy the example config to
-`/etc/switchctl-snmpd/snmpd.json` and change `listen` to the host management
+Install the binary at `/usr/local/bin/lanctl-snmpd` and create a dedicated
+system user and group named `lanctl-snmpd`, using
+`/var/lib/lanctl-snmpd` as its home. Copy the example config to
+`/etc/lanctl-snmpd/snmpd.json` and change `listen` to the host management
 address with a distinct high UDP port for each switch. Make the config
 readable by the daemon account and put the referenced variables in a
-root-owned `/etc/switchctl-snmpd/snmpd.env` with mode `0600`. The unit
+root-owned `/etc/lanctl-snmpd/snmpd.env` with mode `0600`. The unit
 provisions the persistent state directory and runs `--check-config` before
 starting.
 
 ```sh
-sudo install -m 0644 deploy/snmpd/switchctl-snmpd.service /etc/systemd/system/
+sudo install -m 0644 deploy/snmpd/lanctl-snmpd.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now switchctl-snmpd
+sudo systemctl enable --now lanctl-snmpd
 ```
 
-Use `systemctl restart switchctl-snmpd` after editing the configuration or
+Use `systemctl restart lanctl-snmpd` after editing the configuration or
 rotating credentials. For OpenWrt SSH, provision the service user's SSH key
-and `known_hosts` in `/var/lib/switchctl-snmpd/.ssh`.
+and `known_hosts` in `/var/lib/lanctl-snmpd/.ssh`.
+
+### Upgrading an existing deployment
+
+Do not run multiple versions against the same targets, listeners, or
+state. Stop the previous instance before replacing it. Keep a private
+copy of its configuration and state, and preserve the target IDs, engine
+enterprise number, and ifIndex mapping. The daemon accepts the previous
+engine state marker and rewrites it when it reserves the next boot count,
+preserving the engine ID and advancing the existing counter. The previous
+daemon cannot read the new marker; do not roll back by restoring an older
+boot counter for the same engine ID.
+
+- **systemd:** Use the current unit, account, and directories described
+  above. Update `state_dir` and migrate any custom config, environment,
+  or SSH files to the new account with the required permissions.
+- **Docker Compose:** Keep the Compose project and `state` volume; do not
+  use `down -v`. Update custom config or SSH mount paths before rebuilding
+  and checking the new service. The Compose service is still `snmpd` and
+  the container UID remains 10001.
 
 ## Start the daemon
 
-Build with `task build` or `go install ./cmd/switchctl-snmpd`. Save this as
+Build with `task build` or `go install ./cmd/lanctl-snmpd`. Save this as
 `snmpd.json`, update the management address and bind address, and make the
 three referenced secrets available in the process environment. Create the
 state directory before running `--check-config`. Replace the
@@ -76,7 +95,7 @@ to your organization; this is required when any target uses SNMPv3.
 
 ```json
 {
-  "state_dir": "/var/lib/switchctl-snmpd",
+  "state_dir": "/var/lib/lanctl-snmpd",
   "engine_enterprise": 32473,
   "targets": [
     {
@@ -105,8 +124,8 @@ to your organization; this is required when any target uses SNMPv3.
 ```
 
 ```sh
-switchctl-snmpd --config snmpd.json --check-config
-switchctl-snmpd --config snmpd.json
+lanctl-snmpd --config snmpd.json --check-config
+lanctl-snmpd --config snmpd.json
 ```
 
 `--check-config` validates configuration without opening listeners,
@@ -352,7 +371,7 @@ Run the offline checks with `task check`. To additionally use independent
 Net-SNMP clients against loopback fixtures:
 
 ```sh
-SWITCHCTL_SNMPD_NETSNMP=1 go test -race ./internal/snmpdaemon -run TestNetSNMPInteroperability -count=1
+LANCONTROL_SNMPD_NETSNMP=1 go test -race ./internal/snmpdaemon -run TestNetSNMPInteroperability -count=1
 ```
 
 ## Three-path hardware qualification
@@ -378,7 +397,7 @@ and `snmpbulkget`. Set these environment variables for one authorized unit:
 
 - `SNMP_HARDWARE_TEST=1`.
 - `SNMP_HARDWARE_SWITCH_HOST`, `SNMP_HARDWARE_SWITCH_USERNAME` when required,
-  and `SWITCHCTL_PASSWORD` for the verified switch management profile.
+  and `LANCONTROL_PASSWORD` for the verified switch management profile.
   Use `SNMP_HARDWARE_ALLOW_HTTP=1` if that profile requires HTTP.
 - `SNMP_HARDWARE_NATIVE_AGENT` and `SNMP_HARDWARE_ADAPTER_AGENT`: the two
   distinct Net-SNMP agent addresses.
@@ -450,7 +469,7 @@ With an independent local `snmpd` and Net-SNMP clients installed, verify the
 collector's wire output parsing and empty/missing responses:
 
 ```sh
-SWITCHCTL_SNMPD_NETSNMP=1 go test -race ./internal/snmpcompare -run TestNetSNMPReferenceCollector -count=1
+LANCONTROL_SNMPD_NETSNMP=1 go test -race ./internal/snmpcompare -run TestNetSNMPReferenceCollector -count=1
 ```
 
 ### Reference results

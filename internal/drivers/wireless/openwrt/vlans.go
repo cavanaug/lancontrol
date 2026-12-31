@@ -7,18 +7,18 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
-const vlanObservationSeparator = "\n--wifictl-netifd--\n"
+const vlanObservationSeparator = "\n--lanctl-netifd--\n"
 const vlanObservationCommand = `if [ -r /proc/net/vlan/config ]; then cat /proc/net/vlan/config; fi
-printf '\n--wifictl-netifd--\n'
+printf '\n--lanctl-netifd--\n'
 ubus call network.interface dump`
 
 // A device name ending in ".42" or a UCI network called "vlan42" is
 // insufficient evidence. Join active netifd attachments to kernel VLAN IDs.
 func (d *Device) observedVLANs(ctx context.Context) map[string]int {
-	text, err := d.read(ctx, "wireless VLAN attachments", vlanObservationCommand)
+	text, err := d.read(ctx, "Read WLAN VLANs", vlanObservationCommand)
 	if err != nil {
 		return nil
 	}

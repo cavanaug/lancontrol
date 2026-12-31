@@ -7,8 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const maxFixtureResponse = 4 << 20
@@ -149,6 +150,7 @@ func readFixtureFile(ctx context.Context, root *os.Root, name string) ([]byte, e
 
 type fixtureSession struct {
 	identity    switches.Identity
+	snapshots   readsnapshot.Cache
 	replay      replayMutator
 	diagnostics fixtureDiagnostics
 	syslog      *switches.SyslogConfig
@@ -166,6 +168,7 @@ func (s *fixtureSession) Close() {
 	defer s.replay.mu.Unlock()
 	s.closed = true
 	s.responses = Responses{}
+	s.snapshots.Invalidate()
 }
 
 func (s *fixtureSession) read(context.Context) (Responses, error) {
@@ -179,6 +182,7 @@ func (s *fixtureSession) write(ctx context.Context, req replayRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	defer s.snapshots.Invalidate()
 	next, err := applyReplayRequest(s.responses, req)
 	if err != nil {
 		return err
@@ -187,10 +191,12 @@ func (s *fixtureSession) write(ctx context.Context, req replayRequest) error {
 	return nil
 }
 
+var inventorySnapshot = readsnapshot.NewKey[snapshotState]("inventory")
+
 func (s *fixtureSession) snapshot(ctx context.Context) (snapshotState, error) {
 	s.replay.mu.Lock()
 	defer s.replay.mu.Unlock()
-	return s.replay.snapshot(ctx)
+	return readsnapshot.Get(ctx, &s.snapshots, inventorySnapshot, 0, s.replay.snapshot)
 }
 
 func (s *fixtureSession) Inventory(ctx context.Context) (switches.Inventory, error) {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -107,7 +107,7 @@ func parseHTTPConfigPage(page *goquery.Document) (httpConfigState, error) {
 }
 
 func (d *device) readHTTPConfig(ctx context.Context) (httpConfigState, error) {
-	page, err := d.page(ctx, httpConfigPath, loginPath, nil)
+	page, err := d.page(ctx, "Read web access", httpConfigPath, loginPath, nil)
 	if err != nil {
 		return httpConfigState{}, err
 	}
@@ -219,7 +219,7 @@ func (d *device) writeHTTPConfig(ctx context.Context, before httpConfigState, af
 		"err_flag":        {"0"},
 		"err_msg":         {""},
 	}
-	_, writeErr := d.page(ctx, httpConfigWritePath, httpConfigPath, form)
+	_, writeErr := d.postChange(ctx, "Apply web access", httpConfigWritePath, httpConfigPath, form)
 	actual, readErr := d.readHTTPConfig(ctx)
 	if writeErr != nil || readErr != nil ||
 		actual.softTimeout != after.IdleTimeoutMinutes ||

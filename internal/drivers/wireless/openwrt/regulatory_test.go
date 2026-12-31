@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestUSRadio1CanRestoreChannelAfterSavedLiveMismatch(t *testing.T) {

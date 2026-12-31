@@ -14,7 +14,7 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -363,7 +363,7 @@ func (d *Device) lockApply(lockDir string) (*flock.Flock, error) {
 	}
 	lockName := "hrui-" + strings.ReplaceAll(d.mac, ":", "") + ".lock"
 	if d.identity.Model == "SL-SWTGW218AS" {
-		// Keep coordinating with older switchctl builds on this controller.
+		// Keep coordinating with older lanctl builds on this controller.
 		lockName = "sodola-apply.lock"
 	}
 	lock := flock.New(filepath.Join(lockDir, lockName))

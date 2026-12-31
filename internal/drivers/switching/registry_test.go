@@ -14,15 +14,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestSSHDiscoveryLogsRejectedConnectionWithoutCredentials(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var stderr bytes.Buffer
-	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1"}, "switchctl", &stderr)
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1"}, "lanctl", &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,8 +36,8 @@ func TestSSHDiscoveryLogsRejectedConnectionWithoutCredentials(t *testing.T) {
 	}
 	path := strings.TrimSpace(strings.TrimPrefix(stderr.String(), "Debug log: "))
 	log, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(log), `target=ssh://switch.example:2222 driver="OpenWrt DSA" outcome=failed`) ||
-		strings.Contains(string(log), "fixture-") {
+	if err != nil || !strings.Contains(string(log), `driver="OpenWrt DSA" outcome=failed`) ||
+		strings.Contains(string(log), "fixture-") || strings.Contains(string(log), "switch.example") {
 		t.Fatalf("unexpected discovery log: %s, %v", log, err)
 	}
 }
@@ -51,6 +51,31 @@ func TestRejectsTelnetTargetWithoutRequestingCredentials(t *testing.T) {
 	if conn != nil || !errors.Is(err, switches.ErrInvalidRequest) || called {
 		t.Fatalf("Telnet target: conn=%v, err=%v, credentials requested=%t", conn, err, called)
 	}
+}
+
+func TestHTTPDiscoveryDescribesQualifiedDevice(t *testing.T) {
+	var trace bytes.Buffer
+	ctx, _, finish, err := debuglog.Start(t.Context(), []string{"--debug", "1", "--debug-output", "stderr"}, "fixture", &trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish(!t.Failed())
+	registry := familyRegistry{func(context.Context, string, bool, switches.Credentials) (*switches.Connection, error) {
+		return &switches.Connection{Family: "fixture", Session: &draftSession{}}, nil
+	}}
+	if _, err := registry.openWeb(ctx, "http://switch.example", Options{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"                 Discover device\n",
+		`                 Qualify device            driver="fixture"`,
+		"outcome=ok elapsed=",
+	} {
+		if !strings.Contains(trace.String(), want) {
+			t.Errorf("missing %q in trace:\n%s", want, trace.String())
+		}
+	}
+	t.Logf("Discovery trace:\n%s", trace.String())
 }
 
 func TestDiscoveryCacheOnlyRemembersSuccessfulHTTPFallback(t *testing.T) {
@@ -74,7 +99,7 @@ func TestDiscoveryCacheOnlyRemembersSuccessfulHTTPFallback(t *testing.T) {
 	if _, err := registry.openWeb(t.Context(), target, options, nil); !errors.Is(err, authFailure) {
 		t.Fatalf("failed login: got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "switchctl")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "lanctl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed login should not create a cache: %v", err)
 	}
 	result = nil
@@ -159,6 +184,25 @@ func TestRegistryFallsThroughOnlyOnUnauthenticatedFamilyMiss(t *testing.T) {
 				t.Fatalf("authentication error was not terminal: %v, %v", connection, err)
 			}
 		})
+	}
+}
+
+func TestRegistryTreatsTransportClosureAfterCredentialsAsTerminal(t *testing.T) {
+	registry := familyRegistry{
+		func(_ context.Context, _ string, _ bool, credentials switches.Credentials) (*switches.Connection, error) {
+			_, _, _ = credentials(true)
+			return nil, webmgmt.ErrProbeClosed
+		},
+		func(context.Context, string, bool, switches.Credentials) (*switches.Connection, error) {
+			t.Error("a second web family was consulted after credentials were requested")
+			return nil, switches.ErrNoMatch
+		},
+	}
+	got, err := registry.open(t.Context(), "switch.example", true, func(bool) (string, string, error) {
+		return "fixture", "fixture-password", nil
+	})
+	if got != nil || !errors.Is(err, webmgmt.ErrProbeClosed) {
+		t.Fatalf("expected terminal transport failure; got %v, %v", got, err)
 	}
 }
 

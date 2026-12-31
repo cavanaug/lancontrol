@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
 )
 
 // InterfaceVLAN is the port's ingress PVID and the inverse of the VLAN egress
@@ -16,6 +18,7 @@ type InterfaceVLAN struct {
 }
 
 func (c *Client) InterfaceVLAN(ctx context.Context, id string) (InterfaceVLAN, error) {
+	ctx = readsnapshot.Ensure(ctx)
 	s := c.connection.Services
 	if s.PortVLAN == nil || s.VLAN == nil {
 		return InterfaceVLAN{}, ErrUnsupported

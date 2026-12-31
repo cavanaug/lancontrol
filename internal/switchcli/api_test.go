@@ -24,9 +24,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
-	"github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetrpc"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func callAPI(t *testing.T, method, path, input string, flags ...string) (map[string]any, string, error) {
@@ -144,7 +144,7 @@ func TestAPIReportsFirmwareUpgradeInUnsupportedEnvelope(t *testing.T) {
 }
 
 func TestAPIJetStreamFixture(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "")
+	t.Setenv("LANCONTROL_PASSWORD", "")
 	dir, err := filepath.Abs("../drivers/switching/tplinkjetstream/testdata/sg2008")
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestAPIRejectsNegativeRSTPInputBeforeConnect(t *testing.T) {
 func TestAPIOpenWrtSSHInventoryWithoutPassword(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SWITCHCTL_PASSWORD", "")
+	t.Setenv("LANCONTROL_PASSWORD", "")
 	// Simulate the remote login shell at the local ssh process boundary.
 	// A fixture is used so the test cannot reach a real host.
 	const shell = `#!/bin/sh
@@ -217,7 +217,7 @@ printf 'root@fixture:~# '
 while IFS= read -r input; do
   [ "${#input}" -le 511 ] || exit 1
   if [ -n "$input" ]; then
-    while [ "${input#*switchctl-end:}" = "$input" ]; do
+    while [ "${input#*lanctl-end:}" = "$input" ]; do
       IFS= read -r more || exit 1
       [ "${#more}" -le 511 ] || exit 1
       input="$input $more"
@@ -259,10 +259,10 @@ network.lab.ports='port3:u*'";;
     '') printf '\nroot@fixture:~# '; continue;;
     *) exit 1;;
   esac
-  tag=${input##*switchctl-end:}
+  tag=${input##*lanctl-end:}
   tag=${tag%%\%s*}
-  printf '\nswitchctl-begin\nunrelated terminal output\nswitchctl-end:0\n'
-  printf '\nswitchctl-begin%s\n%s\nswitchctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
+  printf '\nlanctl-begin\nunrelated terminal output\nlanctl-end:0\n'
+  printf '\nlanctl-begin%s\n%s\nlanctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
 done`
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(shell+"\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ done`
 		}
 	})
 	t.Run("console prompt uses the SSH login and address", func(t *testing.T) {
-		t.Setenv("SWITCHCTL_USERNAME", "other-user")
+		t.Setenv("LANCONTROL_USERNAME", "other-user")
 		c := console{out: io.Discard}
 		defer c.disconnect()
 		if err := c.openDevice(t.Context(), []string{"ssh://operator@192.0.2.10:2222/br-test"}); err != nil {
@@ -412,7 +412,7 @@ done`
 			t.Fatalf("prompt with environment user = %q", got)
 		}
 		c.disconnect()
-		t.Setenv("SWITCHCTL_USERNAME", "")
+		t.Setenv("LANCONTROL_USERNAME", "")
 		if err := c.openDevice(t.Context(), []string{"ssh://192.0.2.10/br-test"}); err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +421,7 @@ done`
 		}
 	})
 	t.Run("SSH URL username overrides the API environment", func(t *testing.T) {
-		t.Setenv("SWITCHCTL_USERNAME", "other-user")
+		t.Setenv("LANCONTROL_USERNAME", "other-user")
 		envelope, _, err := callAPI(t, "get", "/device", "", "--host", "ssh://root@192.0.2.10/br-test")
 		if err != nil || envelope["data"] == nil {
 			t.Fatalf("API login with explicit SSH username: %v, %v", envelope, err)
@@ -430,7 +430,7 @@ done`
 }
 
 func TestAPISelectsManagementScheme(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -442,7 +442,7 @@ func TestAPISelectsManagementScheme(t *testing.T) {
 
 	t.Run("forced HTTPS keeps its scheme", func(t *testing.T) {
 		envelope, _, err := callAPI(t, "get", "/device", "", "--host", "https://"+host, "--username", "admin")
-		expectAPIError(t, "unavailable", envelope, err)
+		expectAPIError(t, "operation_failed", envelope, err)
 		if requests.Load() != 0 {
 			t.Fatal("explicit HTTPS fell back to HTTP")
 		}
@@ -462,7 +462,7 @@ func TestAPISelectsManagementScheme(t *testing.T) {
 }
 
 func TestAPIInvalidTLSDoesNotFallBackToHTTP(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	var connections atomic.Int32
 	server := httptest.NewUnstartedServer(http.NotFoundHandler())
 	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -475,7 +475,7 @@ func TestAPIInvalidTLSDoesNotFallBackToHTTP(t *testing.T) {
 
 	host := strings.TrimPrefix(server.URL, "https://")
 	envelope, _, err := callAPI(t, "get", "/device", "", "--host", host)
-	expectAPIError(t, "unavailable", envelope, err)
+	expectAPIError(t, "operation_failed", envelope, err)
 	if got := connections.Load(); got != 1 {
 		t.Fatalf("expected one TLS attempt and no HTTP retry, got %d connections", got)
 	}
@@ -483,7 +483,7 @@ func TestAPIInvalidTLSDoesNotFallBackToHTTP(t *testing.T) {
 
 func TestStatelessCLIWriteModes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()
@@ -556,7 +556,7 @@ func TestStatelessCLIWriteModes(t *testing.T) {
 }
 
 func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("invalid request reached the device")
 		http.NotFound(w, r)
@@ -597,7 +597,7 @@ func TestAPIRejectsAmbiguousMutationsWithoutEchoingInput(t *testing.T) {
 
 func TestAPINETGEARLoginRejectionIsDistinctFromReadFailure(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("cmd") {
@@ -618,7 +618,7 @@ func TestAPINETGEARLoginRejectionIsDistinctFromReadFailure(t *testing.T) {
 	defer server.Close()
 
 	envelope, _, err := callAPI(t, "get", "/system", "", "--host", server.URL)
-	expectAPIError(t, "unavailable", envelope, err)
+	expectAPIError(t, "authentication_failed", envelope, err)
 	failure := envelope["error"].(map[string]any)
 	if failure["reason"] != "login_rejected" || attempts.Load() != 1 ||
 		strings.Contains(fmt.Sprint(failure["message"]), "private-native-detail") {
@@ -628,7 +628,7 @@ func TestAPINETGEARLoginRejectionIsDistinctFromReadFailure(t *testing.T) {
 
 func TestAPINETGEARCLISettings(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -796,6 +796,14 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 		}
 		envelope, _, err = callAPI(t, "get", "/syslog", "", append(flags, "--verified-only")...)
 		expectAPIError(t, "unsupported", envelope, err)
+		if failure := envelope["error"].(map[string]any); failure["reason"] != "verification_required" {
+			t.Fatalf("expected explicit syslog qualification error: %v", failure)
+		}
+		envelope, _, err = callAPI(t, "post", "/syslog", "", append(dryRunFlags, "--verified-only", "-d", add)...)
+		expectAPIError(t, "unsupported", envelope, err)
+		if failure := envelope["error"].(map[string]any); failure["reason"] != "verification_required" || logWrites.Load() != 1 {
+			t.Fatalf("expected explicit syslog write qualification error and no additional writes: %v", failure)
+		}
 		envelope, _, err = callAPI(t, "delete", "/syslog/192.0.2.60", "", applyFlags...)
 		if err != nil || logWrites.Load() != 2 || logHost.Load() {
 			t.Fatalf("delete: %v, %v, writes=%d", envelope, err, logWrites.Load())
@@ -945,7 +953,7 @@ func TestAPINETGEARCLISettings(t *testing.T) {
 }
 
 func TestTRENDnetRPCConsoleSpanningTree(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	server := httptest.NewServer(newAPITRENDnet(t))
 	defer server.Close()
 	var out, stderr bytes.Buffer
@@ -984,7 +992,7 @@ func TestTRENDnetRPCStartupBackupPreservesNativeBytes(t *testing.T) {
 
 func TestAPITRENDnetPreviewAndVerifiedApply(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
@@ -1044,7 +1052,7 @@ func TestAPITRENDnetPreviewAndVerifiedApply(t *testing.T) {
 
 func TestAPITRENDnetWriteFailuresDisambiguateRetrySafety(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	switchFixture := newAPITRENDnet(t)
 	switchFixture.ignoreWrite = true
 	server := httptest.NewServer(switchFixture)
@@ -1066,7 +1074,7 @@ func TestAPITRENDnetWriteFailuresDisambiguateRetrySafety(t *testing.T) {
 
 func TestAPITRENDnetInterfaceApplyReturnsActualReadback(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
@@ -1092,7 +1100,7 @@ func TestAPITRENDnetInterfaceApplyReturnsActualReadback(t *testing.T) {
 
 func TestAPITRENDnetProtectedPortAdvisoryAndForce(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()
@@ -1185,7 +1193,7 @@ func TestAPITRENDnetProtectedPortAdvisoryAndForce(t *testing.T) {
 
 func TestAPITRENDnetConflictAndAbsentVLAN(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	switchFixture := newAPITRENDnet(t)
 	server := httptest.NewServer(switchFixture)
 	defer server.Close()
@@ -1207,7 +1215,7 @@ func TestAPITRENDnetConflictAndAbsentVLAN(t *testing.T) {
 
 func TestAPITRENDnetPortSetChecksFinalLinkStatus(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
 		name    string
 		link    any
@@ -1241,7 +1249,7 @@ func TestAPITRENDnetPortSetChecksFinalLinkStatus(t *testing.T) {
 
 func TestAPITRENDnetFinalLinkConflictAfterPVIDWriteIsUncertain(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	fixture.allowPVIDChange = true
 	fixture.portLinkChangeAt, fixture.changedPortLink = 7, 9
@@ -1258,7 +1266,7 @@ func TestAPITRENDnetFinalLinkConflictAfterPVIDWriteIsUncertain(t *testing.T) {
 
 func TestAPITRENDnetWriteCapabilitiesRequireQualifiedUI(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	fixture.unqualifiedUI = true
 	server := httptest.NewServer(fixture)
@@ -1276,7 +1284,7 @@ func TestAPITRENDnetWriteCapabilitiesRequireQualifiedUI(t *testing.T) {
 		t.Fatalf("unsupported UI returned incorrect inventory or capabilities: %v", caps)
 	}
 	envelope, _, err = callAPI(t, "patch", "/interfaces/7", "", append(flags, "--data", `{"description":"rename"}`, "--dry-run")...)
-	expectAPIError(t, "unsupported", envelope, err)
+	expectAPIError(t, "unavailable", envelope, err)
 	if fixture.writeCount() != 0 {
 		t.Fatal("unqualified firmware received a native write")
 	}
@@ -1284,7 +1292,7 @@ func TestAPITRENDnetWriteCapabilitiesRequireQualifiedUI(t *testing.T) {
 
 func TestAPITRENDnetUnavailableUIProbeDoesNotReportUnsupported(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/main.html" {
@@ -1306,7 +1314,7 @@ func TestAPITRENDnetUnavailableUIProbeDoesNotReportUnsupported(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			envelope, printed, err := callAPI(t, tc.method, tc.path, "", append(flags, tc.extra...)...)
-			expectAPIError(t, "unavailable", envelope, err)
+			expectAPIError(t, "operation_failed", envelope, err)
 			if strings.Contains(printed, "fixture-private-response") {
 				t.Fatalf("UI probe leaked the native response: %s", printed)
 			}
@@ -1326,7 +1334,7 @@ func TestAPITRENDnetUnavailableUIProbeDoesNotReportUnsupported(t *testing.T) {
 }
 
 func TestAPITRENDnetProbeOnlyFallsThroughForAbsentLoginSurfaces(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -1334,12 +1342,12 @@ func TestAPITRENDnetProbeOnlyFallsThroughForAbsentLoginSurfaces(t *testing.T) {
 		{http.StatusNotFound, "unsupported"},
 		{http.StatusMethodNotAllowed, "unsupported"},
 		{http.StatusGone, "unsupported"},
-		{http.StatusBadRequest, "unavailable"},
-		{http.StatusUnauthorized, "unavailable"},
-		{http.StatusForbidden, "unavailable"},
-		{http.StatusRequestTimeout, "unavailable"},
-		{http.StatusTooManyRequests, "unavailable"},
-		{http.StatusServiceUnavailable, "unavailable"},
+		{http.StatusBadRequest, "operation_failed"},
+		{http.StatusUnauthorized, "operation_failed"},
+		{http.StatusForbidden, "operation_failed"},
+		{http.StatusRequestTimeout, "operation_failed"},
+		{http.StatusTooManyRequests, "operation_failed"},
+		{http.StatusServiceUnavailable, "operation_failed"},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1364,7 +1372,7 @@ func TestAPITRENDnetProbeOnlyFallsThroughForAbsentLoginSurfaces(t *testing.T) {
 
 func TestAPITRENDnetPVIDDistinguishesMissingVLANFromMissingMembership(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	server := httptest.NewServer(fixture)
 	defer server.Close()

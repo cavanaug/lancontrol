@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestRebootNegativePathsFailUncertain(t *testing.T) {

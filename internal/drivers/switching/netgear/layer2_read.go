@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) LLDPLocal(ctx context.Context) (switches.LLDPLocal, error) {

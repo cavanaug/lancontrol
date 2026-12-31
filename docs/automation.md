@@ -1,19 +1,21 @@
 # Automation API v1
 
-Use `switchctl api` from scripts, agents, and other integrations. It discovers
-a supported profile and exchanges vendor-neutral JSON with one switch per
+Use `lanctl api` from scripts, agents, and other integrations. It discovers
+a supported profile and exchanges vendor-neutral JSON with one device per
 invocation. The method and resource path select a typed operation. There is
 no HTTP listener, and the API does not execute arbitrary native commands.
+This guide covers `switch-v1`; see the [wireless API](wireless/api-v1.md)
+for `wireless-v1`.
 
 Export the self-contained OpenAPI 3.1 contract offline, without a target,
 credentials, or network access:
 
 ```sh
-switchctl api openapi > switchctl-openapi.json
+lanctl api openapi --schema switch-v1 > switch-openapi.json
 ```
 
 The document lists all methods, paths, and schemas.
-`x-switchctl-transport` describes executable arguments, input sources,
+`x-lanctl-transport` describes executable arguments, input sources,
 output and exit status. OpenAPI response keys are logical status labels;
 callers use the process exit status and JSON result. The document's paths
 are not network endpoints. See the [Layer 2 model and MIB audit](api-mib-alignment.md)
@@ -32,23 +34,25 @@ target profile before migrating that workflow.
 
 ## Invocation
 
-Run the executable from `PATH`, or use `./switchctl` for a local build.
+Run the executable from `PATH`, or use `./lanctl` for a local build.
 Examples use documentation addresses. Substitute only a management target
 you are authorized to read or change.
 
 ```text
-switchctl api get /RESOURCE TARGET
-switchctl api {post|patch} /RESOURCE TARGET MODE BODY
-switchctl api delete /RESOURCE/ID TARGET MODE
+lanctl api get /RESOURCE [--schema switch-v1] TARGET
+lanctl api {post|patch} /RESOURCE [--schema switch-v1] TARGET MODE [BODY]
+lanctl api delete /RESOURCE/ID [--schema switch-v1] TARGET MODE
 
 TARGET  --host HOST [--username USER] [--allow-http] [--verified-only]
 MODE    --dry-run | --apply
 BODY    -d JSON | --data JSON | --data-file FILE
 ```
 
-`api` comes immediately after `switchctl`. Put all API request options
-after the method and resource path, in any order. See `switchctl --help`
-for program and shell options, or `switchctl command --help` for one-shot
+Put the method and path after `lanctl api`. Include `--schema switch-v1`
+immediately after `/device` or `/capabilities` to select the switch
+response shape. Unique method/path pairs select their contract automatically.
+Put the remaining request options after the path and optional schema. See `lanctl --help`
+for program and shell options, or `lanctl command --help` for one-shot
 command options. Each one-shot write targets one resource. Use an
 [API session](#configuration-sessions) to stage multiple resources on
 a qualified profile.
@@ -60,14 +64,15 @@ a qualified profile.
 - **Mutation controls** apply to writes. Use exactly one of `--dry-run` or `--apply`;
   [management IPv4](#management-ipv4) is preview-only. `get` accepts neither
   mutation flags nor data.
-- A **request body** is required for `post` and `patch`. Send one JSON object
+- For routes that take a **request body**, send one JSON object
   (UTF-8, up to 64 KiB).
   `-d` and `--data` take it as one argument; `--data-file FILE` reads a file
   and `--data-file -` reads stdin. Supply exactly one data option.
-  `delete` is bodyless: omit all data options.
-- For password-authenticated profiles, inject `SWITCHCTL_PASSWORD` into the
+  For bodyless routes such as VLAN deletion, startup save, or reboot, omit
+  all data options; check the exported operation contract.
+- For password-authenticated profiles, inject `LANCONTROL_PASSWORD` into the
   child environment from a secret store. There are no API prompts. Supply
-  `--username` or set `SWITCHCTL_USERNAME` for profiles that require a
+  `--username` or set `LANCONTROL_USERNAME` for profiles that require a
   username. `--username` overrides the environment. Keep passwords, session
   tokens, and credential-bearing data out of argv, URLs, request JSON and logs.
   API errors report sanitized messages rather than raw device failures.
@@ -81,10 +86,10 @@ a qualified profile.
   `--allow-http` forces HTTP for bare hosts.
 - OpenWrt DSA uses `ssh://[USER@]HOST[:PORT][/BRIDGE]`. The local `ssh` executable
   must be able to log in with a key and verify the server against a known host
-  key. A URL username or `--username` takes precedence over `SWITCHCTL_USERNAME`.
+  key. A URL username or `--username` takes precedence over `LANCONTROL_USERNAME`.
   If no username is supplied, the SSH login defaults to `root`. Bridge
   selection is required when more than one VLAN-filtering DSA bridge qualifies.
-  Use `get /snapshot`, `get /device`, `get /vlans`, or `get /interfaces` for
+  Use `get /snapshot`, `get /device --schema switch-v1`, `get /vlans`, or `get /interfaces` for
   [OpenWrt DSA inventory](supported-devices.md#gl-mt6000).
   OpenWrt release advisories go to stderr. A rejected stock switch build
   returns `unsupported` with the recommended firmware when the authenticated
@@ -105,18 +110,18 @@ positive decimal digits without signs or leading zeros. Do not append
 queries, fragments, trailing slashes, empty segments, or dot segments.
 
 Automation should pass an argument array (for example,
-`["switchctl", "api", "get", "/interfaces/1%2F0%2F7", "--host", "192.0.2.10"]`).
+`["lanctl", "api", "get", "/interfaces/1%2F0%2F7", "--host", "192.0.2.10"]`).
 Do not build a shell command string from inputs. Check stdout, stderr and
-the process exit separately. For human usage help, `switchctl api --help`
-prints text; `switchctl api openapi` prints the contract rather than a
-resource envelope.
+the process exit separately. For human usage help, `lanctl api --help`
+prints text. `lanctl api openapi` lists the schemas offline; select one
+with `--schema` to export its contract rather than a resource envelope.
 
 ## Configuration sessions
 
-`switchctl api session --host HOST` opens a JSON Lines session for one
+`lanctl api session --schema switch-v1 --host HOST` opens a JSON Lines session for one
 target. Send one request ending in a newline and read its response before
 sending the next. The offline OpenAPI export describes session framing,
-messages, and limits under `x-switchctl-transport.session`.
+messages, and limits under `x-lanctl-transport.session`.
 
 `stage` takes the same typed method, path, and body as a one-shot
 VLAN, interface, or syslog mutation and returns a step number.
@@ -125,14 +130,14 @@ checks the combined draft without writing. Use `commit` directly, or
 pass the `preview_id` returned by `preview` to require its baseline to
 still match. A successful commit clears the draft and keeps the session
 open. `exit` or EOF discards only pending changes; it does not undo writes.
-Run `switchctl api session --help` for a copyable example that reads the
-returned preview ID and asks for confirmation before committing.
+For a guarded apply, read `data.preview_id` from a successful `preview`
+reply and send it in `{"op":"commit","preview_id":ID}` only after review.
 
 Try creating a VLAN and then adding a tagged member in one local session:
 
 ```sh
 fixture="jetstream-fixture://$PWD/internal/drivers/switching/tplinkjetstream/testdata/sg2008"
-switchctl api session --host "$fixture" <<'JSONL'
+lanctl api session --schema switch-v1 --host "$fixture" <<'JSONL'
 {"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":42,"name":"Guest"}}
 {"op":"stage","method":"patch","path":"/vlans/42","body":{"tagged_ports":["1/0/7"]}}
 {"op":"commit"}
@@ -150,21 +155,13 @@ multiple native writes and can partially apply. On attempted steps,
 
 ## Updating an existing caller
 
-This API replaces the flat commands and stdin mutation envelope. Both
-contracts used `"api_version": 1` in responses, so use the executable's
-release or inspect `api openapi` for the method and path you need when
-selecting a compatible binary.
-
-For example, turn `api vlans --host HOST` into `api get /vlans --host HOST`.
-To rename VLAN 42, replace `api vlans -X PATCH --input - --apply --host HOST`
-and its mutation envelope with:
+Use the method-first form and put instance identifiers in the path. Send
+only the fields defined by the operation's request body, not a mutation
+operation envelope. For example, preview a rename for VLAN 42:
 
 ```sh
-switchctl api patch /vlans/42 --host HOST -d '{"name":"Guest"}' --apply
+lanctl api patch /vlans/42 --host HOST -d '{"name":"Guest"}' --dry-run
 ```
-
-Move instance identifiers to the path; send only the requested resource
-fields. Use `--dry-run` for previews and omit the body entirely for DELETE.
 
 ## Offline TP-Link replay
 
@@ -174,10 +171,14 @@ SG2008 fixture from a source checkout:
 
 ```sh
 fixture="jetstream-fixture://$PWD/internal/drivers/switching/tplinkjetstream/testdata/sg2008"
-switchctl api get /snapshot --host "$fixture"
-switchctl api get /interfaces/1%2F0%2F7 --host "$fixture"
-switchctl api patch /interfaces/1%2F0%2F7 --host "$fixture" -d '{"pvid":30}' --dry-run
-switchctl command --host "$fixture" --dry-run interface 1/0/7 switchport pvid 30
+lanctl api get /snapshot --host "$fixture"
+lanctl api get /interfaces/1%2F0%2F7 --host "$fixture"
+lanctl api patch /interfaces/1%2F0%2F7 --host "$fixture" -d '{"pvid":30}' --dry-run
+lanctl command --host "$fixture" --dry-run 'configure session
+interface 1/0/7
+ switchport pvid 30
+exit
+commit'
 ```
 
 Use a single shell session to inspect simulated changes after `commit`.
@@ -230,10 +231,21 @@ or require acknowledgement and can accompany `apply_uncertain`.
 | `invalid_request` | Check the invocation, path syntax, input types and fields, or the profile's input limits. |
 | `not_found` | The path is unregistered or the requested instance does not exist. Refresh inventory before choosing an action. |
 | `method_not_allowed` | The registered path has no operation for that method. Check the contract. |
-| `unsupported` | The profile, operation, or requested field is unavailable. |
+| `fw_unsupported` | The exact stock firmware was confirmed not to support this operation. This is `FW_Unsupported` in the CLI and support matrix. |
+| `unavailable` | Lancontrol has not implemented the operation for this profile. It could be added later; this is not a firmware limitation. |
+| `unsupported` | The requested profile, mode, field, or options are outside the admitted scope. This includes qualification policy and is not evidence that the firmware lacks the feature. |
 | `conflict` | Running state, a safety guard, or a competing apply prevented the change. Reread and resolve the conflict. |
-| `unavailable` | Connection, authentication, or a required device read/probe failed. `reason: "login_rejected"` identifies an explicit device login rejection when the driver can distinguish it. |
+| `authentication_failed` | The device rejected authentication, when the driver can distinguish it. Check the credentials. |
+| `operation_failed` | This attempt could not connect or complete a required operation, read, or capability probe. Investigate the failure; it says nothing about feature support. |
 | `apply_uncertain` | At least one native write was attempted. `error.outcome` is `"unknown"`. Reread running state before proceeding. |
+
+The error code describes the requested operation, not the whole device.
+For example, the qualified TL-SG108E v4 build reports `fw_unsupported` for
+`GET /ntp` but `unavailable` for `GET /qos`: its firmware exposes QoS and
+Lancontrol does not implement that read. A false or omitted capability flag
+alone is not evidence for either classification. Older binaries used
+`unavailable` for runtime failures; use the executable's `api openapi`
+contract when supporting multiple builds.
 
 One-shot `conflict` responses can include a machine-readable `reason`,
 `affected_resources`, and `suggested_readback`. For example, `vlan_in_use_as_pvid`
@@ -290,16 +302,22 @@ device identity. `GET /capabilities` returns capability flags directly:
 `management_ipv4`, `management_ipv4_plan`, `management_ipv4_write`, and
 additional feature flags such as `interface_status`, `interface_counters`,
 `syslog`, and `syslog_write` when present. Capability keys are not URL paths.
-Unavailable optional capabilities are omitted; a failed write-capability
-probe returns `unavailable` from `/capabilities` or `/snapshot` while direct
+Unbound optional capabilities are omitted; a failed write-capability
+probe returns `operation_failed` from `/capabilities` or `/snapshot` while direct
 inventory reads may still work.
-A false VLAN, interface, or LAG capability results in `[]` in `/snapshot`
-and `unsupported` from the corresponding direct read. An empty array with a
+A false VLAN, interface, or LAG capability results in `[]` in `/snapshot`.
+A direct read without an implementation reports `unavailable`, or a
+qualification boundary reports `unsupported`. An empty array with a
 true capability means the read found no rows. There is no per-field write
 capability for most interface fields; `port_isolation_write` specifically
 indicates the `isolated` setting. Use `--dry-run` to validate a request.
 
 `/vlans` reports `vlan_id`, `name`, `tagged_ports`, and `untagged_ports`.
+`GET /vlan-definitions` (`vlan_definitions` capability) reports running
+`vlan_id` and `name` without a membership claim. On Aruba Instant it lists
+explicit single-ID name mappings, not unnamed datapath VLANs or VLAN pools.
+On devices with a VLAN membership reader it projects the same IDs and names
+as `/vlans`. It does not enable VLAN changes or imply membership support.
 `/interfaces/{id}/vlan` derives `tagged_vlans` and `untagged_vlans` from
 reported VLAN membership and includes the interface's independent `pvid`
 when available. VLAN IDs and PVIDs are integers. Port and LAG labels are
@@ -331,10 +349,10 @@ The API uses bare slot IDs; the connected shell spells storage names with
 a trailing colon, such as `image2:` or `config2:`.
 
 ```sh
-switchctl api get /boot/firmware --host HOST
-switchctl api patch /boot/firmware --host HOST -d '{"next_boot":"image2"}' --dry-run
-switchctl api get /boot/configuration --host HOST
-switchctl api patch /boot/configuration --host HOST -d '{"next_boot":"config2"}' --dry-run
+lanctl api get /boot/firmware --host HOST
+lanctl api patch /boot/firmware --host HOST -d '{"next_boot":"image2"}' --dry-run
+lanctl api get /boot/configuration --host HOST
+lanctl api patch /boot/configuration --host HOST -d '{"next_boot":"config2"}' --dry-run
 ```
 
 Use `--apply` to update and verify a selection. Applying an already selected
@@ -387,9 +405,9 @@ missing entry is a no-op. Adding the same host with different options is a
 conflict. Peer-only requests preserve the current clock mode.
 
 ```sh
-switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"add":{"host":"time.example"}}'
-switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"remove":"time.example"}'
-switchctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"mode":"unicast"}'
+lanctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"add":{"host":"time.example"}}'
+lanctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"remove":"time.example"}'
+lanctl api patch /ntp --host 192.0.2.2 --dry-run -d '{"mode":"unicast"}'
 ```
 
 The GS308T and TEG-3284WS accept peer additions while in Local Time. Add the
@@ -401,7 +419,7 @@ Time; in that case activation uses its documented defaults (64-second interval,
 from Local Time send mode and the initial peers in the same request:
 
 ```sh
-switchctl api patch /ntp --host 192.0.2.2 --dry-run \
+lanctl api patch /ntp --host 192.0.2.2 --dry-run \
   -d '{"mode":"unicast","servers":[{"host":"192.0.2.10","role":"primary","port":123},{"host":"time.example","role":"secondary","port":123}]}'
 ```
 
@@ -430,9 +448,9 @@ forwarding state where available. `port` and `transport` are omitted if the
 native read cannot establish them. Neither enable flag proves collector delivery.
 
 ```sh
-switchctl api get /syslog --host 192.0.2.2
-switchctl api post /syslog --host 192.0.2.2 -d '{"host":"collector.example","port":5140}' --dry-run
-switchctl api delete /syslog/collector.example --host 192.0.2.2 --dry-run
+lanctl api get /syslog --host 192.0.2.2
+lanctl api post /syslog --host 192.0.2.2 -d '{"host":"collector.example","port":5140}' --dry-run
+lanctl api delete /syslog/collector.example --host 192.0.2.2 --dry-run
 ```
 
 Use `--apply` in place of `--dry-run` to change the switch and verify native
@@ -571,7 +589,7 @@ For system metadata, use `get /system` for current settings and
 and `system_contact_write`. For example:
 
 ```sh
-switchctl api patch /system --host switch.example --data-file - --dry-run <<'JSON'
+lanctl api patch /system --host switch.example --data-file - --dry-run <<'JSON'
 {"location":"Rack 12"}
 JSON
 ```
@@ -599,7 +617,7 @@ reject an operation before it becomes a no-op.
 For example, preview a VLAN deletion without sending a body:
 
 ```sh
-switchctl api delete /vlans/42 --host 192.0.2.10 --username admin --dry-run
+lanctl api delete /vlans/42 --host 192.0.2.10 --username admin --dry-run
 ```
 
 ## Read, preview, execute, verify
@@ -633,11 +651,11 @@ TRENDnet switch. In this example port `7` is the only tagged member and
 must pass the affected-port checks.
 
 ```sh
-switchctl api get /snapshot --host 192.0.2.10 --username admin
+lanctl api get /snapshot --host 192.0.2.10 --username admin
 cat > vlan-intent.json <<'JSON'
 {"tagged_ports":[]}
 JSON
-switchctl api patch /vlans/42 --host 192.0.2.10 --username admin --data-file vlan-intent.json --dry-run
+lanctl api patch /vlans/42 --host 192.0.2.10 --username admin --data-file vlan-intent.json --dry-run
 ```
 
 A successful dry run for the example state parses as:
@@ -660,15 +678,15 @@ Here `data.would_change` is `true`; the planned operation clears port `7` from
 After review and authorization, apply and verify with:
 
 ```sh
-switchctl api patch /vlans/42 --host 192.0.2.10 --username admin --data-file vlan-intent.json --apply
-switchctl api get /snapshot --host 192.0.2.10 --username admin
+lanctl api patch /vlans/42 --host 192.0.2.10 --username admin --data-file vlan-intent.json --apply
+lanctl api get /snapshot --host 192.0.2.10 --username admin
 ```
 
 Issue the second command after checking the apply result.
 
 ## Management IPv4
 
-Use `switchctl api get /management/ipv4 --host HOST` on profiles with the
+Use `lanctl api get /management/ipv4 --host HOST` on profiles with the
 `management_ipv4` capability. Use `patch /management/ipv4 --apply` on
 profiles with `management_ipv4_write`; `management_ipv4_plan` indicates
 whether the same operation supports an optional `--dry-run`. `configured` and `effective`
@@ -710,7 +728,7 @@ mode, or gateway change, `after.effective` is absent because the switch has
 not been changed.
 
 ```sh
-switchctl api patch /management/ipv4 --host 192.0.2.10 --data-file - --dry-run <<'JSON'
+lanctl api patch /management/ipv4 --host 192.0.2.10 --data-file - --dry-run <<'JSON'
 {"mode":"static","address":"192.0.2.20/24","gateway":"192.0.2.1","name_servers":["192.0.2.53"]}
 JSON
 ```
@@ -737,8 +755,8 @@ They are separate from boot image selection and cannot be staged in a
 JSON Lines configuration session.
 
 ```sh
-switchctl api post /startup-config/save --host HOST --apply
-switchctl api post /system/reboot --host HOST --apply
+lanctl api post /startup-config/save --host HOST --apply
+lanctl api post /system/reboot --host HOST --apply
 ```
 
 A successful save reports `verified_resources` and the selected `slot`
@@ -755,8 +773,8 @@ The driver checks available management, aggregation, and loop-protection
 state before transmitting the test. A cable test can disrupt the tested link.
 
 ```sh
-switchctl api post /interfaces/7/cable-test --host HOST --apply
-switchctl command --host HOST test l1 cable base-t interfaces 7 --apply
+lanctl api post /interfaces/7/cable-test --host HOST --apply
+lanctl command --host HOST test l1 cable base-t interfaces 7 --apply
 ```
 
 The action takes no request body and cannot be staged, previewed, or forced.
@@ -785,13 +803,11 @@ submitting another write. There is no atomic batch or automatic rollback.
 
 ## Read-only Ansible and Terraform examples
 
-Install `switchctl` on the automation runner and inject `SWITCHCTL_PASSWORD`
+Install `lanctl` on the automation runner and inject `LANCONTROL_PASSWORD`
 into the runner environment for a password-authenticated device. These
-examples only collect inventory. For managed mutations, use a dedicated
-integration and check its release's API compatibility:
-
-- **ansible-switchctl** — https://github.com/cavanaug/ansible-switchctl
-- **terraform-provider-switchctl** — https://github.com/cavanaug/terraform-provider-switchctl
+examples only collect inventory. For mutations, check the integration
+against the current executable's emitted contract and preview the change
+on the exact target profile.
 
 In Ansible, use `ansible.builtin.command` with `argv` on the controller.
 Set `switch_host` in your inventory. Add `--username` and the username as
@@ -802,7 +818,7 @@ separate entries if the profile requires them.
   delegate_to: localhost
   check_mode: false
   ansible.builtin.command:
-    argv: [switchctl, api, get, /vlans, --host, "{{ switch_host }}"]
+    argv: [lanctl, api, get, /vlans, --host, "{{ switch_host }}"]
     expand_argument_vars: false
   register: switch_vlans
   changed_when: false
@@ -833,19 +849,19 @@ import subprocess
 import sys
 
 query = json.load(sys.stdin)
-args = ["switchctl", "api", "get", "/vlans", "--host", query["host"]]
+args = ["lanctl", "api", "get", "/vlans", "--host", query["host"]]
 if query.get("username"):
     args.extend(["--username", query["username"]])
 result = subprocess.run(args, capture_output=True, text=True, timeout=30)
 if result.returncode != 0:
-    sys.exit("switchctl VLAN read failed")
+    sys.exit("lanctl VLAN read failed")
 envelope = json.loads(result.stdout)
 if (
     envelope.get("api_version") != 1
     or "error" in envelope
     or not isinstance(envelope.get("data"), list)
 ):
-    sys.exit("unexpected switchctl response")
+    sys.exit("unexpected lanctl response")
 print(json.dumps({"vlans_json": json.dumps(envelope["data"])}))
 ```
 
@@ -879,7 +895,7 @@ or `get /snapshot` to check what the connected device exposes.
 
 - An unrecognized web UI revision leaves inventory available with both write
   capabilities `false`. A failed UI probe makes `/snapshot` and mutations
-  return `unavailable`; `/device` and the direct inventory reads can
+  return `operation_failed`; `/device` and the direct inventory reads can
   still succeed. Direct reads do not establish write support.
 - Both previews and writes require a literal management IP. A write uses a
   local TRENDnet lock keyed by address, shared by cooperating tools using
@@ -967,8 +983,8 @@ configuration matched the baseline. These updates are excluded by
 For example, preview a port description change:
 
 ```sh
-switchctl command --dry-run --host 192.0.2.10 --username admin \
-  interface 4 description Lab
+lanctl api patch /interfaces/4 --host 192.0.2.10 --username admin \
+  --dry-run -d '{"description":"Lab"}'
 ```
 
 ### NETGEAR CLI access settings
@@ -984,7 +1000,7 @@ For example, preview disabling Telnet using the authenticated web management
 origin:
 
 ```sh
-switchctl api patch /management/telnet-cli --host 192.0.2.10 -d '{"enabled":false}' --dry-run
+lanctl api patch /management/telnet-cli --host 192.0.2.10 -d '{"enabled":false}' --dry-run
 ```
 
 ### NETGEAR VLAN and interface writes
@@ -1017,11 +1033,29 @@ are `2`–`4093`, except `4089` and the active management VLAN. Names are
 A VLAN with dynamic or forbidden members cannot have its membership
 rewritten or be deleted. A VLAN in use as a PVID cannot be deleted.
 
-Affected physical ports (`g1`–`g26`) must be standalone with a known link state.
+Affected physical ports (`g1`–`g26`) must normally be standalone with a known link state.
 Interface writes support PVID, frame admission, administrative state, and
 descriptions of up to 64 printable ASCII characters with no surrounding
 spaces. Changing a PVID requires existing untagged membership in the
 destination VLAN.
+
+On GS324T `1.0.0.43` / `B1.0.0.5`, a physical EtherChannel member can be
+disabled or re-enabled by itself. Supply only `enabled` in the request.
+The preview reports the EtherChannel and possible traffic interruption;
+`--force` cannot bypass the protection. Shutting down a member of a LAG
+that carries the management VLAN requires another confirmed active member
+of that LAG or an active standalone untagged port on the management VLAN.
+The driver checks the projected sequence of staged shutdowns and rechecks
+the path before each write. Re-enabling a member for recovery does not
+require an alternate path. The driver checks member configuration and
+verifies the port's administrative state even if the firmware reports an
+error after applying it. This member-port path is fixture-tested and
+excluded by `--verified-only`.
+
+```sh
+lanctl api patch /interfaces/g21 --host 192.0.2.10 --dry-run \
+  -d '{"enabled":false}'
+```
 
 A VLAN create or a membership-only update to an existing static VLAN can
 include tagged logical interfaces `l1`–`l8`. Each LAG must already have at
@@ -1031,13 +1065,33 @@ If the second step fails, the result is `apply_uncertain` and the new VLAN
 may exist without the requested membership.
 Use `show port-channel dense` or `api get /lags` to read configured and
 active members. Tagged LAG writes are fixture-tested and excluded by
-`--verified-only`. LAG configuration and logical-interface untagged or
-PVID writes are not supported.
+`--verified-only`. Creating or reconfiguring a LAG through Lancontrol and
+writing a logical PVID on its own are unavailable on this profile.
 
 ```sh
-switchctl api post /vlans --host 192.0.2.10 --dry-run \
+lanctl api post /vlans --host 192.0.2.10 --dry-run \
   -d '{"vlan_id":10,"name":"MGMT","tagged_ports":["g5","l2"]}'
 ```
+
+To move an existing GS324T `1.0.0.43` / `B1.0.0.5` logical LAG's untagged
+assignment and PVID together, use:
+
+```sh
+lanctl api patch /interfaces/l1/vlan --host 192.0.2.10 --dry-run \
+  -d '{"vlan_id":20}'
+```
+
+This access VLAN move requires an enabled LAG with at least two confirmed
+physical members and one untagged VLAN matching its PVID. The destination must
+already exist. The driver rechecks the live model, firmware, bootloader, and
+chassis serial against the authenticated session when planning and applying
+this operation. Moving off the management VLAN requires another active
+standalone port with untagged membership and its PVID on that VLAN. Frame
+admission and the LAG configuration are preserved. Firmware marks the previous
+VLAN forbidden on the LAG; a reversal restores the assignment but can leave
+the opposite exclusion. The preview reports this side effect. The stock form
+was exercised on a disconnected LACP group; driver apply and readback are
+fixture-tested. `--verified-only` excludes this operation.
 
 A description-only interface update can set or clear the native description
 of `l1`–`l8`. The same 64-character description constraint applies. The
@@ -1080,13 +1134,7 @@ configuration, and at most one active physical link with all link states
 known. Preview the mode, VLAN 1 membership, and PVIDs before applying:
 
 ```sh
-switchctl command --dry-run --host 192.0.2.10 --username admin vlan dot1q disable
-```
-
-The corresponding API preview is:
-
-```sh
-switchctl api patch /vlans/mode --host 192.0.2.10 -d '{"mode":"none"}' --dry-run
+lanctl api patch /vlans/mode --host 192.0.2.10 -d '{"mode":"none"}' --dry-run
 ```
 
 - VLAN names are 1–10 ASCII letters, digits, hyphens, or underscores. A
@@ -1106,6 +1154,6 @@ switchctl api patch /vlans/mode --host 192.0.2.10 -d '{"mode":"none"}' --dry-run
 Preview creating VLAN 42 with a tagged member:
 
 ```sh
-switchctl command --dry-run --host 192.0.2.10 --username admin \
-  vlan create 42 Lab with tagged ports 2
+lanctl api post /vlans --host 192.0.2.10 --username admin --dry-run \
+  -d '{"vlan_id":42,"name":"Lab","tagged_ports":["2"]}'
 ```

@@ -7,8 +7,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -73,7 +74,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 		if err := ctx.Err(); err != nil {
 			return switches.Result{}, writeFailure(i, err)
 		}
-		_, sendErr := d.exchange(ctx, step.path, mirrorPath, step.query, nil)
+		_, sendErr := d.applyForm(ctx, step.path, mirrorPath, step.query, portGroup)
 		actual, readErr := d.readMirrorState(ctx)
 		if sendErr != nil || readErr != nil || !actual.session.Equal(step.after) || !before.sameProtectedState(actual) {
 			return switches.Result{}, fmt.Errorf("%w: could not verify TP-Link mirroring and protected state after %s", switches.ErrApplyUncertain, step.path)
@@ -85,6 +86,7 @@ func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorInt
 }
 
 func (d *device) readMirrorState(ctx context.Context) (mirrorState, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	running, management, err := d.readProtectedState(ctx)
 	if err != nil {
 		return mirrorState{}, err

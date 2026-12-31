@@ -13,28 +13,34 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/display"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/display"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const commandUsage = `Usage:
-  wifictl command [--output MODE] --host HOST [--username USER] show RESOURCE
-  wifictl command [--output MODE] --host HOST [--username USER] show clients [detail]
-  wifictl command [--output MODE] --host HOST [--username USER] show images available
-  wifictl command --host HOST [--username USER] disconnect client MAC interface IFACE {--dry-run|--apply}
-  wifictl command [--output MODE] --host HOST [--username USER] show rf [RADIO] [detail]
-  wifictl command [--output MODE] --host HOST [--username USER] scan RADIO [frequency MHZ ...]
-  wifictl command [--output MODE] --replay DIRECTORY show RESOURCE
+  lanctl command [--output MODE] --host HOST [--username USER] show RESOURCE
+  lanctl command --host HOST [--username USER] show running-config
+  lanctl command --host HOST [--username USER] show running-config {sanitized|plaintext}
+  lanctl command --host HOST [--username USER] show running-config --key-profile ALIAS
+  lanctl command --host HOST copy running-config client:PATH [--key-profile ALIAS]
+  lanctl command --host HOST copy client:PATH running-config {--dry-run|--apply} [--key-profile ALIAS]
+  lanctl command [--output MODE] --host HOST [--username USER] show clients [detail]
+  lanctl command [--output MODE] --host HOST [--username USER] show images available
+  lanctl command --host HOST [--username USER] disconnect client MAC interface IFACE {--dry-run|--apply}
+  lanctl command [--output MODE] --host HOST [--username USER] show rf [RADIO] [detail]
+  lanctl command [--output MODE] --host HOST [--username USER] scan RADIO [frequency MHZ ...]
+  lanctl command [--output MODE] --replay DIRECTORY show RESOURCE
 
 Tables default to --output simple. Use --output pretty for styled tables on a terminal.
 Use show capabilities to see which commands the access point supports.
 Use --verified-only to require a verified OpenWrt build for firmware-dependent features.
 `
 
-const firmwareUpgradeHint = "Use switchctl to perform firmware upgrades."
+const firmwareUpgradeHint = "Use lanctl to perform firmware upgrades."
 
-func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error {
+func (c CLI) runCommand(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	flags := flag.NewFlagSet("command", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var target Target
@@ -57,17 +63,23 @@ func (c CLI) runCommand(ctx context.Context, args []string, out io.Writer) error
 	if (target.Host == "") == (target.Replay == "") || target.Replay != "" && target.Username != "" {
 		return invalid("provide one --host or --replay; see command --help")
 	}
-	if operation, _, _, err := readCommand(flags.Args()); err != nil || operation == "pending" {
-		return invalid("expected show RESOURCE, scan RADIO, or disconnect client; see command --help")
+	words := flags.Args()
+	if len(words) > 0 && words[0] == "copy" {
+		if _, err := parseConfigCopy(words); err != nil {
+			return err
+		}
+	} else if operation, _, _, err := readCommand(words); err != nil || operation == "pending" {
+		return invalid("expected show RESOURCE, scan RADIO, disconnect client, or copy; see command --help")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode)}
+	s := console{cli: c, out: shellio.WithOutputMode(out, outputMode), stderr: stderr}
+	s.bindPlaintextConfirmation(in, out)
 	if err := s.connect(ctx, target); err != nil {
 		return err
 	}
 	defer s.disconnect()
-	return s.read(ctx, flags.Args())
+	return s.execute(ctx, words)
 }
 
 func addScanFrequency(frequencies *[]int, value string) error {
@@ -80,6 +92,13 @@ func addScanFrequency(frequencies *[]int, value string) error {
 }
 
 func readCommand(words []string) (operation, radio string, frequencies []int, err error) {
+	if len(words) == 4 && words[0] == "show" && words[1] == "running-config" && words[2] == "--key-profile" {
+		return "running-config", "", nil, nil
+	}
+	if len(words) == 3 && words[0] == "show" && words[1] == "running-config" &&
+		(words[2] == "sanitized" || words[2] == "plaintext") {
+		return "running-config", "", nil, nil
+	}
 	if len(words) >= 2 && words[0] == "disconnect" && words[1] == "client" {
 		_, _, err := parseClientDisconnectCommand(words)
 		return wireless.DisconnectClient, "", nil, err
@@ -123,7 +142,7 @@ func readCommand(words []string) (operation, radio string, frequencies []int, er
 			return "device", "", nil, nil
 		case "pending":
 			return "pending", "", nil, nil
-		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "regulatory", "visual":
+		case "device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "regulatory", "visual", "running-config":
 			return words[1], "", nil, nil
 		}
 	}
@@ -135,7 +154,12 @@ func (s *console) read(ctx context.Context, words []string) error {
 	if err != nil {
 		return err
 	}
+	if words[0] == "show" {
+		ctx = readsnapshot.Ensure(ctx)
+	}
 	switch operation {
+	case "running-config":
+		return s.showRunningConfig(ctx, words[2:])
 	case wireless.DisconnectClient:
 		mutation, apply, err := parseClientDisconnectCommand(words)
 		if err != nil {
@@ -147,7 +171,7 @@ func (s *console) read(ctx context.Context, words []string) error {
 		}
 		target := change.ClientDisconnect
 		if target == nil {
-			return wireless.Unavailable("client disconnect did not return a station")
+			return wireless.OperationFailed("client disconnect did not return a station")
 		}
 		action := "Would disconnect"
 		if change.Applied {
@@ -169,10 +193,12 @@ func (s *console) read(ctx context.Context, words []string) error {
 	case "device":
 		_, err = fmt.Fprintf(s.out, "%s %s\nFirmware: %s\n",
 			display.Value(s.device.Vendor), display.Value(s.device.Model), display.Value(s.device.Firmware))
-		return err
+		if err != nil {
+			return err
+		}
+		return s.showOperatingMode()
 	case "capabilities":
-		_, err = fmt.Fprintf(s.out, "Bands: %s\nCommands:\n%s\n", bands(s.caps.Bands), strings.Join(s.commands(), "\n"))
-		return err
+		return s.showCapabilities(nil)
 	case "pending":
 		if s.draft == nil {
 			_, err = fmt.Fprintln(s.out, "No pending change.")
@@ -191,13 +217,34 @@ func (s *console) read(ctx context.Context, words []string) error {
 	return printObservation(s.out, result)
 }
 
+func (s *console) showCapabilities(label func(string) string) error {
+	if err := s.showOperatingMode(); err != nil {
+		return err
+	}
+	if s.mode.restriction != "" {
+		if _, err := fmt.Fprintln(s.out, "Mode restriction:", display.Value(s.mode.restriction)); err != nil {
+			return err
+		}
+	} else if _, err := fmt.Fprintf(s.out, "Bands: %s\n", bands(s.caps.Bands)); err != nil {
+		return err
+	}
+	commands := s.commands()
+	if label != nil {
+		for i, name := range commands {
+			commands[i] = label(name)
+		}
+	}
+	_, err := fmt.Fprintf(s.out, "Commands:\n%s\n", strings.Join(commands, "\n"))
+	return err
+}
+
 func (s *console) showAvailableImages(ctx context.Context) error {
 	if s.releases == nil {
 		return wireless.Unsupported("firmware release checks are not available on this connection")
 	}
 	releases, err := s.releases.OpenWrtReleases(ctx)
 	if err != nil {
-		return wireless.Unavailable(err.Error())
+		return wireless.OperationFailed(err.Error())
 	}
 	if err := shellio.ShowOpenWrtReleases(s.out, releases); err != nil {
 		return err
@@ -356,7 +403,7 @@ func printObservation(out io.Writer, result any) error {
 				number(survey.ActiveMS), number(survey.BusyMS), number(survey.Utilization), strconv.FormatBool(survey.InUse))
 		}
 	default:
-		return wireless.Unavailable("unexpected wireless observation")
+		return wireless.OperationFailed("unexpected wireless observation")
 	}
 	return table.Flush()
 }

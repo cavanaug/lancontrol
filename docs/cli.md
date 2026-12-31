@@ -1,8 +1,8 @@
 # CLI reference: an Arista EOS subset
 
-**switchctl** — https://github.com/cavanaug/switchctl — uses
+**lanctl** — https://github.com/cavanaug/lancontrol — uses
 [Arista EOS](https://www.arista.com/en/um-eos/eos-command-line-interface-cli)
-as the reference for its connected shell and `switchctl command`. A supported
+as the reference for its connected shell and `lanctl command`. A supported
 command should follow EOS syntax, mode, and behavior as closely as the target
 switch allows. Each switch profile exposes the operations it can verify.
 Use `?` and `show capabilities` in the connected shell for the grouped list
@@ -13,10 +13,10 @@ Reads, configuration changes, and previews are listed separately.
 
 | Status | Meaning |
 | --- | --- |
-| **Available (vX.Y.Z)** | Supported on this connection. The version is the first named switchctl source version supporting that operation on the profile. |
+| **Available (vX.Y.Z)** | Supported on this connection. The version is the first named lanctl source version supporting that operation on the profile. |
 | **Available (?)** | Supported on this connection; the introduction is untraced or newer than the last named source version. |
-| **Not-Implemented** | The exact profile exposes the operation, but switchctl does not implement it there. |
-| **Unavailable** | The exact stock management firmware does not expose the operation. |
+| **FW_Unsupported** | The exact stock firmware was confirmed not to support the operation. |
+| **Unavailable** | Lancontrol has not implemented this operation for the profile; it could be added later. A connection, login, or read failure is not this status. |
 | **Unknown** | Evidence is missing, or an existing implementation is not bound on this connection (for example under `--verified-only`). |
 
 The full view reports profile support even while in configuration mode;
@@ -26,17 +26,17 @@ The [Automation API](automation.md) continues to expose capability booleans.
 See the [shell walkthrough](../README.md#stage-and-commit-changes) and
 [stateless command examples](../README.md#run-a-stateless-command).
 
-Set `SWITCHCTL_USERNAME` for the default login in the shell and one-shot
+Set `LANCONTROL_USERNAME` for the default login in the shell and one-shot
 commands. An explicit username in `connect HOST USERNAME`, the `--username`
-flag for `switchctl command`, or an SSH URL takes precedence.
-Set `SWITCHCTL_PASSWORD` for password-authenticated web connections.
+flag for `lanctl command`, or an SSH URL takes precedence.
+Set `LANCONTROL_PASSWORD` for password-authenticated web connections.
 See [Shared device inventory](device-inventory.md) for aliases and saved
 web passwords.
 
 On stock TRENDnet TEG-3284WS, adding tagged membership to a protected port
 that isn't already in the VLAN raises a warning. Other VLAN or port changes
-on listed ports require `commit --force` or `switchctl command --force`.
-Use `--force` on the preview as well to check the same operation.
+on listed ports require `commit --force` in the connected shell.
+Preview using `commit --dry-run --force` to check the same operation.
 
 ### Network debug logs
 
@@ -44,17 +44,19 @@ Put `--debug LEVEL` before the command to troubleshoot a device connection,
 including in the shell, one-shot mode, or Automation API.
 
 ```sh
-switchctl --debug 2 api get /ntp --host switch.example
-switchctl --debug 3 --debug-output stderr api get /ntp --host switch.example
-wifictl --debug 2 --debug-output ./debug-logs shell
-wifictl --debug 3 command --host ssh://ap.example show wlans
+lanctl --debug 2 api get /ntp --host switch.example
+lanctl --debug 3 --debug-output stderr api get /ntp --host switch.example
+lanctl --debug 2 --debug-output ./debug-logs shell
+lanctl --debug 3 command --host ssh://ap.example show wlans
+lanctl --debug 2 --debug-output stderr command --host AP --verified-only show running-config section vlan
 ```
 
 | Level | What is logged |
 | --- | --- |
-| `1` | Connection attempts, destination, selected driver, qualified model and revisions, and failures |
-| `2` | Also device HTTP methods, URLs, response status and timing, and SSH operation names and timing |
-| `3` | Also available HTTP DNS, TCP and TLS timing, redirects, retries, and transport fallback |
+| `1` | Connection attempts, selected driver, qualified model and revisions, and failures |
+| `2` | Also completed device HTTP requests and SSH operations, with a short purpose and timing |
+| `3` | Also HTTP redirects, retries, and transport fallback |
+| `4` | Also HTTP DNS, TCP, and TLS timing and per-request connection acquisition and reuse |
 
 By default, each invocation with `--debug` creates a private, timestamped file in
 `$XDG_STATE_HOME/lancontrol/logs/`, falling back to
@@ -63,10 +65,34 @@ the file there instead, or `--debug-output stderr` to stream the log without
 creating a file. Put both debug options before the command. In file mode,
 the path is printed to stderr. JSON and JSON Lines stay on stdout.
 
-Logs retain device addresses and paths but
-omit credentials, tokens, headers, payloads, raw SSH commands, and
-device-generated backup filenames. Query parameters are omitted except for
-known device command selectors.
+Each line begins with severity (`ERROR`, `WARN`, `INFO`, or `DEBUG`) and
+local time in 24-hour `HH:mm:ss` format. Severity is separate from the
+`--debug` verbosity setting. On interactive stderr, severity is colored
+unless `NO_COLOR` is set to a nonempty value or `TERM` is `dumb`. Files and
+redirected stderr use plain text.
+
+Network lines combine the protocol and action in the third column, such as
+`ssh/command`, `http/post`, or `https/get`, followed by a description of
+up to 25 characters, such as `Read NTP`, and result details.
+Device discovery summaries leave the transport column blank.
+Network logs omit target hostnames and addresses. HTTP lines show
+the relative URL. Only validated, non-secret query selectors are included,
+such as `?p=2` on the GS324T LAG membership page. Logs omit credentials,
+tokens, headers, payloads, raw SSH
+transcripts, and device-generated backup filenames.
+For Aruba Instant, level 2 records each native CLI command sent over the SSH
+session, with its outcome and timing. Fixed syntax such as `show version` and
+`commit apply no-save` is shown verbatim. Dynamic arguments and filter text
+are omitted (`<args>` and `<filter>`), and an unrecognized command is logged
+as `<unclassified>`. No echoed input, prompt, response or configuration body
+is part of the trace. Level 1 also shows connection and reconnect events and
+failed command attempts.
+
+OpenWrt traces also include a `command` field. Known fixed commands such as
+`ubus call system board` appear in full. Recognized commands with dynamic
+arguments or inline programs show `<args>` or `<script>`; other compound
+operations show `<shell script>`. Transactions show `exec sh -s` without
+the script sent on stdin.
 
 ### Table output
 
@@ -78,8 +104,8 @@ Text values keep any quotes they contain and display control characters as
 escapes.
 
 ```sh
-switchctl shell --output simple
-switchctl command --output pretty --host switch.example show mac address-table
+lanctl shell --output simple
+lanctl command --output pretty --host switch.example show mac address-table
 ```
 
 Pretty tables use standard Unicode and do not require a Nerd Font. Set
@@ -89,7 +115,7 @@ addresses are bright blue, and MAC addresses are muted yellow. CIDR prefix
 lengths, routine port IDs, and configured on/off values stay neutral.
 Redirected output and `TERM=dumb`
 use the plain layout. This option affects tables only; use
-`switchctl api get /bridge/fdb --host switch.example` for the typed JSON
+`lanctl api get /bridge/fdb --host switch.example` for the typed JSON
 forwarding table.
 
 ### Shell editing and history
@@ -122,8 +148,8 @@ or **Esc** to cancel. Use **n** to repeat an accepted search in the same
 direction or **N** to reverse it. In Emacs or vi insert mode, use **Ctrl-R**
 or **Ctrl-S** for incremental search.
 When it exits, the shell saves the latest 100 entries in
-`$XDG_STATE_HOME/switchctl/history.json`, or
-`~/.local/state/switchctl/history.json` by default. A submitted command
+`$XDG_STATE_HOME/lanctl/history.json`, or
+`~/.local/state/lanctl/history.json` by default. A submitted command
 line is recorded as typed, even if it fails or is invalid. Start the
 line with a space to omit it. Credential prompts and non-interactive
 commands do not add entries.
@@ -132,12 +158,12 @@ commands do not add entries.
 
 From a connected shell, `connect HOST [USERNAME]` closes the current session
 and opens the requested target. If the new connection fails, the shell is
-disconnected. If there are pending changes, `connect` requires an explicit
-`disconnect`; run `commit` or `abort` before disconnecting.
+disconnected. Finish or abort an open configuration session before
+connecting to another device.
 
 After a successful automatic fallback to HTTP, the shell and `command`
-remember that result under `$XDG_CACHE_HOME/switchctl/http-fallback-v1/`
-(`~/.cache/switchctl/http-fallback-v1/` by default). On repeat connections
+remember that result under `$XDG_CACHE_HOME/lanctl/http-fallback-v1/`
+(`~/.cache/lanctl/http-fallback-v1/` by default). On repeat connections
 to that IP, the initial public HTTPS TCP probe gets a shorter timeout.
 The CLI still checks the live login surface, authenticates and checks the
 device profile. The cache contains empty, private timestamp markers; it
@@ -166,7 +192,7 @@ and leaves unknown fields blank. Numeric group IDs without a separate logical
 interface identifier appear as `Po1`, `Po2`, and so on. `show port-channel
 dense` shows the configured and active members.
 
-| Task | Typical Cisco IOS / IOS XE | switchctl's EOS subset |
+| Task | Typical Cisco IOS / IOS XE | lanctl's EOS subset |
 | --- | --- | --- |
 | Start editing | `configure terminal` edits the running configuration. | `configure terminal` applies supported commands immediately; `configure session [NAME]` stages edits. |
 | Review pending edits | Ordinary configuration mode has no candidate diff. | In a configuration session, `show session-config diffs` displays what the draft would change. |
@@ -180,7 +206,7 @@ the [EOS IPv4 reference](https://www.arista.com/en/um-eos/eos-ipv4), and the
 [Catalyst setup guide](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/software/release/17-15/configuration_guide/sys_mgmt/b_1715_sys_mgmt_9300_cg/performing_device_setup_configuration.html)
 for the native workflows.
 
-## Where switchctl differs from EOS
+## Where lanctl differs from EOS
 
 See [Variances from Arista EOS](eos-variances.md) for syntax, output, and
 behavior differences, the device or workflow constraint behind each one,
@@ -192,7 +218,7 @@ Use `show running-config` in the connected shell, or run it as a one-shot
 command:
 
 ```sh
-switchctl command --host switch.example show running-config
+lanctl command --host switch.example show running-config
 ```
 
 The view starts with comment lines identifying the vendor, model, and available
@@ -258,15 +284,17 @@ command does not save changes or substitute live settings.
 ### Merging a local configuration file
 
 On profiles with a native change-set writer, `copy client:PATH running-config`
-merges settings from a local, EOS-style file. In the connected shell, use:
+merges settings from a local `lanctl` backup. Start with an export; the
+merged settings use EOS stanzas. In the connected shell, use:
 
 ```text
+copy running-config client:./switch.cfg
 copy client:./switch.cfg running-config --dry-run
 copy client:./switch.cfg running-config --apply
 ```
 
 For a one-shot invocation, use
-`switchctl command --host HOST --dry-run copy client:./switch.cfg running-config`.
+`lanctl command --host HOST copy client:./switch.cfg running-config --dry-run`.
 Choose exactly one of `--dry-run` and `--apply`. Preview lists line numbers and
 before/after values. Apply previews the complete file again, checks that
 baseline under the driver's apply lock, and verifies each change. Settings
@@ -338,8 +366,16 @@ port's admission and ingress filtering. It rejects tagged or ambiguous
 membership and protected ports or VLANs rather than converting them to
 access mode. `configure terminal` applies the same edit immediately.
 
-The same command is available as
-`switchctl command --host HOST --dry-run interface PORT switchport access vlan ID`.
+To preview the same change in one shot, pass a complete staged block:
+
+```sh
+lanctl command --host HOST --dry-run 'configure session
+interface 4
+ switchport access vlan 300
+exit
+commit'
+```
+
 The exact profile's access VLAN path is operator-attested and available with
 `--verified-only`. With that flag, the driver's change set accepts access VLAN
 edits only; other fixture-qualified batch operations remain excluded.
@@ -361,15 +397,10 @@ no next-boot selector.
 Use `boot system image2:` or `boot startup-config config2:` in global
 `configure terminal` mode. `boot system` follows EOS's firmware selection
 syntax, using a device slot name in place of a file path.
-`boot startup-config` is a switchctl extension. Both change the selection
+`boot startup-config` is a lanctl extension. Both change the selection
 for a later reboot.
 
-Standalone commands require an explicit mode:
-
-```sh
-switchctl command --host HOST --dry-run boot system image2:
-switchctl command --host HOST --apply boot startup-config config2:
-```
+For a one-shot preview or apply, use the [boot selection API](automation.md#next-boot-selection) with an explicit mutation mode.
 
 See the [boot selection support matrix](supported-devices.md#boot-selection-qualification)
 for profile and firmware coverage.
@@ -380,8 +411,8 @@ Use `write memory --apply` or `reload --apply` from the connected shell
 outside configuration mode, or run either as a standalone command:
 
 ```sh
-switchctl command --host HOST --apply write memory
-switchctl command --host HOST --apply reload
+lanctl command --host HOST write memory --apply
+lanctl command --host HOST reload --apply
 ```
 
 `write memory` persists running settings and lists the resources verified
@@ -395,7 +426,7 @@ for profile coverage.
 `show images` lists the firmware the connected device reports, including
 the running image and any known next-boot slot. Build dates are shown only
 when reported. On supported OpenWrt appliances, `show images available`
-checks the public release catalog from the machine running `switchctl`.
+checks the public release catalog from the machine running `lanctl`.
 The table shows firmware version, revision, and kernel version where reported.
 It reports a newer stable release for the board on the installed series
 and lists any newer supported stable series separately. The catalog does
@@ -403,11 +434,8 @@ not check installed packages. Use `show images available detail` for the
 package-aware Attended Sysupgrade check on the appliance. Neither check
 builds or downloads a firmware image. `image-latest:` resolves within the
 installed release series; `image:` is the device's firmware destination.
-On connect, the interactive `switchctl` and `wifictl` shells check the
-catalog in the background. If a newer release supports the connected
-OpenWrt board, they display the release table after the visual or at the
-next prompt after the check finishes. Press Enter at an empty prompt to
-display a result without running a command.
+Run `show images available` explicitly from the connected shell to
+check the catalog.
 
 ```text
 connect ssh://root@ap.example
@@ -417,7 +445,7 @@ show images available detail
 install source image-latest: destination image: reload
 ```
 
-For a firmware file on the machine running `switchctl`, use `client:`:
+For a firmware file on the machine running `lanctl`, use `client:`:
 
 ```text
 install source client:./sysupgrade.bin destination image: reload
@@ -432,11 +460,10 @@ to skip the confirmation prompt. Settings are kept by default; add
 `reset-settings` before `reload` (or before `now`) to reset them.
 
 Installation saves the backup as
-`$XDG_DATA_HOME/switchctl/backups/switchctl-upgrade-<hostname>/YYYY-MM-DD-HH-MM/config.tar.gz`
-before handing off the exact reviewed image to `sysupgrade`. The default
-data directory is `~/.local/share` if `XDG_DATA_HOME` is unset or relative.
+a private local directory named for the device and timestamp
+before handing off the exact reviewed image to `sysupgrade`.
 An absolute `firmware_backup_directory` in the [shared inventory](device-inventory.md#firmware-upgrade-backups)
-takes precedence over that backup root.
+selects the parent directory for these backups.
 The timestamp uses the client's local time. If the directory already
 exists, the shell adds a suffix such as `-2`. The shell prints the backup directory,
 reports the native handoff and disconnects. On dual-image switches, image
@@ -561,7 +588,7 @@ test l1 cable base-t interfaces Ethernet 7 --apply
 ```
 
 For a one-shot command, use
-`switchctl command --host switch.example --apply test l1 cable base-t interfaces 7`.
+`lanctl command --host switch.example test l1 cable base-t interfaces 7 --apply`.
 `test cable interface 7` remains an alias. The action requires `--apply` and
 cannot be staged or previewed. The result shows the firmware's reported
 cable status, distances, and pair details when available.
@@ -575,7 +602,7 @@ It omits passphrases and community strings.
 On the TEG-3102WS v1.0R stock web profile (`v1.00.16`, protocol `v3.01.347`),
 provision a new read-only SNMPv3 account over verified HTTPS using an existing
 read view. Supply
-the two distinct alphanumeric passphrases through the switchctl process
+the two distinct alphanumeric passphrases through the lanctl process
 environment: 8–32 characters for authentication and 8–40 for privacy.
 
 ```text
@@ -599,7 +626,7 @@ avoid editing SNMP through another management session during commit.
 
 This provisioning path is fixture-qualified and excluded by `--verified-only`.
 The switch uses native SHA-1 authentication and AES-128 privacy. This is
-separate from `switchctl-snmpd`, which uses SHA-256/AES-128. A native web
+separate from `lanctl-snmpd`, which uses SHA-256/AES-128. A native web
 readback verifies configuration, not SNMP packet interoperability or startup
 persistence.
 
@@ -620,9 +647,9 @@ commit --dry-run --force
 commit --force
 ```
 
-For a one-shot edit, use `switchctl command --force --host HOST interface 8
-description "uplink Core"`; add `--dry-run` to preview. The override is
-fixture-tested and excluded by `--verified-only`. It doesn't bypass LAG,
+For a one-shot edit, use `lanctl api patch /interfaces/8 --host HOST
+--force --dry-run -d '{"description":"uplink Core"}'`. To apply the reviewed
+change, replace `--dry-run` with `--apply`. The override is fixture-tested and excluded by `--verified-only`. It doesn't bypass LAG,
 VLAN membership, or readback validation.
 
 On the stock TEG-3102WS `v1.00.16`, select `interface t1` through `interface t8`
@@ -675,6 +702,9 @@ qualification. The connected profile's port, LAG and session IDs are used as-is.
 | `show spanning-tree mst configuration` | `spanning-tree mst configuration name NAME`, `... revision N`, `... instance ID vlan VLANS [priority N]`, `no spanning-tree mst configuration instance ID` | Global |
 | `show ip arp inspection` | `[no] ip arp inspection vlan ID`, `[no] ip arp inspection trust`, `ip arp inspection validate FIELDS` | Global; trust is per interface |
 
+Staged MLD edits also accept the full `[no] ipv6 mld snooping` spelling
+shown in the running configuration, including in a one-shot session block.
+
 For example:
 
 ```text
@@ -695,6 +725,10 @@ port use the configured global trust mode; `no qos trust` disables trust on
 that port. Read neighbor, spanning-tree, aggregation, and loop
 state with `show lldp neighbors [detail]`, `show spanning-tree`,
 `show port-channel dense`, and `show loop-protection` where available.
+`show spanning-tree` uses [EOS role and state terms](https://www.arista.com/en/um-eos/eos-spanning-tree-protocol),
+such as `root`, `designated`, `forwarding`, and `discarding`, wherever the
+driver has port-level spanning-tree data. The typed API retains the switch's
+reported role and state strings.
 On the GS324T, `show port-channel dense` includes the vendor's LAG name.
 `show interfaces description` lists the logical LAG interfaces by ID with
 their descriptions alongside the physical ports.
@@ -730,14 +764,26 @@ where the driver supplies separate discard totals. A dash means the driver
 did not report that counter. These commands fetch one snapshot on demand.
 Throughput, packet rates, and utilization require successive samples.
 
-## Existing switchctl commands
+## Existing lanctl commands
 
 The TL-SG108E supports the one-shot commands `vlan dot1q enable` and
 `vlan dot1q disable`. See the [802.1Q mode prerequisites](automation.md#tp-link-vlan-and-interface-writes)
-before changing the switch-wide mode.
+before changing the switch-wide mode. `vlan rename ID NAME` is also available
+as a one-shot shortcut on profiles with a VLAN writer.
 
-`show pending` still displays a staged draft. One-shot shortcuts such as
-`vlan rename ID NAME` still work. `tagged ports`, `switchport pvid`, and
-`switchport accept-frame` are switchctl extensions for profiles that expose
-those controls. `show vlan` continues to report untagged membership; the
+```sh
+lanctl command --host HOST vlan dot1q enable --dry-run
+lanctl command --host HOST vlan rename 42 Lab --dry-run
+```
+
+Omit `--dry-run` to apply and verify the change. These shortcuts are not
+staged block commands. To stage a rename, use `vlan ID` followed by
+`name NAME` in a configuration session.
+
+`show pending` still displays a staged draft. `tagged ports`, `switchport pvid`,
+and `switchport accept-frame` are lanctl extensions for profiles that expose
+those controls. `show vlan` uses the EOS `VLAN`, `Name`, `Status`, and
+`Ports` columns across drivers. Ports combine reported tagged and untagged
+members; `-` means the driver did not report a VLAN status. Use the VLAN
+API or `show visual vlan all` (where supported) for tagging details. The
 `untagged ports` edit command has been removed.

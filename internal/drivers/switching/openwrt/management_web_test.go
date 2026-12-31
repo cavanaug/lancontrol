@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestDecodeAndParseLuCISessionTimeout(t *testing.T) {
@@ -52,12 +52,12 @@ func TestOpenWrtManagementWebChangeSet(t *testing.T) {
 	const fixture = `#!/bin/sh
 for remote; do :; done
 case "$remote" in
-  *wifictl-ready-*)
-    ready=${remote#*wifictl-ready-}
+  *lanctl-ready-*)
+    ready=${remote#*lanctl-ready-}
     ready=${ready%%\'*}
-    printf 'wifictl-ready-%s %s\n' "$ready" "${FIXTURE_EXEC_BOOT:-12345678-1234-4321-abcd-0123456789ab}"
+    printf 'lanctl-ready-%s %s\n' "$ready" "${FIXTURE_EXEC_BOOT:-12345678-1234-4321-abcd-0123456789ab}"
     IFS= read -r callback || exit 1
-    frame=${callback#*wifictl-result-}
+    frame=${callback#*lanctl-result-}
     frame=${frame%%\'*}
     kind= value=
     while IFS= read -r line; do
@@ -81,7 +81,7 @@ case "$remote" in
               if [ -z "$FIXTURE_LUCI_STUCK" ]; then
                 printf '%s\n' "$value" > "$FIXTURE_LUCI_STATE"
               fi
-              printf 'wifictl-result-%s committed\n' "$frame"
+              printf 'lanctl-result-%s committed\n' "$frame"
               IFS= read -r _ || :
               exit 0;;
             syslog)
@@ -89,7 +89,7 @@ case "$remote" in
                 printf 'set %s\n' "$value" >> "$FIXTURE_SYSLOG_WRITES"
               fi
               printf '%s\n' "$value" > "$FIXTURE_SYSLOG_STATE"
-              printf 'wifictl-result-%s committed\n' "$frame"
+              printf 'lanctl-result-%s committed\n' "$frame"
               IFS= read -r _ || :
               exit 0;;
             *) exit 1;;
@@ -102,7 +102,7 @@ esac
 printf 'root@fixture:~# '
 while IFS= read -r input; do
   if [ -z "$input" ]; then printf '\nroot@fixture:~# '; continue; fi
-  while [ "${input#*switchctl-end:}" = "$input" ]; do
+  while [ "${input#*lanctl-end:}" = "$input" ]; do
     IFS= read -r more || exit 1
     input="$input $more"
   done
@@ -160,9 +160,9 @@ $log_options
       fi;;
     *) exit 1;;
   esac
-  tag=${input##*switchctl-end:}
+  tag=${input##*lanctl-end:}
   tag=${tag%%\%s*}
-  printf '\nswitchctl-begin%s\n%s\nswitchctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
+  printf '\nlanctl-begin%s\n%s\nlanctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
 done
 `
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(fixture), 0700); err != nil {

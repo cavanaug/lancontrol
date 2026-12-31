@@ -15,7 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter/internal/statefile"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/internal/statefile"
 	"github.com/gofrs/flock"
 )
 

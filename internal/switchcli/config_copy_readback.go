@@ -7,7 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // Copy checks read-only statements against the same typed running values used
@@ -16,7 +17,7 @@ func (c *console) checkConfigCopyAssertions(ctx context.Context, reads []running
 	if len(assertions) == 0 {
 		return nil, nil
 	}
-	view, err := c.readRunningConfig(ctx, reads)
+	view, err := c.readRunningConfig(readsnapshot.Bypass(ctx), reads)
 	if err != nil {
 		return nil, err
 	}

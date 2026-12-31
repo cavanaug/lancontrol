@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestRESTSyslogNativeDestinationRoundTrip(t *testing.T) {

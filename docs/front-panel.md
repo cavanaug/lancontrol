@@ -1,19 +1,19 @@
 # Front-panel view
 
-The shell shows the front panel automatically after `connect`. To refresh it,
-run `show visual`. For a one-shot read:
+The `lanctl` shell shows the Ethernet front panel after `connect` when
+supported. To refresh it, use `show visual ports`. To see the wireless pane,
+use `show visual wireless`. Bare `show visual` requires a pane name.
+For a one-shot read:
 
 ```sh
-switchctl command --host SWITCH show visual
+lanctl command --host SWITCH show visual ports
 ```
 
 `show visual vlan` shows the egress untagged
 VLAN ID on the middle line inside each jack. Single digits are padded
-to align with two-digit IDs. Connected jacks use negotiated-speed colors,
-as in `show visual`. The speed key appears below the panel when speeds are
-reported. The VLAN legend lists IDs and names vertically centered to the
-right of the chassis. On narrow terminals, entries fill centered rows
-below the chassis in VLAN ID order. `none` means no untagged VLAN
+to align with two-digit IDs. The legend lists VLAN IDs and names to the
+right of the chassis, or below it on narrow terminals. The speed key goes
+below the chassis. `none` means no untagged VLAN
 (the port may still carry tagged VLANs), `++++` means multiple reported
 untagged VLANs, and `??` means the port was not reported. Use `show vlan`
 to inspect the full membership lists.
@@ -29,22 +29,21 @@ below the panel on narrower terminals. Below the panel, the section labels
 share a row with the speed key when space allows. The right-side layout
 separates the legend groups with blank lines.
 
-`show visual lagg` shows the LAG group ID inside every configured member
+`show visual lag` shows the LAG group ID inside every configured member
 jack, including members that aren't forwarding. Jacks without a group ID
-stay blank and use the same link-speed colors as `show visual`. The legend
+stay blank and use the same link-speed colors as `show visual ports`. The legend
 pairs each group ID with its logical interface description when the profile
 reports one. Groups without a reported description appear by ID alone.
 The legend sits to the right of the chassis when it fits, or below it on
 narrower terminals.
 
-The chassis header shows the reported brand and model, followed by the
-management hostname or IP address in parentheses and draft qualification
-when applicable. In `show visual`, hardware, firmware, and bootloader details
+The chassis header shows the reported brand and model and draft qualification
+when applicable. In `lanctl`, the management hostname or IP address is in
+the prompt, not the chassis header. In the port view, hardware, firmware, and bootloader details
 appear below the speed legend and share a line when they fit.
-The speed legend sits below the chassis
-on 48-port switches and on narrow terminals. Otherwise it is centered to the
-right. It lists supported rates for known layouts and observed rates for
-generic maps.
+The ports pane puts the speed key to the right when space permits, or below
+the chassis. It lists supported rates for known layouts. The PoE, VLAN, and
+LAG panes and generic layouts list only the rates in use.
 
 Copper jacks and SFP cages are six columns wide and three lines tall.
 Copper jacks have a recessed latch in a continuous grey rim. On stacked
@@ -56,15 +55,15 @@ keep their glyph on a black background when the link is down. In
 plain text, `down` is shown underneath instead. Active SFP links with
 unknown media also use `○○` as a visual default.
 
-The chassis heading shows the device identity at the left and `At-A-Glance`,
-`VLAN untagged`, `VLAN all`, or `LAGG` at the right, with a blank line before
-the panel details.
+The chassis heading shows the device identity at the left and the panel title
+(`Visual-Ports`, `Visual-PoE`, `Visual-VLAN`, `Visual-VLAN All`, or `Visual-LAG`)
+at the right, with a blank line before the panel details.
 
-In `show visual`, jack color shows **negotiated** link speed. Empty SFP
-cages and disconnected sockets without a fiber or DAC glyph have a blank
-black interior. `na` means the port is administratively disabled, and `??`
-marks an unreported link state. Active links show `up` when the negotiated
-speed is unavailable.
+In all Ethernet panes, jack color shows **negotiated** link speed. In
+`show visual ports`, empty SFP cages and disconnected sockets without a
+fiber or DAC glyph have a blank black interior. `na` means the port is
+administratively disabled, and `??` marks an unreported link state. Active
+links show `up` when the negotiated speed is unavailable.
 On the TEG-3284WS, the vendor reports negotiated speed for active links
 in Auto mode. Forced-mode links have no separate operational-speed reading.
 On OpenWrt, the driver reads the kernel's link speed for connected DSA
@@ -87,15 +86,37 @@ confirmed-empty cage takes precedence, and link state still comes from the
 switch. Use `show interfaces description` to see the configured description text
 alongside the current administrative and link states.
 
-The front-panel views automatically mark the active RSTP uplink with `▲ 09 ▲`
-around its jack label when the switch reports an unambiguous root port.
+All Ethernet panes put a single direction triangle to the right of the port
+number and reserve the left side for PoE. An unambiguous active RSTP root
+port is marked as an uplink (`09 ▲`).
 An RSTP root bridge has no such uplink, and a logical root port does not
 mark a physical jack.
 
 With a known physical root port or on the root bridge itself, a port that
 reports an LLDP neighbor and is designated and forwarding is marked as a
-downlink (`▼ 09 ▼`). These arrows describe the local switch's view of the
-tree; LLDP does not report the neighbor's spanning-tree state.
+downlink (`09 ▼`). These arrows describe the local switch's
+view of the tree; LLDP does not report the neighbor's spanning-tree state.
+
+In all Ethernet panes, a gray outline PoE marker marks a capable jack that
+isn't supplying power. A solid marker marks delivery even when the data link
+is down. Yellow means draw is at or below 80% of the port's limit; red means
+it's over 80%. Manual and class modes use the configured limit. Auto mode
+uses the rated per-port maximum when known. A solid white marker means
+delivery is reported but the draw or limit is unavailable. Non-PoE jacks
+have no marker. The PoE glyphs require a Nerd Font.
+
+In `show visual poe`, the numbered box to the left of the port label replaces
+the bolt when the IEEE type is known. Numbered boxes use a bold yellow
+outline regardless of draw. The legend shows `󰎦 802.3af 15W PoE`,
+`󰎩 802.3at 30W PoE+`, `󰎬 802.3bt 60W PoE++`, and `󰎮 802.3bt 90W PoE++`.
+A capable port with an unknown type keeps its bolt.
+The jack contains the live draw, for example `7W`, and stays blank when idle.
+The type and speed legends form two columns to the right when space
+permits. They stack vertically when only one column fits and move below
+the chassis on narrower terminals.
+Draw is rounded to whole watts, with `<1W` for positive draw below 1 W and
+`?W` for active PoE without a usable wattage reading. Use `show poe` for
+the reported wattage and status.
 
 The panel refreshes direction each time it is drawn. Outside the RSTP
 root port, an explicit `uplink` or `downlink` in the port description
@@ -121,6 +142,7 @@ the top or single row and below the bottom row. Ports 1–9 display as
 
 | Supported model | Layout | Source |
 | --- | --- | --- |
+| Aruba AP-515 | E0 and E1 side by side (`eth0`, `eth1`); USB is not an Ethernet jack | [510 Series installation guide](https://arubanetworking.hpe.com/techdocs/hardware/aps/ap510/ig/AP-510_Install_Guide_EN.pdf#page=6), Figure 4; native port status |
 | NETGEAR GS308T | Two banks of four RJ45 jacks in a single row | [Hardware installation guide](https://www.downloads.netgear.com/files/GDC/GS308T/GS308T_GS310TP_HIG_EN.pdf#page=12), figure 1 |
 | NETGEAR GS324T | Two banks of twelve stacked RJ45 jacks, odd above even; `25F` and `26F` to the right of the bottom row | [Hardware installation guide](https://www.downloads.netgear.com/files/GDC/GS324T/GS324T_GS324TP_GS348T_HIG_EN.pdf#page=13), figure 1 |
 | TP-Link TL-SG108E v4 | Eight RJ45 jacks in a single row | [V4 user guide](https://static.tp-link.com/2018/201805/20180515/1910012413_TL-SG105E_4.0-TL-SG108E_4.0-TL-SG116E_1.0%28UN%29_UG.pdf#page=9), figure 2-2 |
@@ -147,7 +169,8 @@ To add a template, record the exact source and revision here and add an entry
 to `front_panels`. Models with the same drawing and native port IDs can share
 an entry. Each bank describes an inclusive range of ports; `id_prefix`
 converts a number to its native ID, while `label_prefix` and `label_suffix`
-affect only the drawing. Set `rows` to `stacked` for upper/lower pairs or to
+affect only the drawing. Banks may start at zero; `label_unpadded` preserves
+single-digit printed labels such as E1. Set `rows` to `stacked` for upper/lower pairs or to
 `lower` for a bank aligned with the lower row. Mark fiber cages with `sfp`.
 Use `leading_jack` for an unnumbered socket next to the first bank and
 `split_after_columns` for the point where a wide panel splits on a narrow

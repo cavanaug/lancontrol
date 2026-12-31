@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestStockEdgeGlobalLoopDetection(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestOpenWrtSyslogRespectsNativeDefaultsAndExistingDestinations(t *testing.T) {
@@ -92,7 +92,7 @@ func TestOpenWrtSyslogTransactionStagesAndVerifiesOnlyLoggingChange(t *testing.T
 				after = result.After.(switches.SyslogConfig)
 			}
 			script := strings.NewReplacer(
-				"/var/lock/switchctl-syslog", lock,
+				"/var/lock/lanctl-syslog", lock,
 				"/etc/config/", dir+"/",
 				"/tmp/.uci/system", pending,
 				"/var/run/uci/system", filepath.Join(dir, "runtime-pending"),

@@ -16,17 +16,17 @@ port-map format, collection scope, and interpretation.
 
 Export these variables for an authorized lab device:
   SNMP_HARDWARE_TEST=1
-  SNMP_HARDWARE_SWITCH_HOST       switchctl management target
+  SNMP_HARDWARE_SWITCH_HOST       switch management target
   SNMP_HARDWARE_NATIVE_AGENT      native Net-SNMP AGENT address
   SNMP_HARDWARE_ADAPTER_AGENT     adapter Net-SNMP AGENT address
   SNMP_HARDWARE_NATIVE_CONFIG     directory containing native snmp.conf
   SNMP_HARDWARE_ADAPTER_CONFIG    directory containing adapter snmp.conf
-  SWITCHCTL_PASSWORD             switch management credential
+  LANCONTROL_PASSWORD            switch management password
 
 Use private snmp.conf files with each endpoint's version and credentials.
-Set SNMP_HARDWARE_SWITCH_USERNAME if the switch requires a username and
+Set LANCONTROL_USERNAME if the switch requires a username and
 SNMP_HARDWARE_ALLOW_HTTP=1 if the verified profile needs plaintext HTTP.
-Set SWITCHCTL_BIN to override dist/switchctl.
+Set LANCTL_BIN to override dist/lanctl for the single-port status check.
 EOF
 }
 
@@ -75,34 +75,31 @@ esac
 : "${SNMP_HARDWARE_ADAPTER_AGENT:?Required; see --help.}"
 : "${SNMP_HARDWARE_NATIVE_CONFIG:?Required; see --help.}"
 : "${SNMP_HARDWARE_ADAPTER_CONFIG:?Required; see --help.}"
-: "${SWITCHCTL_PASSWORD:?Export the management password; see --help.}"
+: "${LANCONTROL_PASSWORD:?Export the management password; see --help.}"
 [[ $SNMP_HARDWARE_NATIVE_AGENT != -* && $SNMP_HARDWARE_ADAPTER_AGENT != -* ]] ||
   fail 'SNMP agent addresses must not start with a dash.'
 [[ -r "$SNMP_HARDWARE_NATIVE_CONFIG/snmp.conf" && -r "$SNMP_HARDWARE_ADAPTER_CONFIG/snmp.conf" ]] ||
   fail 'Both SNMP configuration directories must contain readable snmp.conf files.'
 
-switchctl=${SWITCHCTL_BIN:-dist/switchctl}
-for tool in "$switchctl" jq snmpget; do
-  command -v "$tool" >/dev/null || fail 'Expected switchctl, jq, and snmpget.'
+lanctl=${LANCTL_BIN:-dist/lanctl}
+for tool in "$lanctl" jq snmpget; do
+  command -v "$tool" >/dev/null || fail 'Expected lanctl, jq, and snmpget.'
 done
-switch_args=(--verified-only --host "$SNMP_HARDWARE_SWITCH_HOST")
-if [[ -n ${SNMP_HARDWARE_SWITCH_USERNAME-} ]]; then
-  switch_args+=(--username "$SNMP_HARDWARE_SWITCH_USERNAME")
-fi
+switch_args=(--schema switch-v1 --host "$SNMP_HARDWARE_SWITCH_HOST" --verified-only)
 if [[ ${SNMP_HARDWARE_ALLOW_HTTP-} == 1 ]]; then
   switch_args+=(--allow-http)
 fi
 
-device=$("$switchctl" api get /device "${switch_args[@]}" </dev/null 2>/dev/null) ||
+device=$("$lanctl" api get /device "${switch_args[@]}" </dev/null 2>/dev/null) ||
   fail 'Could not identify the switch through the verified read API.'
-jq -e --arg model "$model" '.data.model == $model' >/dev/null 2>&1 <<<"$device" ||
+jq -e --arg model "$model" '.api_version == 1 and (has("error") | not) and .data.model == $model' >/dev/null 2>&1 <<<"$device" ||
   fail 'The authenticated switch model does not match the selected model.'
 
 encoded_port=$(jq -nr --arg id "$port" '$id | @uri')
-status=$("$switchctl" api get "/interfaces/$encoded_port/status" "${switch_args[@]}" </dev/null 2>/dev/null) ||
+status=$("$lanctl" api get "/interfaces/$encoded_port/status" "${switch_args[@]}" </dev/null 2>/dev/null) ||
   fail 'Could not read the switch interface status.'
 expected=$(jq -er --arg port "$port" '
-  .data | select(.port == $port) |
+  select(.api_version == 1 and (has("error") | not)) | .data | select(.port == $port) |
   [.enabled, .link_up] | select(all(.[]; type == "boolean")) |
   map(if . then 1 else 2 end) | @tsv
 ' 2>/dev/null <<<"$status") || fail 'The selected port must report both administrative and link status.'

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type interfaceAdminDraft struct {
@@ -55,6 +55,9 @@ func (c *console) configureInterfaceAdmin(ctx context.Context, words []string) e
 		if before != *request.Interface.Enabled {
 			draft.preview, draft.before = preview, before
 			c.plan = draft
+			for _, warning := range preview.Steps[0].Warnings {
+				fmt.Fprintf(c.out, "Warning: %s\n", warning)
+			}
 		}
 		return nil
 	})

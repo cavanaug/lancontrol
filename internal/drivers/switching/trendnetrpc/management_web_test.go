@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestManagementWebReadAndMutate(t *testing.T) {

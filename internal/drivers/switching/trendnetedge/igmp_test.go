@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestStockLogicalPorts(t *testing.T) {

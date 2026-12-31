@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const regulatoryCommand = "LC_ALL=C iw reg get"
@@ -28,7 +28,7 @@ func (d *Device) Regulatory(ctx context.Context) (wireless.Regulatory, error) {
 	result.ConfiguredCountries = make(map[string]string, len(settings.radios))
 	for id, radio := range settings.radios {
 		if radio.Country != "" && radio.Country != "00" && !wireless.ValidCountry(radio.Country) {
-			return wireless.Regulatory{}, wireless.Unavailable("OpenWrt reported an invalid saved country")
+			return wireless.Regulatory{}, wireless.OperationFailed("OpenWrt reported an invalid saved country")
 		}
 		result.ConfiguredCountries[id] = radio.Country
 	}
@@ -36,7 +36,7 @@ func (d *Device) Regulatory(ctx context.Context) (wireless.Regulatory, error) {
 }
 
 func (d *Device) effectiveRegulatory(ctx context.Context) (wireless.Regulatory, [sha256.Size]byte, error) {
-	text, err := d.read(ctx, "effective regulatory domain", regulatoryCommand)
+	text, err := d.read(ctx, "Read regulatory domain", regulatoryCommand)
 	if err != nil {
 		return wireless.Regulatory{}, [sha256.Size]byte{}, err
 	}
@@ -58,7 +58,7 @@ func (d *Device) effectiveRegulatory(ctx context.Context) (wireless.Regulatory, 
 		}
 		country, ok := strings.CutSuffix(fields[1], ":")
 		if !ok || country != "00" && !wireless.ValidCountry(country) {
-			return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.Unavailable("OpenWrt reported an invalid regulatory domain")
+			return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.OperationFailed("OpenWrt reported an invalid regulatory domain")
 		}
 		if phy == "" && result.EffectiveCountry == "" {
 			result.EffectiveCountry = country
@@ -68,11 +68,11 @@ func (d *Device) effectiveRegulatory(ctx context.Context) (wireless.Regulatory, 
 			}
 			result.PHYCountries[phy] = country
 		} else {
-			return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.Unavailable("OpenWrt reported ambiguous regulatory domains")
+			return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.OperationFailed("OpenWrt reported ambiguous regulatory domains")
 		}
 	}
 	if result.EffectiveCountry == "" && len(result.PHYCountries) == 0 {
-		return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.Unavailable("OpenWrt did not report a regulatory domain")
+		return wireless.Regulatory{}, [sha256.Size]byte{}, wireless.OperationFailed("OpenWrt did not report a regulatory domain")
 	}
 	return result, sha256.Sum256([]byte(strings.TrimRight(text, "\n"))), nil
 }
@@ -92,9 +92,9 @@ func effectiveCountryMatches(state wireless.Regulatory, phys []string, country s
 
 func (d *Device) countryListContains(ctx context.Context, name, country string) error {
 	if !interfaceNamePattern.MatchString(name) {
-		return wireless.Unavailable("could not identify an active interface for country validation")
+		return wireless.OperationFailed("could not identify an active interface for country validation")
 	}
-	text, err := d.read(ctx, "regulatory country list", `ubus call iwinfo countrylist '{"device":"`+name+`"}'`)
+	text, err := d.read(ctx, "List supported countries", `ubus call iwinfo countrylist '{"device":"`+name+`"}'`)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (d *Device) countryListContains(ctx context.Context, name, country string) 
 		} `json:"results"`
 	}
 	if json.Unmarshal([]byte(text), &reply) != nil || len(reply.Results) == 0 {
-		return wireless.Unavailable("OpenWrt did not return the available regulatory countries")
+		return wireless.OperationFailed("OpenWrt did not return the available regulatory countries")
 	}
 	for _, entry := range reply.Results {
 		if entry.Code == country {
@@ -154,7 +154,7 @@ func (d *Device) mutateRegulatory(ctx context.Context, request wireless.Regulato
 			continue
 		}
 		if len(radio.Interfaces) == 0 {
-			return wireless.Change{}, wireless.Unavailable("OpenWrt has no interface for an active radio")
+			return wireless.Change{}, wireless.OperationFailed("OpenWrt has no interface for an active radio")
 		}
 		iface := radio.Interfaces[0]
 		live := interfaces[iface.IfName]
@@ -169,7 +169,7 @@ func (d *Device) mutateRegulatory(ctx context.Context, request wireless.Regulato
 		}
 	}
 	if len(phys) == 0 {
-		return wireless.Change{}, wireless.Unavailable("an active radio is needed to confirm the regulatory country")
+		return wireless.Change{}, wireless.OperationFailed("an active radio is needed to confirm the regulatory country")
 	}
 	effective, regDigest, err := d.effectiveRegulatory(ctx)
 	if err != nil {
@@ -205,7 +205,8 @@ func (d *Device) mutateRegulatory(ctx context.Context, request wireless.Regulato
 `)
 	appendRadioSettingsCommit(&script, edits)
 	verified := false
-	status, err := runner.RunTransaction(ctx, "regulatory apply", config.baseline[2], script.String(), func(ctx context.Context, status string) {
+	defer d.snapshots.Invalidate("wireless")
+	status, err := runner.RunTransaction(ctx, "Apply country code", config.baseline[2], script.String(), func(ctx context.Context, status string) {
 		if status != "committed" && status != "reload_failed" {
 			return
 		}
@@ -215,12 +216,12 @@ func (d *Device) mutateRegulatory(ctx context.Context, request wireless.Regulato
 		verified = status == "committed" && change.SavedConfigurationVerified && d.waitForCountry(ctx, phys, request.Country)
 	})
 	if status == "not_started" {
-		return wireless.Change{}, wireless.Unavailable("could not open a verified OpenWrt regulatory write channel")
+		return wireless.Change{}, wireless.OperationFailed("could not open a verified OpenWrt regulatory write channel")
 	}
 	if err == nil {
 		switch status {
 		case "busy":
-			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another wifictl apply holds the device lock")
+			return wireless.Change{}, wireless.Conflict("apply_in_progress", "another lanctl apply holds the device lock")
 		case "stale":
 			return wireless.Change{}, wlanConflict("OpenWrt configuration or regulatory state changed before staging")
 		case "committed":

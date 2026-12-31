@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/changeset"
 )
 
 type testChanges struct {

@@ -20,8 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -60,6 +61,7 @@ var profiles = []profile{{
 }}
 
 type device struct {
+	snapshots    readsnapshot.Cache
 	origin       *url.URL
 	client       *http.Client
 	profile      profile
@@ -120,6 +122,8 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 			conn.ChangeSet = d
 			conn.ConfigCopyWrites = switches.CopyVLAN
 		}
+	} else {
+		conn.SyslogCapabilityError = switches.VerificationRequired("Remote syslog")
 	}
 	conn.ManagementWebRead = d
 	if d.serial != "" {
@@ -210,7 +214,8 @@ func openWeb(ctx context.Context, target string, allowHTTP bool, credentials swi
 }
 
 func (d *device) RenewSession(ctx context.Context, credentials switches.Credentials) error {
-	fresh, err := openWeb(ctx, d.origin.String(), true, credentials)
+	defer d.snapshots.Invalidate()
+	fresh, err := openWeb(readsnapshot.Bypass(ctx), d.origin.String(), true, credentials)
 	if err != nil {
 		return err
 	}
@@ -234,6 +239,7 @@ func (d *device) readIdentity(ctx context.Context) (switches.Identity, error) {
 }
 
 func (d *device) Close() {
+	defer d.snapshots.Invalidate()
 	if d.key != nil && d.profile.ports != 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		var home homeInfo
@@ -426,7 +432,12 @@ func (d *device) request(ctx context.Context, command string, body []byte, resul
 		}
 		req.Header.Set("X-CSRF-XSID", base64.StdEncoding.EncodeToString(ciphertext))
 	}
-	response, err := d.client.Do(req)
+	if body != nil {
+		// An attempted native write may change the live tables even if its
+		// response is lost. Also covers logout and lifecycle actions.
+		defer d.snapshots.Invalidate("configuration")
+	}
+	response, err := webmgmt.Do(d.client, req, commandDescription(command, method))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

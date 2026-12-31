@@ -8,12 +8,16 @@ import (
 	"net"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func readQualified[T any](ctx context.Context, c *Client, read func(*session) (T, error)) (T, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return readQualifiedLocked(ctx, c, read)
+}
+
+func readQualifiedLocked[T any](ctx context.Context, c *Client, read func(*session) (T, error)) (T, error) {
 	var empty T
 	s, err := c.login(ctx)
 	if err != nil {
@@ -50,10 +54,11 @@ func (c *Client) PortCounters(ctx context.Context) ([]switches.PortCounters, err
 		if len(rows) != s.profile.ports {
 			return nil, errors.New("TRENDnet physical port counters are incomplete")
 		}
-		ports, err := s.physicalInterfaces(ctx, nil)
+		view, err := (readSource{c, s}).physical(ctx)
 		if err != nil {
 			return nil, err
 		}
+		ports := view.ports
 		out := make([]switches.PortCounters, s.profile.ports)
 		for _, row := range rows {
 			index := int(row.Index)
@@ -177,7 +182,7 @@ func (s *session) SpanningTree(ctx context.Context) (switches.STPStatus, error) 
 		out.Ports[index-1] = switches.STPPort{
 			Port: strconv.Itoa(index), State: states[state], Role: roles[role],
 			Priority: row.StpPortPriority, PathCost: row.StpPortPathCost, P2P: row.StpPortAdminP2P, Edge: row.StpPortEdge,
-		}
+		}.WithTopologyKinds(out.Version)
 	}
 	return out, nil
 }
@@ -225,9 +230,9 @@ func (s *session) LLDPNeighbors(ctx context.Context) ([]switches.Neighbor, error
 // during use, while the session is open and locked.
 func (c *Client) WithPortTopology(ctx context.Context, use func(map[int]Interface, switches.STPReader, switches.LLDPReader)) error {
 	_, err := readDiagnostics(ctx, c, func(s *session) (struct{}, error) {
-		ports, err := s.physicalInterfaces(ctx, nil)
+		view, err := (readSource{c, s}).physical(ctx)
 		if err == nil {
-			use(ports, s, s)
+			use(cloneInterfaces(view.ports), s, s)
 		}
 		return struct{}{}, err
 	})

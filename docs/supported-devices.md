@@ -1,6 +1,6 @@
 # Supported devices
 
-**switchctl** — https://github.com/cavanaug/switchctl
+**lanctl** — https://github.com/cavanaug/lancontrol
 
 | Brand | Model | Support |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ and features in the tables below. Missing a model? See the
 ## Firmware policy
 
 For stock switch firmware, each model and hardware revision supports the latest
-build qualified for this version of `switchctl`. The
+build qualified for this version of `lanctl`. The
 [firmware catalog](../internal/firmware/catalog.v1.json) records that build for
 profiles whose authenticated identity reports the hardware revision. An older
 build is rejected with an upgrade warning naming the detected and recommended
@@ -68,11 +68,11 @@ See the [manufacturer firmware audit](firmware-audit.md) for newer vendor
 releases, hardware revisions, and regional differences.
 
 OpenWrt has a separate advisory: when the running build does not match a
-compatible profile, both commands compare the reported release to the latest
+compatible profile, the command compares the reported release to the latest
 stable version recorded in the catalog from the
 [OpenWrt release index](https://downloads.openwrt.org/releases/).
 The advisory does not block the connection.
-On the GL-MT6000, `switchctl` and `wifictl` allow profile-specific operations
+On the GL-MT6000, `lanctl` allows profile-specific operations
 on stable OpenWrt `25.12.x` builds when native checks pass. `--verified-only`
 limits profile-specific operations to the exact lab-tested `25.12.6` and
 operator-attested `25.12.7` builds.
@@ -180,6 +180,17 @@ Tagged VLAN writes on existing, inactive LAGs and native LAG description
 updates are fixture-tested. The description change uses the request observed
 on the stock `1.0.0.43` UI. These LAG capabilities are currently excluded
 by `--verified-only`.
+
+On `1.0.0.43` / `B1.0.0.5`, the draft [logical LAG access VLAN move](automation.md#netgear-gs324t-vlan-and-interface-writes)
+changes the LAG's matching PVID and untagged assignment. The stock write
+was observed on a disconnected LACP group, and the driver write and
+readback are fixture-tested. The native old-VLAN exclusion is reported
+in previews. `--verified-only` excludes the move.
+
+On the same profile, physical EtherChannel member shutdown and re-enable
+are available as admin-only operations. An operator exercised both actions
+through the native UI on an active LACP group; Lancontrol apply and readback
+are fixture-tested. The member-port write is excluded by `--verified-only`.
 
 The GS308T web profile reports serial number, base MAC, system object ID,
 uptime, memory, and configured system name, location, and contact. Its
@@ -432,11 +443,12 @@ remain open.
 Use `show capabilities` in the shell for what's available.
 `show capabilities all` compares the connected profile against operations
 implemented by at least one driver. See the [CLI status definitions](cli.md).
-For example, the exact TL-SG108E v4 build reports NTP as **Unavailable**
-and QoS configuration as **Not-Implemented**. The SODOLA profile above reports
-LLDP as **Unavailable**.
-For scripts, use `switchctl api get /capabilities --host HOST`, or check `data.device`
-and `data.capabilities` in `switchctl api get /snapshot --host HOST`.
+For example, the exact TL-SG108E v4 build reports NTP as **FW_Unsupported**
+and QoS configuration as **Unavailable**: the stock firmware exposes QoS,
+but Lancontrol has not implemented that operation for it. The SODOLA
+profile above reports LLDP as **FW_Unsupported**.
+For scripts, use `lanctl api get /capabilities --schema switch-v1 --host HOST`, or check `data.device`
+and `data.capabilities` in `lanctl api get /snapshot --host HOST`.
 `--dry-run` checks an intended change against the connected device. See the
 [Automation API guide](automation.md) for `--verified-only`, write
 restrictions, and response fields.
@@ -444,7 +456,7 @@ restrictions, and response fields.
 Link aggregation configuration requires a qualified write profile. The shell
 and API offer separate [startup save and reboot actions](automation.md#save-startup-configuration-or-reboot)
 on qualified profiles. Use native backups for the device's file format or
-`switchctl api get /snapshot --host HOST` for portable inventory.
+`lanctl api get /snapshot --host HOST` for portable inventory.
 
 Remote syslog is `FW_Unsupported` on the examined stock TP-Link Easy
 Smart/Easy Managed/Agile and HRUI profiles: their management interfaces
@@ -550,10 +562,10 @@ has been verified.
 | TRENDnet REST | VLAN and physical interface changes on profiles with a matched stock write bundle. Exact TEG-3102WS stock firmware also supports access VLAN moves and LLDP configuration in CLI file copy; only access VLAN moves are admitted to CLI copy under `--verified-only`. Logical interface changes and force overrides are outside session coverage. |
 | TRENDnet RPC TEG-3284WS `1.00.003` / boot `2.00.001` | Distinct VLAN creates, updates and deletes. Interface changes are outside session coverage. |
 | NETGEAR GS308T `1.0.5.12` | VLAN creates, renames, membership changes and deletes. Startup is unverified even though the firmware saves on VLAN Apply. |
-| NETGEAR GS324T `1.0.0.43` | Membership additions on existing static VLANs and standalone physical PVID changes. VLAN creation, LAG edits, and membership removal are outside session coverage. |
+| NETGEAR GS324T `1.0.0.43` | Membership additions on existing static VLANs and standalone physical PVID changes. `B1.0.0.5` also supports draft logical LAG access VLAN moves and physical member admin changes. VLAN creation, LAG membership edits, and other membership removal are outside session coverage. |
 | SODOLA SL-SWTGW218AS V1.1/V1.9 | VLAN and physical port VLAN changes. `--verified-only` excludes this batch but retains independently qualified single writes. Draft HRUI profiles remain open. |
 
-For AP profiles see [wireless device qualification](wifictl/supported-devices.md).
+For AP profiles see [wireless device qualification](wireless/supported-devices.md).
 
 ### EOS configuration round trips
 
@@ -678,10 +690,6 @@ current and next configuration slots.
 
 ## Terraform and Ansible
 
-Both integrations inherit the model's capabilities and limits. Read-only
-devices can still provide inventory.
-
-- **terraform-provider-switchctl** — https://github.com/cavanaug/terraform-provider-switchctl:
-  VLAN and interface resources; device, VLAN, interface, and link aggregation data sources.
-- **ansible-switchctl** — https://github.com/cavanaug/ansible-switchctl:
-  Gather inventory or manage supported VLAN, port, and Layer 2 settings. Check mode previews changes.
+Use the [read-only examples](automation.md#read-only-ansible-and-terraform-examples)
+to collect inventory through the typed API. Mutations depend on the exact
+profile and operation capabilities described above.

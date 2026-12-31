@@ -1,6 +1,6 @@
 # Standalone SNMP agent implementation plan
 
-**Goal:** Build the read-only `switchctl-snmpd` executable and qualify it with
+**Goal:** Build the read-only `lanctl-snmpd` executable and qualify it with
 two independent SNMP endpoints.
 
 **Architecture:** Link GoSNMPServer into the daemon; one listener, switch
@@ -53,7 +53,7 @@ without extra reads for unused groups.
 
 ### Task 5: Executable, interoperability, and distribution
 
-Add `cmd/switchctl-snmpd` and the GoSNMPServer binding. Verify two authorized
+Add `cmd/lanctl-snmpd` and the GoSNMPServer binding. Verify two authorized
 endpoints end-to-end using independent Net-SNMP tools and fixture-backed
 switches. Add opt-in hardware differential verification for TRENDnet
 TEG-3102WS/TEG-3284WS and NETGEAR GS324T, without making any hardware changes.

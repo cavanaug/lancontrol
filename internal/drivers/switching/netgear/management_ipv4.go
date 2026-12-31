@@ -7,8 +7,8 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func (d *device) ManagementIPv4(ctx context.Context) (switches.ManagementIPv4, error) {

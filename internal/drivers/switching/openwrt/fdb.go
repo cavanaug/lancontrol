@@ -8,7 +8,7 @@ import (
 	"net"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	topology, err := d.session.Read(ctx, "DSA topology", topologyCommand)
+	topology, err := d.session.Command(ctx, "Read DSA topology", topologyCommand)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ let out = [];
 for (let x in rows) if (` + filter + `)
   push(out, { dev: x.dev, master: x.master, lladdr: x.lladdr, vlan: x.vlan, state: x.state, flags: x.flags });
 printf("%J\n", out);'`
-	text, err := d.session.Read(ctx, "bridge forwarding database", command)
+	text, err := d.session.Command(ctx, "Read forwarding table", command)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ printf("%J\n", out);'`
 	if stock {
 		// Self rows have no bridge ID. Check current kernel VLAN membership
 		// on the DSA port before adding a hardware-only sighting.
-		status, err := d.session.Read(ctx, "kernel bridge VLAN table", kernelVLANCommand(bridge))
+		status, err := d.session.Command(ctx, "Read bridge VLANs", kernelVLANCommand(bridge))
 		if err != nil {
 			return nil, err
 		}

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -42,7 +42,7 @@ func (s *session) checkNTPUI(ctx context.Context, page []byte) error {
 	if !bytes.Contains(page, []byte(`"chunk-1467741d":"bcb9ec04"`)) {
 		return ErrUnsupportedProfile
 	}
-	asset, err := s.client.request(ctx, ntpAsset, "", "")
+	asset, err := s.client.request(ctx, "Check NTP write support", ntpAsset, "", "")
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,9 @@ func (s *session) mutateNTP(ctx context.Context, intent switches.NTPIntent, appl
 		return switches.Result{}, err
 	}
 	var params map[string]any
+	description := "Apply NTP server"
 	if intent.Mode != "" {
+		description = "Apply NTP mode"
 		params = map[string]any{
 			"FuncName": "SntpGeneralGroup_Set", "sntpStatus": "1",
 			"sntpPollInterval": strconv.Itoa(before.PollIntervalSeconds / 60),
@@ -145,7 +147,7 @@ func (s *session) mutateNTP(ctx context.Context, intent switches.NTPIntent, appl
 	if params == nil {
 		return switches.Result{}, fmt.Errorf("%w: TRENDnet NTP server disappeared", ErrConflict)
 	}
-	if err := s.rpc(ctx, "BatchPost", []map[string]any{params}, nil); err != nil {
+	if err := s.rpc(ctx, description, "BatchPost", []map[string]any{params}, nil); err != nil {
 		return result, attempted(err)
 	}
 	actual, err := s.readNTP(ctx)

@@ -13,8 +13,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const managementIPv4WriteBootloader = "B1.0.0.5"
@@ -44,7 +44,7 @@ func (d *device) changeManagementIPv4(ctx context.Context, intent switches.Manag
 		}
 		defer lock.Close()
 	}
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -85,7 +85,7 @@ func (d *device) changeManagementIPv4(ctx context.Context, intent switches.Manag
 	}
 	// The address may move before the POST returns. Only authenticated
 	// readback from the original device can establish the outcome.
-	_, _ = d.page(ctx, ipConfigurationPath+"/a1", ipConfigurationPath, values)
+	_, _ = d.postChange(ctx, "Apply management IPv4", ipConfigurationPath+"/a1", ipConfigurationPath, values)
 	check, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	actual, err := d.verifyManagementIPv4(check, target)

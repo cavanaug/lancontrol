@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const staticVLAN = 2
@@ -51,7 +52,7 @@ func (d *device) readVLANWriteState(ctx context.Context) (vlanWriteState, error)
 		config.MaxName < 1 || config.MaxName > 32 || config.Limit < 1 || len(config.VLANs) > config.Limit {
 		return vlanWriteState{}, errors.New("incomplete NETGEAR VLAN configuration metadata")
 	}
-	vlans, ports, native, err := d.vlanViews(ctx)
+	vlans, ports, native, err := d.loadVLANViews(ctx)
 	if err != nil {
 		return vlanWriteState{}, err
 	}
@@ -389,7 +390,7 @@ func (d *device) checkWritePorts(ctx context.Context, affected []string) error {
 			}
 		}
 	}
-	ports, err := d.PortStatus(ctx)
+	ports, err := d.PortStatus(readsnapshot.Bypass(ctx))
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,6 @@
 package switchcli
 
-import "github.com/cavanaug/switchctl/internal/switches"
+import "github.com/cavanaug/lancontrol/internal/switches"
 
 func (c *configurationView) addInterfaceCommands(port string, lines ...string) {
 	if port == "" || len(lines) == 0 {

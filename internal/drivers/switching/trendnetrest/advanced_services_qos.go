@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const qosGlobalPath = "/api/system/settings/qos"

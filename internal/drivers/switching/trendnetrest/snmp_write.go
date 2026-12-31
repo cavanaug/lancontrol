@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 var snmpAuthPassphrase = regexp.MustCompile(`^[A-Za-z0-9]{8,32}$`)

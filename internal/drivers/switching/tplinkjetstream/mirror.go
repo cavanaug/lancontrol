@@ -7,7 +7,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func loadFixtureMirroring(ctx context.Context, root *os.Root, p profile) ([]switches.MirrorSession, error) {

@@ -1,5 +1,5 @@
 {
-  "state_dir": "/var/lib/switchctl-snmpd",
+  "state_dir": "/var/lib/lanctl-snmpd",
   "engine_enterprise": 32473,
   "allow_native_snmp_targets": false,
   "poll": {

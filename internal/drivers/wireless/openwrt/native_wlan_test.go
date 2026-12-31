@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -62,7 +62,7 @@ func TestNativeWLANChangesPersonalSecurityInPlace(t *testing.T) {
 	}
 }
 
-func TestWifictlCreatedWLANCanSwitchToWPA3(t *testing.T) {
+func TestLanctlCreatedWLANCanSwitchToWPA3(t *testing.T) {
 	device, f := newMutationFixture(t)
 	f.config[0], f.runtime[0] = fixtureManagedConfig(mutationFixtureKey, "guest"), fixtureManagedRuntime("guest")
 	f.appliedFixture(strings.Replace(f.config[0], `"psk2"`, `"sae"`, 1), strings.Replace(f.runtime[0], `"psk2"`, `"sae"`, 1))

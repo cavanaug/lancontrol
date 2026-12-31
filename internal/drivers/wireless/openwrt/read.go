@@ -9,7 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 // Both native ubus results can contain credentials. Project only the fields
@@ -23,7 +24,7 @@ if (type(config?.values) != "object" || type(status) != "object") exit(1);
 let configured = {}, running = {};
 function credential_summary(id, iface) {
 	let existing = id == "` + existing5GHzBSS + `" && iface.device == "radio1" && !iface[".anonymous"];
-	if ((!existing && !match(id, /^wifictl_[0-9a-f]{24}_radio1$/)) || iface.mode != "ap" ||
+	if ((!existing && !match(id, /^lanctl_[0-9a-f]{24}_radio1$/)) || iface.mode != "ap" ||
 	    iface.encryption != "psk2" || iface.wpa_psk_file || iface.ppsk)
 		return null;
 	let count = 0, keys = {}, vlans = [];
@@ -119,17 +120,23 @@ type wirelessSnapshot struct {
 	status     map[string]runningRadio
 }
 
+var wlanInventorySnapshot = readsnapshot.NewKey[wirelessSnapshot]("wireless-inventory", "wireless")
+
 func (d *Device) readSnapshot(ctx context.Context) (wirelessSnapshot, error) {
-	text, err := d.read(ctx, "wireless inventory", snapshotCommand)
+	return readsnapshot.Get(ctx, &d.snapshots, wlanInventorySnapshot, 0, d.loadSnapshot)
+}
+
+func (d *Device) loadSnapshot(ctx context.Context) (wirelessSnapshot, error) {
+	text, err := d.read(ctx, "Read WLAN inventory", snapshotCommand)
 	if err != nil {
-		return wirelessSnapshot{}, err
+		return wirelessSnapshot{}, wireless.OperationFailed("could not read OpenWrt wireless inventory")
 	}
 	var body struct {
 		Config map[string]configuredSection `json:"config"`
 		Status map[string]runningRadio      `json:"status"`
 	}
 	if json.Unmarshal([]byte(text), &body) != nil || body.Config == nil || body.Status == nil {
-		return wirelessSnapshot{}, wireless.Unavailable("invalid OpenWrt wireless inventory")
+		return wirelessSnapshot{}, wireless.OperationFailed("invalid OpenWrt wireless inventory")
 	}
 	snapshot := wirelessSnapshot{
 		radios:     make(map[string]configuredSection),
@@ -151,7 +158,7 @@ func (d *Device) readSnapshot(ctx context.Context) (wirelessSnapshot, error) {
 				continue
 			}
 			if !interfaceNamePattern.MatchString(iface.Name) {
-				return wirelessSnapshot{}, wireless.Unavailable("invalid OpenWrt wireless interface name")
+				return wirelessSnapshot{}, wireless.OperationFailed("invalid OpenWrt wireless interface name")
 			}
 			names[iface.Name] = true
 		}
@@ -163,7 +170,7 @@ func (d *Device) readSnapshot(ctx context.Context) (wirelessSnapshot, error) {
 					continue
 				}
 				if !interfaceNamePattern.MatchString(vlan.Name) || names[vlan.Name] {
-					return wirelessSnapshot{}, wireless.Unavailable("invalid or duplicate OpenWrt wireless VLAN interface name")
+					return wirelessSnapshot{}, wireless.OperationFailed("invalid or duplicate OpenWrt wireless VLAN interface name")
 				}
 				names[vlan.Name] = true
 			}
@@ -236,7 +243,7 @@ func (d *Device) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := d.interfaceInfo(ctx)
+	info, err := d.displayInterfaceInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -259,9 +266,9 @@ func (d *Device) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
 		instance := wireless.Instance{RadioID: iface.Device, Band: band, Networks: slices.Compact(networks)}
 		native, security := iface.Encryption, securityFor(iface.Encryption)
 		state := groups[iface.SSID]
-		count := iface.CredentialCount
-		if count != nil && (*count < 1 || security != wireless.WPA2) {
-			count = nil
+		var count *int
+		if iface.CredentialCount != nil && *iface.CredentialCount >= 1 && security == wireless.WPA2 {
+			count = new(*iface.CredentialCount)
 		}
 		instance.Security, instance.NativeSecurity, instance.CredentialCount = security, native, count
 		if state == nil {
@@ -308,10 +315,12 @@ func (d *Device) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
 			}
 			instance.Interface = observed.Name
 			if live := info[observed.Name]; live.mode == "AP" {
-				instance.BSSID, instance.FrequencyMHz, instance.WidthMHz = live.mac, live.frequency, live.width
+				instance.BSSID = live.mac
+				instance.FrequencyMHz, instance.WidthMHz = copyObservation(live.frequency), copyObservation(live.width)
 				if running.Up != nil && *running.Up && observed.Networks != nil {
-					slices.Sort(observed.Networks)
-					if slices.Equal(instance.Networks, slices.Compact(observed.Networks)) {
+					networks := slices.Clone(observed.Networks)
+					slices.Sort(networks)
+					if slices.Equal(instance.Networks, slices.Compact(networks)) {
 						instance.VLAN = attachmentVLAN(instance.Networks, vlans)
 					} else {
 						state.state.Inconsistent = true
@@ -341,7 +350,7 @@ func (d *Device) Radios(ctx context.Context) ([]wireless.Radio, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := d.interfaceInfo(ctx)
+	info, err := d.displayInterfaceInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +367,10 @@ func (d *Device) Radios(ctx context.Context) ([]wireless.Radio, error) {
 			enabled = new(false)
 		}
 		radio := wireless.Radio{
-			ID: id, Band: bandFor(config.Band), Enabled: enabled, Up: running.Up,
+			ID: id, Band: bandFor(config.Band), Enabled: enabled,
+		}
+		if running.Up != nil {
+			radio.Up = new(*running.Up)
 		}
 		if countryCodePattern.MatchString(config.Country) {
 			radio.Country = config.Country
@@ -379,8 +391,10 @@ func (d *Device) Radios(ctx context.Context) ([]wireless.Radio, error) {
 		}
 		if observed != nil {
 			radio.PHY, radio.NativeWidth = observed.phy, observed.nativeWidth
-			radio.Channel, radio.FrequencyMHz, radio.WidthMHz = observed.channel, observed.frequency, observed.width
-			radio.TxPowerDBm = observed.txPower
+			radio.Channel = copyObservation(observed.channel)
+			radio.FrequencyMHz = copyObservation(observed.frequency)
+			radio.WidthMHz = copyObservation(observed.width)
+			radio.TxPowerDBm = copyObservation(observed.txPower)
 		}
 		if radio.PHY != "" {
 			phy, read := observationsByPHY[radio.PHY]

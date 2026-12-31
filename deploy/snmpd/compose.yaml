@@ -11,11 +11,11 @@ services:
     volumes:
       - type: bind
         source: ./snmpd.json
-        target: /etc/switchctl-snmpd/snmpd.json
+        target: /etc/lanctl-snmpd/snmpd.json
         read_only: true
         bind:
           create_host_path: false
-      - state:/var/lib/switchctl-snmpd
+      - state:/var/lib/lanctl-snmpd
 
 volumes:
   state:

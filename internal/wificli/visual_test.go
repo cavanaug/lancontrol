@@ -9,8 +9,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestShowVisual(t *testing.T) {
@@ -31,7 +31,7 @@ func TestShowVisual(t *testing.T) {
 				t.Fatalf("exit %d: %s", code, &stderr)
 			}
 			for _, want := range []string{
-				`FixtureCo Lab "AP" (ap)`, "At-A-Glance ║", "▛▀", "▀▜", "╭╴     ╶╮", "━━┻━━", "2.4 GHz", "5 GHz", "6 GHz",
+				`FixtureCo Lab "AP" (ap)`, "Visual-Wireless ║", "▛▀", "▀▜", "╭╴     ╶╮", "━━┻━━", "2.4 GHz", "5 GHz", "6 GHz",
 				"■ UP", "CH 6  20 MHz", "CH ?  ?", `Guest "IoT"`, "WPA2 PPSK", "VLAN 30 - Sensors", "VLAN 70", "VLAN ?",
 				"Open", "WPA3", "TX 17 dBm", "23% busy",
 			} {
@@ -66,7 +66,7 @@ func TestShowVisual(t *testing.T) {
 				if strings.HasPrefix(row, "║") && lipgloss.Width(row) != frameWidth {
 					t.Errorf("row width %d instead of %d: %q", lipgloss.Width(row), frameWidth, row)
 				}
-				if strings.Contains(row, "At-A-Glance") && (i+1 == len(lines) ||
+				if strings.Contains(row, "Visual-Wireless") && (i+1 == len(lines) ||
 					strings.Trim(lines[i+1], "║ ") != "" || lipgloss.Width(lines[i+1]) != frameWidth) {
 					t.Errorf("expected a blank frame row below the device heading:\n%s", view)
 				}
@@ -205,11 +205,11 @@ func TestShellShowsAvailableFirmwareAfterVisual(t *testing.T) {
 			if code := cli.Run(t.Context(), tc.args, strings.NewReader("exit\n"), &out, &stderr); code != 0 {
 				t.Fatalf("exit %d: %s", code, &stderr)
 			}
-			view := strings.Index(out.String(), "At-A-Glance")
+			view := strings.Index(out.String(), "Visual-Wireless")
 			notice := strings.Index(out.String(), "New OpenWrt firmware release available:")
 			if tc.want {
 				if view < 0 || notice < view || !strings.Contains(out.String(), "25.12.7") ||
-					!strings.Contains(out.String(), "Use switchctl to perform firmware upgrades.") || ap.checks != 1 {
+					!strings.Contains(out.String(), "Use lanctl to perform firmware upgrades.") || ap.checks != 1 {
 					t.Fatalf("expected a release notice after the visual:\n%s", &out)
 				}
 			} else if notice >= 0 || ap.checks != 0 {
@@ -238,7 +238,7 @@ func TestShowImagesCommands(t *testing.T) {
 				t.Fatalf("exit %d: %s", code, &stderr)
 			}
 			if ap.checks != tc.checks || !strings.Contains(out.String(), tc.want) ||
-				!strings.Contains(out.String(), "Use switchctl to perform firmware upgrades.") {
+				!strings.Contains(out.String(), "Use lanctl to perform firmware upgrades.") {
 				t.Fatalf("unexpected images output (%d release lookups):\n%s", ap.checks, &out)
 			}
 		})
@@ -308,11 +308,11 @@ func TestShellConnectionSurvivesAnUnavailableVisual(t *testing.T) {
 type unavailableVisualAP struct{ visualAP }
 
 func (*unavailableVisualAP) Radios(context.Context) ([]wireless.Radio, error) {
-	return nil, wireless.Unavailable("radio or WLAN inventory failed")
+	return nil, wireless.OperationFailed("radio or WLAN inventory failed")
 }
 
 func (*unavailableVisualAP) WLANs(context.Context) ([]wireless.WLANState, error) {
-	return nil, wireless.Unavailable("radio or WLAN inventory failed")
+	return nil, wireless.OperationFailed("radio or WLAN inventory failed")
 }
 
 func TestVisualFitsNarrowTerminal(t *testing.T) {

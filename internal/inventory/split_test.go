@@ -60,8 +60,7 @@ Host office openwrt-office 192.0.2.10
 
 # Wildcard defaults (first-match-wins, negation excludes office even via its .lan Uri!)
 Host 192.0.2.* *.lan !office !192.0.2.10
-    Scheme http
-    User admin
+    Uri http://%h
     Auth switches
 `
 	writeSplitFiles(t, cfg, inv)
@@ -97,7 +96,7 @@ Host 192.0.2.* *.lan !office !192.0.2.10
 		t.Fatalf("Resolve(https://192.0.2.7) = %+v, %v", byHTTPS, err)
 	}
 
-	// Unlisted switch matching wildcard `Host 192.0.2.*` gets Scheme http + Auth switches!
+	// An unlisted switch inherits the wildcard Uri template and auth profile.
 	wild, err := Resolve("192.0.2.99")
 	if err != nil || wild.Host != "http://192.0.2.99" || wild.Username != "admin" {
 		t.Fatalf("Resolve(192.0.2.99) = %+v, %v", wild, err)
@@ -119,8 +118,7 @@ Host office openwrt-office 192.0.2.10
     Auth none
 
 Host 192.0.2.* *.lan
-    Scheme http
-    User admin
+    Uri http://%h
     Auth switches
 `)
 	apNone, err := Resolve("office")
@@ -133,6 +131,51 @@ Host 192.0.2.* *.lan
 	apByIP, err := Resolve("192.0.2.10")
 	if err != nil || apByIP.Host != "ssh://root@192.0.2.10" || apByIP.authName != "" {
 		t.Fatalf("Resolve(192.0.2.10 with Auth none) = %+v, %v", apByIP, err)
+	}
+}
+
+func TestRetiredInventoryEndpointDirectives(t *testing.T) {
+	for _, tc := range []struct{ directive, replacement string }{
+		{"Scheme http", "Uri"},
+		{"User admin", "SSH Uri or Auth profile"},
+	} {
+		t.Run(tc.directive, func(t *testing.T) {
+			writeSplitFiles(t, "", "Host bench\n    "+tc.directive+"\n")
+			if _, err := Resolve("bench"); err == nil || !strings.Contains(err.Error(), tc.replacement) {
+				t.Fatalf("retired inventory directive did not report its replacement: %v", err)
+			}
+		})
+	}
+}
+
+func TestEndpointFromURIAndAuthProfile(t *testing.T) {
+	writeSplitFiles(t, "auth:\n  admin:\n    username: web-admin\n    env: TEST_SWITCH_PASS\n", `
+Host lab-ap 192.0.2.2
+    Uri ssh://operator@192.0.2.2:2222
+    Auth none
+
+Host 192.0.2.* *.example.test 2001:db8:*
+    Uri https://%h
+    Auth admin
+`)
+	for _, tc := range []struct{ input, override, host, username string }{
+		{"lab-ap", "", "ssh://operator@192.0.2.2:2222", "operator"},
+		{"192.0.2.2", "", "ssh://operator@192.0.2.2:2222", "operator"},
+		{"lab-ap", "technician", "ssh://technician@192.0.2.2:2222", "technician"},
+		{"192.0.2.3", "", "https://192.0.2.3", "web-admin"},
+		{"2001:db8::2", "", "https://[2001:db8::2]", "web-admin"},
+		{"http://bench.example.test:8080", "", "http://bench.example.test:8080", "web-admin"},
+	} {
+		t.Run(tc.input+"/"+tc.override, func(t *testing.T) {
+			target, err := Resolve(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, username := target.Endpoint(tc.override)
+			if host != tc.host || username != tc.username {
+				t.Fatalf("endpoint = %q, %q; want %q, %q", host, username, tc.host, tc.username)
+			}
+		})
 	}
 }
 

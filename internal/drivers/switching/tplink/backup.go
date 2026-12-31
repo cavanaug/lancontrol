@@ -11,8 +11,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -57,7 +57,7 @@ func (d *device) NativeBackup(ctx context.Context) ([]byte, error) {
 	req.Header.Set("Referer", d.origin.String()+backupPagePath)
 	req.Header.Set("Cache-Control", "no-cache")
 
-	resp, err := webmgmt.SingleAttempt(d.client).Do(req)
+	resp, err := webmgmt.Do(webmgmt.SingleAttempt(d.client), req, "Download configuration")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

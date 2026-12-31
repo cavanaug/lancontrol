@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -259,7 +259,7 @@ func (d *device) uploadFirmwareImage(ctx context.Context, raw []byte) error {
 	}
 	client := webmgmt.SingleAttempt(d.client)
 	client.Timeout = 90 * time.Second
-	resp, err := client.Do(req)
+	resp, err := webmgmt.Do(client, req, "Upload firmware")
 	if err != nil {
 		return fmt.Errorf("upload Grandstream firmware image: %w", err)
 	}

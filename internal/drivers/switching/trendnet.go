@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	trendnet "github.com/cavanaug/switchctl/internal/drivers/switching/trendnetrpc"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	trendnet "github.com/cavanaug/lancontrol/internal/drivers/switching/trendnetrpc"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type trendnetDevice struct {
@@ -207,8 +207,7 @@ func (d *trendnetDevice) Syslog(ctx context.Context) (switches.SyslogConfig, err
 	return config, trendnetError(err)
 }
 
-// The native client logs out before returning from each operation.
-func (d *trendnetDevice) Close() {}
+func (d *trendnetDevice) Close() { d.client.Close() }
 
 func (d *trendnetDevice) ConfigurationBoot(ctx context.Context) (switches.ConfigurationBoot, error) {
 	state, err := d.client.ConfigurationBoot(ctx)

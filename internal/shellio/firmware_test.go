@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/firmware"
 )
 
 type testReleaseReader func(context.Context) (firmware.OpenWrtReleaseInventory, error)

@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestGS308TSpanningTreeRootState(t *testing.T) {
@@ -56,6 +58,9 @@ func TestGS308TSpanningTreeRootState(t *testing.T) {
 				(test.enabled && (stp.RootPathCost == nil || *stp.RootPathCost != test.cost)) ||
 				(!test.enabled && stp.RootPathCost != nil) {
 				t.Fatalf("unexpected spanning tree status: %+v, %v", stp, err)
+			}
+			if port := stp.Ports[0]; port.RoleKind != switches.STPPortRoleDesignated || port.StateKind != switches.STPPortStateForwarding {
+				t.Errorf("expected typed designated forwarding: %+v", port)
 			}
 		})
 	}

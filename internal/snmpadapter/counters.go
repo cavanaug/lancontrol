@@ -1,6 +1,6 @@
 package snmpadapter
 
-import "github.com/cavanaug/switchctl/internal/switches"
+import "github.com/cavanaug/lancontrol/internal/switches"
 
 const (
 	CounterGroup Group = 1 << 8

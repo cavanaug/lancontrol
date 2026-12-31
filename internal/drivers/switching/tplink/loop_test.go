@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestTL108ELoopPrevention(t *testing.T) {

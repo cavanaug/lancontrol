@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
 )
 
 func TestTRENDnetRPCManagementIPv4ServiceBinding(t *testing.T) {

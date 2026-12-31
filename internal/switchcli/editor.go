@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func promptHost(target string) string {
@@ -26,7 +26,7 @@ func promptHost(target string) string {
 
 func (c *console) prompt() string {
 	if c.device == nil {
-		return "switchctl# "
+		return "lanctl# "
 	}
 	identity := c.device.Identity()
 	label := identity.Model

@@ -3,8 +3,8 @@ package switchcli
 import (
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type capabilityRelease struct {
@@ -121,7 +121,7 @@ var capabilityReleases = map[switches.Identity][]capabilityRelease{
 		{"v0.4.3", []string{"show interfaces counters errors", "show interfaces counters discards"}},
 		{"v0.4.6", []string{
 			"show boot-config", "boot system {image1:|image2:}", "show configuration slots",
-			"boot startup-config {config1:|config2:} (switchctl extension)",
+			"boot startup-config {config1:|config2:} (lanctl extension)",
 		}},
 		{"v0.4.9", []string{
 			"Configure global LLDP settings", showNTPCommand, showNTPStatusCommand, ntpSessionCapability,

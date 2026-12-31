@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -16,8 +17,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const visualCommand = "show visual"
@@ -26,6 +27,8 @@ type panelView struct {
 	rstpUplink       string
 	rstpDownlinks    map[string]bool
 	managementUplink string
+	poe              []switches.PoEPort
+	poeView          bool
 	untagged         map[string]string // Non-nil in the VLAN view.
 	tagged           map[string][]int  // Non-nil in the VLAN all view.
 	vlanNames        map[int]string
@@ -73,25 +76,41 @@ func (c *console) frontPanelPortReader() func(context.Context) ([]switches.PortS
 }
 
 func (c *console) frontPanelCommand() liveCommand {
+	return c.frontPanelPortsCommand(visualCommand, false)
+}
+
+func (c *console) frontPanelPoECommand() liveCommand {
+	return c.frontPanelPortsCommand(visualCommand+" poe", true)
+}
+
+func (c *console) frontPanelPortsCommand(name string, poeView bool) liveCommand {
 	readPorts := c.frontPanelPortReader()
-	if readPorts == nil {
-		return liveCommand{name: visualCommand}
+	if readPorts == nil || (poeView && c.device.PoERead == nil) {
+		return liveCommand{name: name}
 	}
-	return bindRead(c, visualCommand, readPorts,
+	return bindRead(c, name, readPorts,
 		func(read func(context.Context) ([]switches.PortStatus, error), ctx context.Context) (panelRead, error) {
 			s := c.device.Services
+			var data panelRead
 			if topology, ok := s.Status.(portTopologyReader); ok && s.STP != nil && s.LLDP != nil && s.ManagementUplink == nil {
-				var data panelRead
 				err := topology.WithPortTopology(ctx, func(ports []switches.PortStatus, stp switches.STPReader, lldp switches.LLDPReader) {
 					data = panelRead{ports: ports, view: panelDirections(ctx, ports, stp, lldp, nil)}
 				})
-				return data, err
+				if err != nil {
+					return panelRead{}, err
+				}
+			} else {
+				ports, err := read(ctx)
+				if err != nil {
+					return panelRead{}, err
+				}
+				data = panelRead{ports: ports, view: c.frontPanelDirections(ctx, ports)}
 			}
-			ports, err := read(ctx)
-			if err != nil {
+			if err := c.readFrontPanelPoE(ctx, &data.view); err != nil && poeView {
 				return panelRead{}, err
 			}
-			return panelRead{ports: ports, view: c.frontPanelDirections(ctx, ports)}, nil
+			data.view.poeView = poeView
+			return data, nil
 		},
 		func(out io.Writer, data panelRead) error {
 			return c.showFrontPanel(out, data.ports, data.view)
@@ -101,6 +120,18 @@ func (c *console) frontPanelCommand() liveCommand {
 func (c *console) frontPanelDirections(ctx context.Context, ports []switches.PortStatus) panelView {
 	s := c.device.Services
 	return panelDirections(ctx, ports, s.STP, s.LLDP, s.ManagementUplink)
+}
+
+// Only the dedicated PoE pane requires this read to succeed.
+func (c *console) readFrontPanelPoE(ctx context.Context, view *panelView) error {
+	if c.device.PoERead == nil {
+		return nil
+	}
+	rows, err := c.device.PoERead.PoE(ctx)
+	if err == nil {
+		view.poe = rows
+	}
+	return err
 }
 
 func panelDirections(ctx context.Context, ports []switches.PortStatus, stp switches.STPReader, lldp switches.LLDPReader, uplink switches.ManagementUplinkReader) panelView {
@@ -121,7 +152,7 @@ func panelDirections(ctx context.Context, ports []switches.PortStatus, stp switc
 				}
 			} else if panelIsRSTPRoot(tree) && tree.RootPort == "" {
 				knownRoot = !slices.ContainsFunc(tree.Ports, func(port switches.STPPort) bool {
-					return strings.EqualFold(strings.TrimSpace(port.Role), "root")
+					return port.RoleKind == switches.STPPortRoleRoot
 				})
 			}
 			view := panelView{rstpUplink: root}
@@ -153,8 +184,8 @@ func panelRSTPRoot(tree switches.STPStatus) string {
 	root := tree.RootPort
 	foundRole := false
 	for _, row := range tree.Ports {
-		role := strings.TrimSpace(row.Role)
-		if !strings.EqualFold(role, "root") {
+		role := row.RoleKind
+		if role != switches.STPPortRoleRoot {
 			if role != "" && tree.RootPort != "" && row.Port == tree.RootPort {
 				return ""
 			}
@@ -175,8 +206,8 @@ func panelPortCanForward(port switches.PortStatus) bool {
 func panelLLDPDownlinks(ctx context.Context, lldp switches.LLDPReader, roles []switches.STPPort, ports []switches.PortStatus) map[string]bool {
 	designated := make(map[string]bool, len(roles))
 	for _, port := range roles {
-		forwarding := strings.EqualFold(strings.TrimSpace(port.Role), "designated") &&
-			strings.EqualFold(strings.TrimSpace(port.State), "forwarding")
+		forwarding := port.RoleKind == switches.STPPortRoleDesignated &&
+			port.StateKind == switches.STPPortStateForwarding
 		previous, seen := designated[port.Port]
 		designated[port.Port] = forwarding && (!seen || previous)
 	}
@@ -218,7 +249,10 @@ func (c *console) showFrontPanel(out io.Writer, status []switches.PortStatus, vi
 		}
 		color = os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 	}
-	host := (&url.URL{Host: c.promptHost}).Hostname()
+	var host string
+	if !c.hidePanelHost {
+		host = (&url.URL{Host: c.promptHost}).Hostname()
+	}
 	return renderFrontPanel(out, c.device.Identity(), host, c.device.Draft, status, width, color, view)
 }
 
@@ -233,17 +267,106 @@ type panelRate struct {
 }
 
 const (
-	panelJackWidth = 6
-	panelRim       = "80;94;112"
-	panelChassis   = "37;49;65"
-	panelVLANFill  = "16;22;30"
-	panelMutedFill = "30;36;44"
-	panelLinkGreen = "90;140;99"
-	panelLinkDown  = "0;0;0"
-	panelArrow     = "245;194;107"
-	panelUplink    = "▲"
-	panelDownlink  = "▼"
+	panelJackWidth  = 6
+	panelRim        = "80;94;112"
+	panelChassis    = "37;49;65"
+	panelMutedFill  = "30;36;44"
+	panelLinkGreen  = "90;140;99"
+	panelLinkDown   = "0;0;0"
+	panelArrow      = "245;194;107"
+	panelUplink     = "▲"
+	panelDownlink   = "▼"
+	panelPoEOutline = "\U000f140c"
+	panelPoESolid   = "\U000f140b"
+	panelPoEYellow  = "255;228;92"
+
+	panelPoEHighDrawPercent = 80
 )
+
+type panelPoEBand uint8
+
+const (
+	panelPoENone panelPoEBand = iota
+	panelPoEIdle
+	panelPoEWithinThreshold
+	panelPoEAboveThreshold
+	panelPoEUnknown
+)
+
+var panelPoEStyles = [...]struct{ glyph, color, label string }{
+	panelPoEIdle:            {panelPoEOutline, "166;166;166", "idle"},
+	panelPoEWithinThreshold: {panelPoESolid, panelPoEYellow, fmt.Sprintf("≤%d%% of limit", panelPoEHighDrawPercent)},
+	panelPoEAboveThreshold:  {panelPoESolid, "255;107;107", fmt.Sprintf(">%d%% of limit", panelPoEHighDrawPercent)},
+	panelPoEUnknown:         {panelPoESolid, "255;255;255", "draw or limit unavailable"},
+}
+
+var panelPoETypes = [...]struct {
+	standard       switches.PoEStandard
+	outline, label string
+}{
+	{switches.PoE8023af, "\U000f03a6", "802.3af 15W PoE"},
+	{switches.PoE8023at, "\U000f03a9", "802.3at 30W PoE+"},
+	{switches.PoE8023btType3, "\U000f03ac", "802.3bt 60W PoE++"},
+	{switches.PoE8023btType4, "\U000f03ae", "802.3bt 90W PoE++"},
+}
+
+func panelPoELimitWatts(port switches.PoEPort) float64 {
+	switch port.PowerLimitMode {
+	case "manual", "class":
+		return float64(port.PowerLimitWatts)
+	case "auto":
+		// A stored manual limit may still be present when Auto is selected.
+		switch port.Standard {
+		case switches.PoE8023af:
+			return 15.4
+		case switches.PoE8023at:
+			return 30
+		}
+		// An 802.3bt label alone doesn't distinguish a 60 W port from a 90 W port.
+	}
+	return 0
+}
+
+func panelPoEDraw(port switches.PoEPort) panelPoEBand {
+	watts := port.PowerDrawWatts
+	if !(watts > 0) || math.IsInf(watts, 1) {
+		if strings.EqualFold(strings.TrimSpace(port.Status), "delivering") {
+			return panelPoEUnknown
+		}
+		return panelPoEIdle
+	}
+	limit := panelPoELimitWatts(port)
+	switch {
+	case limit <= 0:
+		return panelPoEUnknown
+	case watts <= limit*panelPoEHighDrawPercent/100:
+		return panelPoEWithinThreshold
+	default:
+		return panelPoEAboveThreshold
+	}
+}
+
+func panelPoETypeGlyph(standard switches.PoEStandard, band panelPoEBand) string {
+	for _, kind := range panelPoETypes {
+		if standard == kind.standard {
+			return kind.outline
+		}
+	}
+	return panelPoEStyles[band].glyph
+}
+
+func panelPoEValue(port switches.PoEPort, band panelPoEBand) string {
+	if watts := port.PowerDrawWatts; watts > 0 && !math.IsInf(watts, 1) {
+		if watts < 1 {
+			return "<1W"
+		}
+		return strconv.FormatFloat(watts, 'f', 0, 64) + "W"
+	}
+	if band == panelPoEUnknown {
+		return "?W"
+	}
+	return ""
+}
 
 var panelRates = []panelRate{
 	{10, panelState{"10M", "145;113;78"}},
@@ -297,6 +420,17 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 	vlanView := view.untagged != nil
 	lagView := view.lagMembers != nil
 	overlayView := vlanView || lagView
+	poeByPort := make(map[string]switches.PoEPort, len(view.poe))
+	for _, port := range view.poe {
+		if port.Port == "" {
+			continue
+		}
+		poeByPort[port.Port] = port
+		if _, ok := ports[port.Port]; !ok {
+			ports[port.Port] = switches.PortStatus{Port: port.Port}
+		}
+	}
+	var poeBandsSeen [len(panelPoEStyles)]bool
 	columns, layout := panelColumns(id, ports, vlanView)
 	for i := range columns {
 		for j := range columns[i].jacks {
@@ -326,8 +460,44 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 				}
 				arrow = panelLinkArrow(ports[jack.id], fallback)
 			}
-			if arrow != "" {
-				jack.label = arrow + " " + jack.label + " " + arrow
+			poe, capable := poeByPort[jack.id]
+			if capable {
+				jack.poe = panelPoEDraw(poe)
+				jack.poeGlyph = panelPoEStyles[jack.poe].glyph
+				poeBandsSeen[jack.poe] = true
+			}
+			if view.poeView {
+				jack.poeValue = new("")
+				if capable {
+					*jack.poeValue = panelPoEValue(poe, jack.poe)
+					jack.poeGlyph = panelPoETypeGlyph(poe.Standard, jack.poe)
+				}
+			}
+			if jack.poeGlyph != "" || arrow != "" {
+				marker := jack.poeGlyph
+				if marker == "" {
+					marker = " "
+				}
+				if arrow == "" {
+					arrow = " "
+				}
+				jack.label = marker + " " + jack.label + " " + arrow
+			}
+		}
+	}
+	var poeLegend, poeTypeLegend []string
+	if view.poeView {
+		for _, kind := range panelPoETypes {
+			poeTypeLegend = append(poeTypeLegend, paintPanelPoEGlyph(kind.outline, panelPoEIdle, color)+" "+kind.label)
+		}
+	} else {
+		for band, seen := range poeBandsSeen {
+			if seen {
+				if len(poeLegend) == 0 {
+					poeLegend = append(poeLegend, "PoE:")
+				}
+				style := panelPoEStyles[band]
+				poeLegend = append(poeLegend, panelPaint(style.glyph, style.color, panelChassis, color)+" "+style.label)
 			}
 		}
 	}
@@ -335,7 +505,7 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 	var legend []panelState
 	if color {
 		rates := layout.RatesMbps
-		if overlayView {
+		if overlayView || view.poeView {
 			rates = nil // Show only the speeds the view actually uses.
 		}
 		legend = panelLegend(rates, ports)
@@ -359,19 +529,23 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 		speedLegend = append(speedLegend, panelSpeedSwatch(speed))
 	}
 	sideLegend := overlayLegend
-	if view.tagged != nil {
+	sideLegendGap := 2
+	switch {
+	case view.poeView:
+		sideLegend = slices.Concat(poeTypeLegend, speedLegend)
+		sideLegendGap = 1
+	case view.tagged != nil:
 		sideLegend = slices.Clone(jackLegend)
 		for _, group := range [][]string{overlayLegend, speedLegend} {
 			if len(group) != 0 {
-				sideLegend = append(sideLegend, "")
+				if len(sideLegend) != 0 {
+					sideLegend = append(sideLegend, "")
+				}
 				sideLegend = append(sideLegend, group...)
 			}
 		}
 	}
-	var sideLegendWidth int
-	for _, line := range sideLegend {
-		sideLegendWidth = max(sideLegendWidth, lipgloss.Width(line))
-	}
+	sideLegendWidth := panelLegendWidth(sideLegend)
 	var body strings.Builder
 	title := strings.TrimSpace(panelText(id.Brand) + " " + panelText(id.Model))
 	if layout.Title != "" {
@@ -387,14 +561,16 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 		title += " · draft"
 	}
 	header := []string{title}
-	subtitle := "At-A-Glance"
+	subtitle := "Visual-Ports"
 	switch {
+	case view.poeView:
+		subtitle = "Visual-PoE"
 	case view.tagged != nil:
-		subtitle = "VLAN all"
+		subtitle = "Visual-VLAN All"
 	case vlanView:
-		subtitle = "VLAN untagged"
+		subtitle = "Visual-VLAN"
 	case lagView:
-		subtitle = "LAGG"
+		subtitle = "Visual-LAG"
 	}
 	if !exact {
 		header = append(header, "Generic port map · physical layout unverified")
@@ -404,9 +580,17 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 		if overlayView {
 			writePanelLegendRows(&body, legendAreaWidth, overlayLegend)
 			writePanelLegendRows(&body, legendAreaWidth, jackLegend, speedLegend)
+			writePanelLegendRows(&body, legendAreaWidth, poeLegend)
+			return
+		}
+		if view.poeView {
+			writePanelFooter(&body, id, width, nil)
+			writePanelLegendRows(&body, legendAreaWidth, poeTypeLegend)
+			writePanelLegendRows(&body, legendAreaWidth, speedLegend)
 			return
 		}
 		writePanelFooter(&body, id, width, legend)
+		writePanelLegendRows(&body, legendAreaWidth, poeLegend)
 	}
 	if slices.ContainsFunc(columns, func(column panelColumn) bool { return column.width()+4 > width }) {
 		// A socket or its label cannot fit in a drawing at this width.
@@ -435,10 +619,16 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 					if *jack.lagID != "" {
 						text += " " + *jack.lagID
 					}
+				case view.poeView:
+					if *jack.poeValue != "" {
+						text += " " + *jack.poeValue
+					}
 				default:
 					text += " " + jackState(port).label
 				}
-				fmt.Fprintln(&body, strings.Join(wrapPanelText(text, width), "\n"))
+				for _, line := range wrapPanelText(text, width) {
+					fmt.Fprintln(&body, jack.paintPortLabel(line, color))
+				}
 				for _, vid := range jack.tagged {
 					fmt.Fprintf(&body, " T %d\n", vid)
 				}
@@ -465,15 +655,23 @@ func renderFrontPanel(out io.Writer, id switches.Identity, host string, draft bo
 	} else {
 		frame, frameWidth := drawPanelFrame(columns, ports, header, subtitle, limit, color)
 		legendAreaWidth = frameWidth
+		if fits && view.poeView && len(speedLegend) != 0 {
+			stacks := joinPanelLegendColumns(poeTypeLegend, speedLegend)
+			if stacksWidth := panelLegendWidth(stacks); frameWidth+sideLegendGap+stacksWidth <= width {
+				sideLegend, sideLegendWidth = stacks, stacksWidth
+			}
+		}
 		switch {
-		case fits && len(sideLegend) != 0 && frameWidth+2+sideLegendWidth <= width:
-			writePanelSideLegend(&body, frame, frameWidth, sideLegend)
+		case fits && len(sideLegend) != 0 && frameWidth+sideLegendGap+sideLegendWidth <= width:
+			writePanelSideLegend(&body, frame, frameWidth, sideLegendGap, sideLegend)
 			overlayLegend = nil
-			if view.tagged != nil {
+			if view.poeView {
+				poeTypeLegend, speedLegend = nil, nil
+			} else if view.tagged != nil {
 				jackLegend, speedLegend = nil, nil
 			}
-		case fits && !overlayView && len(legend) != 0 && split == 0 && len(columns) < 48 && frameWidth+2+len("[  ] 100M") <= width:
-			writePanelSideLegend(&body, frame, frameWidth, speedLegend)
+		case fits && !overlayView && !view.poeView && len(legend) != 0 && split == 0 && len(columns) < 48 && frameWidth+2+len("[  ] 100M") <= width:
+			writePanelSideLegend(&body, frame, frameWidth, 2, speedLegend)
 			legend = nil
 		default:
 			fmt.Fprintln(&body, strings.Join(frame, "\n"))
@@ -641,9 +839,28 @@ func panelLegend(rates []int, ports map[string]switches.PortStatus) []panelState
 	return legend
 }
 
-func writePanelSideLegend(out *strings.Builder, frame []string, width int, legend []string) {
+func panelLegendWidth(rows []string) int {
+	width := 0
+	for _, row := range rows {
+		width = max(width, lipgloss.Width(row))
+	}
+	return width
+}
+
+func joinPanelLegendColumns(left, right []string) []string {
+	rows := make([]string, max(len(left), len(right)))
+	copy(rows, left)
+	leftWidth := panelLegendWidth(left)
+	for i, entry := range right {
+		rows[i] += strings.Repeat(" ", leftWidth-lipgloss.Width(rows[i])+2) + entry
+	}
+	return rows
+}
+
+func writePanelSideLegend(out *strings.Builder, frame []string, width, gap int, legend []string) {
 	frameTop := max(0, (len(legend)-len(frame))/2)
 	legendTop := max(0, (len(frame)-len(legend))/2)
+	separator := strings.Repeat(" ", gap)
 	for row := range max(len(frame), len(legend)) {
 		if i := row - frameTop; i >= 0 && i < len(frame) {
 			fmt.Fprint(out, frame[i])
@@ -651,7 +868,7 @@ func writePanelSideLegend(out *strings.Builder, frame []string, width int, legen
 			fmt.Fprint(out, strings.Repeat(" ", width))
 		}
 		if i := row - legendTop; i >= 0 && i < len(legend) && legend[i] != "" {
-			fmt.Fprint(out, "  ", legend[i])
+			fmt.Fprint(out, separator, legend[i])
 		}
 		fmt.Fprintln(out)
 	}
@@ -769,7 +986,7 @@ func wrapPanelText(text string, width int) []string {
 }
 
 func drawPanelJack(jack panelJack, status switches.PortStatus, width int, color bool) [5]string {
-	label := paintPanelPortLabel(panelCenter(jack.label, width), color)
+	label := jack.paintPortLabel(panelCenter(jack.label, width), color)
 	module := switches.SFPModuleUnknown
 	if jack.sfp {
 		module = panelSFPModule(status)
@@ -777,16 +994,18 @@ func drawPanelJack(jack panelJack, status switches.PortStatus, width int, color 
 	copper := !jack.sfp || module == switches.SFPModuleRJ45
 	state := jackState(status)
 	marker, fill := jack.untagged, state.color
+	active := status.LinkUp != nil && *status.LinkUp && state.label != "na"
+	emptyCage := jack.sfp && module == switches.SFPModuleEmpty && !active
+	if emptyCage {
+		fill = panelLinkDown
+	}
 	var annotation string
 	switch {
+	case jack.poeValue != nil:
+		marker = *jack.poeValue
 	case jack.lagID != nil:
 		marker = *jack.lagID
-	case marker != "":
-		fill = panelVLANFill
-		if status.LinkUp != nil && *status.LinkUp && state.label != "na" {
-			fill = state.color
-		}
-	default:
+	case marker == "":
 		if !color {
 			annotation = state.label
 		}
@@ -795,12 +1014,10 @@ func drawPanelJack(jack panelJack, status switches.PortStatus, width int, color 
 			marker = state.label
 			annotation = ""
 		}
-		empty := module == switches.SFPModuleEmpty
-		moduleKnown := !empty && module != switches.SFPModuleUnknown
-		active := status.LinkUp != nil && *status.LinkUp && state.label != "na"
+		moduleKnown := module != switches.SFPModuleEmpty && module != switches.SFPModuleUnknown
 		switch {
-		case jack.sfp && empty && !active:
-			marker, fill, annotation = "", panelLinkDown, ""
+		case emptyCage:
+			marker, annotation = "", ""
 		case !copper && (moduleKnown || active):
 			if moduleKnown && marker != "" {
 				if marker != "down" {
@@ -855,23 +1072,37 @@ func panelJackMargins(width, faceWidth int, color bool) (string, string) {
 	return left, right
 }
 
-func paintPanelPortLabel(label string, color bool) string {
+func (jack panelJack) paintPortLabel(label string, color bool) string {
 	if !color {
 		return label
 	}
 	var painted strings.Builder
+	marks := panelUplink + panelDownlink + jack.poeGlyph
 	for {
-		i := strings.IndexAny(label, panelUplink+panelDownlink)
+		i := strings.IndexAny(label, marks)
 		if i < 0 {
 			break
 		}
 		_, size := utf8.DecodeRuneInString(label[i:])
 		painted.WriteString(panelBold(label[:i], panelChassis, true))
-		painted.WriteString(panelPaint(label[i:i+size], panelArrow, panelChassis, true))
+		mark := label[i : i+size]
+		if mark == jack.poeGlyph {
+			painted.WriteString(paintPanelPoEGlyph(mark, jack.poe, true))
+		} else {
+			painted.WriteString(panelPaint(mark, panelArrow, panelChassis, true))
+		}
 		label = label[i+size:]
 	}
 	painted.WriteString(panelBold(label, panelChassis, true))
 	return painted.String()
+}
+
+func paintPanelPoEGlyph(glyph string, band panelPoEBand, color bool) string {
+	style := panelPoEStyles[band]
+	if !color || glyph == style.glyph {
+		return panelPaint(glyph, style.color, panelChassis, color)
+	}
+	return "\x1b[1m" + panelPaint(glyph, panelPoEYellow, panelChassis, true)
 }
 
 func panelBold(text, bg string, color bool) string {

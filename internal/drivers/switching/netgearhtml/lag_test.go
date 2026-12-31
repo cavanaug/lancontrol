@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
 )
 
 func TestGS324TLACPRoleIsScopedToTheQualifiedProfile(t *testing.T) {
@@ -55,7 +57,8 @@ func TestGS324TLACPRoleIsScopedToTheQualifiedProfile(t *testing.T) {
 			}
 			t.Cleanup(conn.Close)
 
-			groups, err := conn.LAG.LinkAggregation(t.Context())
+			op := readsnapshot.Scope(t.Context())
+			groups, err := conn.LAG.LinkAggregation(op)
 			if err != nil || len(groups) != 2 {
 				t.Fatalf("LinkAggregation = %+v, %v", groups, err)
 			}
@@ -66,6 +69,12 @@ func TestGS324TLACPRoleIsScopedToTheQualifiedProfile(t *testing.T) {
 			}
 			if static.ID != "l3" || static.Mode != "static" || static.LACPRole != "" {
 				t.Errorf("static group was interpreted as LACP: %+v", static)
+			}
+			groups[0].Members[0], groups[0].ActiveMembers[0] = "g1", "g1"
+			groups, err = conn.LAG.LinkAggregation(op)
+			if err != nil || !slices.Equal(groups[0].Members, []string{"g23", "g24"}) ||
+				!slices.Equal(groups[0].ActiveMembers, []string{"g23"}) {
+				t.Fatalf("caller modified the shared sample: %+v, %v", groups, err)
 			}
 		})
 	}

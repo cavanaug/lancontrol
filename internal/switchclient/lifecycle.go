@@ -3,7 +3,7 @@ package switchclient
 import (
 	"context"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *Client) SaveStartup(ctx context.Context) (switches.StartupSaveResult, error) {

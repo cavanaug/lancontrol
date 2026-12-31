@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // Responses contains already collected JSON envelopes. PortConfig refers to
@@ -69,6 +69,8 @@ func (s snapshotState) inventory() switches.Inventory {
 func (s snapshotState) sortedVLANs() []switches.VLAN {
 	result := make([]switches.VLAN, 0, len(s.vlans))
 	for _, vlan := range s.vlans {
+		vlan.Tagged = slices.Clone(vlan.Tagged)
+		vlan.Untagged = slices.Clone(vlan.Untagged)
 		result = append(result, vlan)
 	}
 	slices.SortFunc(result, func(a, b switches.VLAN) int { return a.ID - b.ID })

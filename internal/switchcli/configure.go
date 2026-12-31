@@ -7,7 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *console) pending() bool {
@@ -81,7 +82,7 @@ func (c *console) beginConfigSession(words []string) error {
 	if c.liveConfig {
 		return errors.New("enter end before opening a configuration session")
 	}
-	name := "switchctl"
+	name := "lanctl"
 	if len(words) == 3 {
 		name = words[2]
 	}
@@ -167,6 +168,17 @@ func (c *console) configureEdit(ctx context.Context, command string, words []str
 	if command == "shutdown" || command == "no shutdown" {
 		return true, c.configureInterfaceAdmin(ctx, words)
 	}
+	if isAccessVLANCommand(words) {
+		port, selected := strings.CutPrefix(c.stagedTarget, "interface ")
+		if c.configMode != "config-if" || !selected {
+			return true, errors.New("select an interface to edit its access VLAN")
+		}
+		request, err := parseAccessVLANCommand(port, words)
+		if err != nil {
+			return true, err
+		}
+		return true, c.stageAccessVLAN(ctx, request)
+	}
 	if c.logicalDescriptionSelected() {
 		if strings.EqualFold(words[0], "show") {
 			return false, nil
@@ -175,17 +187,6 @@ func (c *console) configureEdit(ctx context.Context, command string, words []str
 			return true, err
 		}
 		return true, errors.New("use description TEXT or no description on a logical interface; enter exit to select another target")
-	}
-	if isAccessVLANCommand(words) {
-		port, selected := strings.CutPrefix(c.stagedTarget, "interface ")
-		if c.configMode != "config-if" || !selected {
-			return true, errors.New("select a physical interface to edit its access VLAN")
-		}
-		request, err := parseAccessVLANCommand(port, words)
-		if err != nil {
-			return true, err
-		}
-		return true, c.stageAccessVLAN(ctx, request)
 	}
 	if handled, err := c.configureManagementIPv4(ctx, command, words); handled {
 		return true, err
@@ -543,6 +544,9 @@ func (c *console) configurationWarnings(ctx context.Context, change switches.Cha
 }
 
 func (c *console) applyConfigurationPlan(ctx context.Context, plan switches.Plan) (bool, error) {
+	if err := shellio.CheckApply(ctx); err != nil {
+		return false, err
+	}
 	attempted, err := plan.Apply(ctx)
 	if !attempted {
 		var retry bool

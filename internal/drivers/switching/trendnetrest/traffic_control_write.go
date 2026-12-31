@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) hasTrafficControl() bool {

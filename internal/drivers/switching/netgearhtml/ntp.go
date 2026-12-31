@@ -11,7 +11,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -22,11 +22,11 @@ const (
 var ntpServerField = regexp.MustCompile(`^(1\.[0-9]+\.[0-9]+\.v_1_3_)2$`)
 
 func (d *device) NTP(ctx context.Context) (switches.NTPConfig, error) {
-	global, err := d.page(ctx, ntpGlobalPath, loginPath, nil)
+	global, err := d.page(ctx, "Read NTP", ntpGlobalPath, loginPath, nil)
 	if err != nil {
 		return switches.NTPConfig{}, err
 	}
-	servers, err := d.page(ctx, ntpServersPath, loginPath, nil)
+	servers, err := d.page(ctx, "List NTP servers", ntpServersPath, loginPath, nil)
 	if err != nil {
 		return switches.NTPConfig{}, err
 	}

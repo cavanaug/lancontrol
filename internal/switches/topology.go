@@ -7,6 +7,71 @@ import (
 	"strings"
 )
 
+type STPPortRole string
+
+const (
+	STPPortRoleRoot       STPPortRole = "root"
+	STPPortRoleDesignated STPPortRole = "designated"
+	STPPortRoleAlternate  STPPortRole = "alternate"
+	STPPortRoleBackup     STPPortRole = "backup"
+	STPPortRoleDisabled   STPPortRole = "disabled"
+	STPPortRoleMaster     STPPortRole = "master"
+	STPPortRoleUnknown    STPPortRole = "unknown"
+)
+
+// WithTopologyKinds classifies standard STP labels at the driver boundary.
+// Drivers can supply either kind explicitly when the native labels differ.
+func (p STPPort) WithTopologyKinds(protocol string) STPPort {
+	if p.RoleKind == "" {
+		p.RoleKind = stpRoleKind(p.Role)
+	}
+	if p.StateKind == "" {
+		p.StateKind = stpStateKind(p.State, protocol)
+	}
+	return p
+}
+
+func stpRoleKind(label string) STPPortRole {
+	role := STPPortRole(strings.ToLower(strings.TrimSpace(label)))
+	switch role {
+	case "", STPPortRoleRoot, STPPortRoleDesignated, STPPortRoleAlternate, STPPortRoleBackup,
+		STPPortRoleDisabled, STPPortRoleMaster:
+		return role
+	default:
+		return STPPortRoleUnknown
+	}
+}
+
+type STPPortState string
+
+const (
+	STPPortStateForwarding STPPortState = "forwarding"
+	STPPortStateLearning   STPPortState = "learning"
+	STPPortStateDiscarding STPPortState = "discarding"
+	STPPortStateBlocking   STPPortState = "blocking"
+	STPPortStateListening  STPPortState = "listening"
+	STPPortStateDisabled   STPPortState = "disabled"
+	STPPortStateLinkDown   STPPortState = "link down"
+	STPPortStateUnknown    STPPortState = "unknown"
+)
+
+func stpStateKind(label, protocol string) STPPortState {
+	state := STPPortState(strings.ToLower(strings.TrimSpace(label)))
+	switch state {
+	case STPPortStateBlocking, STPPortStateListening:
+		// Rapid STP combines these legacy states into discarding.
+		switch strings.ToLower(strings.TrimSpace(protocol)) {
+		case "rstp", "mstp", "rapid-pvst", "ieee 802.1w":
+			return STPPortStateDiscarding
+		}
+		return state
+	case "", STPPortStateForwarding, STPPortStateLearning, STPPortStateDiscarding, STPPortStateDisabled, STPPortStateLinkDown:
+		return state
+	default:
+		return STPPortStateUnknown
+	}
+}
+
 // RSTPConfig describes the configured bridge settings, without root-election state.
 // Protocol identifies the current global mode, including MSTP when a driver reports it.
 type RSTPConfig struct {

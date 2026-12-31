@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type nativeFirmwareBoot struct {
@@ -124,7 +124,7 @@ func (c *Client) SelectFirmwareBoot(ctx context.Context, intent *switches.BootSe
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.rpc(ctx, "CommonSet", map[string]string{"Template": "sysFW", "fwNextBootImageId": index}, nil); err != nil {
+		if err := s.rpc(ctx, "Select boot image", "CommonSet", map[string]string{"Template": "sysFW", "fwNextBootImageId": index}, nil); err != nil {
 			return attempted(err)
 		}
 		actual, _, err := s.readFirmwareBoot(ctx)

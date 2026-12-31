@@ -12,7 +12,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -39,7 +39,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	}
 	defer unlock()
 
-	lags, err := d.LinkAggregation(ctx)
+	lags, err := d.liveLAGGroups(ctx)
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
@@ -51,7 +51,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
-	ports, err := d.portStatusRows(ctx)
+	ports, err := d.loadPortStatusRows(ctx)
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
@@ -60,7 +60,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 		ports[index-1].kind != "Normal" || protection.detected != "No" || protection.state != "Enable"); err != nil {
 		return switches.CableTestResult{}, err
 	}
-	page, err := d.page(ctx, cablePath, loginPath, nil)
+	page, err := d.page(ctx, "Prepare cable test", cablePath, loginPath, nil)
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
@@ -82,14 +82,14 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	if err := ctx.Err(); err != nil {
 		return switches.CableTestResult{}, err
 	}
-	reply, err := d.page(ctx, cablePath+"/a1", cablePath, values)
+	reply, err := d.postChange(ctx, "Start cable test", cablePath+"/a1", cablePath, values)
 	if err != nil || !xuiAck(reply, cablePath) {
 		return switches.CableTestResult{}, fmt.Errorf("%w: NETGEAR cable test Apply was not acknowledged", switches.ErrApplyUncertain)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	for {
-		page, err := d.page(ctx, cablePath, loginPath, nil)
+		page, err := d.page(ctx, "Read cable results", cablePath, loginPath, nil)
 		if err != nil {
 			break
 		}

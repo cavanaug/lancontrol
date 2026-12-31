@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -82,7 +82,7 @@ func (c *Client) Reboot(ctx context.Context) (switches.RebootResult, error) {
 		started := time.Now()
 		// The Normal option calls RpcSet on sysReboot. A reset uses a
 		// different rebRestart value; saving uses the separate sysConfig.
-		sendErr := s.rpc(ctx, "CommonSet", map[string]string{"Template": "sysReboot", "rebRestart": "1"}, nil)
+		sendErr := s.rpc(ctx, "Reboot device", "CommonSet", map[string]string{"Template": "sysReboot", "rebRestart": "1"}, nil)
 		if errors.Is(sendErr, errRPCRejected) {
 			return attempted(sendErr)
 		}

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/display"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/display"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func printRFReport(out io.Writer, report wireless.RFReport, selectedRadio string, detail bool) error {
@@ -113,7 +113,7 @@ func printRFConditions(out io.Writer, radio wireless.Radio, survey *[]wireless.S
 		_, err := fmt.Fprintln(out, "Channel conditions: no survey samples in this view")
 		return err
 	}
-	if _, err := fmt.Fprintln(out, "Channel conditions (driver counter window):"); err != nil {
+	if _, err := fmt.Fprintln(out, "Channel conditions (driver survey samples):"); err != nil {
 		return err
 	}
 	table := shellio.NewTable(out, "FREQ (MHz)", "NOISE (dBm)", "ACTIVE (ms)", "BUSY (%)", "RX (%)", "TX (%)", "IN USE")

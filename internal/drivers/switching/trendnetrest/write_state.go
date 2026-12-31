@@ -8,16 +8,38 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) readWriteState(ctx context.Context) (writeState, error) {
-	rows, err := d.nativeVLANs(ctx)
+	return d.readConfigState(readsnapshot.Bypass(ctx), d.loadWritePorts)
+}
+
+func (d *device) readAccessState(ctx context.Context) (writeState, error) {
+	return d.readConfigState(ctx, func(ctx context.Context) ([]nativePort, error) {
+		view, err := d.readPortTable(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return view.accessRows, view.physicalErr
+	})
+}
+
+func (d *device) loadWritePorts(ctx context.Context) ([]nativePort, error) {
+	rows, err := d.nativePorts(ctx)
 	if err != nil {
-		return writeState{}, err
+		return nil, err
 	}
+	_, err = d.profile.decodePorts(rows)
+	return rows, err
+}
+
+// A read-only access view can share the validated port and VLAN projections.
+// Mutation guards and readback always bypass them and re-read all dependencies.
+func (d *device) readConfigState(ctx context.Context, ports func(context.Context) ([]nativePort, error)) (writeState, error) {
 	p := d.profile
-	vlans, err := p.decodeVLANs(rows)
+	view, err := d.readVLANTable(ctx)
 	if err != nil {
 		return writeState{}, err
 	}
@@ -30,32 +52,25 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 	if err := d.get(ctx, "/api/vlans/advanced", &advanced); err != nil {
 		return writeState{}, err
 	}
-	if len(advanced.VLANs) != len(rows) {
+	if len(advanced.VLANs) != len(view.vlans) {
 		return writeState{}, errors.New("TRENDnet VLAN views disagree")
 	}
-	status := make(map[int]string, len(rows))
+	status := make(map[int]string, len(view.vlans))
 	for _, row := range advanced.VLANs {
 		if status[row.ID] != "" || row.Status == "" {
 			return writeState{}, errors.New("TRENDnet advanced VLAN view is incomplete or ambiguous")
 		}
 		status[row.ID] = row.Status
 	}
-	state := writeState{profile: p, vlans: make(map[int]writeVLAN, len(vlans))}
-	for _, row := range rows {
-		if row.Advertise == nil || status[row.ID] == "" {
+	state := writeState{profile: p, vlans: make(map[int]writeVLAN, len(view.vlans))}
+	for _, row := range view.vlans {
+		meta := view.metadata[row.ID]
+		if meta.advertise == nil || status[row.ID] == "" {
 			return writeState{}, errors.New("TRENDnet VLAN write metadata is missing")
 		}
-		forbidden, err := p.vlanMembers(*row.Forbidden, p.portSet())
-		if err != nil {
-			return writeState{}, err
-		}
-		state.vlans[row.ID] = writeVLAN{advertise: *row.Advertise, forbidden: p.orderedPorts(forbidden), static: status[row.ID] == "Static"}
-	}
-	for _, row := range vlans {
-		entry := state.vlans[row.ID]
-		row.Tagged, row.Untagged = p.orderedPorts(row.Tagged), p.orderedPorts(row.Untagged)
-		entry.VLAN = row
-		state.vlans[row.ID] = entry
+		row.Tagged, row.Untagged = p.orderedPorts(slices.Clone(row.Tagged)), p.orderedPorts(slices.Clone(row.Untagged))
+		state.vlans[row.ID] = writeVLAN{VLAN: row, advertise: *meta.advertise,
+			forbidden: p.orderedPorts(slices.Clone(meta.forbidden)), static: status[row.ID] == "Static"}
 	}
 
 	state.writeProtection, err = d.readWriteProtection(ctx)
@@ -63,15 +78,12 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 		return writeState{}, err
 	}
 	// Read link and port configuration last, after the slower protection probes.
-	ports, err := d.nativePorts(ctx)
+	portRows, err := ports(ctx)
 	if err != nil {
 		return writeState{}, err
 	}
-	if _, err := p.decodePorts(ports); err != nil {
-		return writeState{}, err
-	}
-	state.ports = make(map[string]nativePort, len(ports))
-	for _, row := range ports {
+	state.ports = make(map[string]nativePort, len(portRows))
+	for _, row := range portRows {
 		if p.portNumber(row.ID) <= p.physicalPorts {
 			if _, ok := state.vlans[row.PVID]; !ok || row.Ingress == nil || row.Isolation == nil ||
 				row.Priority == nil || *row.Priority < 0 || *row.Priority > 7 || row.MTU == nil ||

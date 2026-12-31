@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func parseNTPCommand(words []string) (switches.Mutation, bool, error) {
@@ -54,7 +54,7 @@ func (c *console) configureNTP(ctx context.Context, words []string) (bool, error
 		return true, fmt.Errorf("select global configuration mode for NTP")
 	}
 	if c.device.NTPWrite == nil && c.device.NTPWriteProbeError == nil {
-		return true, c.unsupported("ntp server")
+		return true, c.unsupported(ntpSessionCapability)
 	}
 	if c.pending() {
 		return true, fmt.Errorf("commit or abort the pending change before editing NTP servers")

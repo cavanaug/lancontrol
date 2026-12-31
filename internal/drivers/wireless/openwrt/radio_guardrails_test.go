@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const radio0All2GChannels = `	* 2412 MHz [1] (20.0 dBm)

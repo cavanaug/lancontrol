@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 func TestGS324TChangeSetMembershipThenPVID(t *testing.T) {

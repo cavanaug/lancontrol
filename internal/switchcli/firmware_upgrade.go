@@ -8,8 +8,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func firmwareRoute(path, id, action, schema string) apiRoute {

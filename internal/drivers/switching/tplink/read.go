@@ -6,7 +6,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -19,8 +20,19 @@ const (
 	unreportedSpeed = 7
 )
 
+const (
+	portGroup = "easy-smart-ports"
+	vlanGroup = "easy-smart-vlans"
+)
+
+var (
+	portSettingsKey = readsnapshot.NewKey[portSettings](portGroup)
+	vlanTableKey    = readsnapshot.NewKey[vlanTable](vlanGroup)
+	pvidKey         = readsnapshot.NewKey[[]switches.PortVLAN]("easy-smart-pvids", vlanGroup)
+)
+
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
-	table, err := d.readVLANTable(ctx)
+	table, err := readsnapshot.Get(ctx, &d.reads, vlanTableKey, 0, d.readVLANTable)
 	if err != nil {
 		return nil, err
 	}
@@ -97,8 +109,11 @@ func maskPorts(mask uint) []string {
 func validVLAN(id int) bool { return id >= 1 && id <= 4094 }
 
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
-	ports, _, err := d.readPVIDs(ctx)
-	return ports, err
+	ports, err := readsnapshot.Get(ctx, &d.reads, pvidKey, 0, func(ctx context.Context) ([]switches.PortVLAN, error) {
+		ports, _, err := d.readPVIDs(ctx)
+		return ports, err
+	})
+	return slices.Clone(ports), err
 }
 
 func (d *device) readPVIDs(ctx context.Context) ([]switches.PortVLAN, *int, error) {
@@ -135,6 +150,10 @@ type portSettings struct {
 var portSpeeds = [...]string{"down", "auto", "10M half", "10M full", "100M half", "100M full", "1G full", ""}
 
 func (d *device) ports(ctx context.Context) (portSettings, error) {
+	return readsnapshot.Get(ctx, &d.reads, portSettingsKey, 0, d.loadPorts)
+}
+
+func (d *device) loadPorts(ctx context.Context) (portSettings, error) {
 	var data portSettings
 	if err := d.readData(ctx, portPath, "all_info", &data); err != nil {
 		return portSettings{}, err

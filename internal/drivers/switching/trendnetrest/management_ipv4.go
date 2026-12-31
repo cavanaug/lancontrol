@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const managementIPv4Path = "/api/system/settings/mgmtinterface"

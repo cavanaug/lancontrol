@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestAPIRSTPConflictSuggestsReadingBPDUPassthrough(t *testing.T) {
@@ -134,7 +134,7 @@ func TestAPILifecycleRequiresStandaloneApply(t *testing.T) {
 				expectAPIError(t, "invalid_request", response, err)
 			}
 			response, _, err := callAPI(t, "post", path, "", "--host", host, "--apply")
-			expectAPIError(t, "unsupported", response, err)
+			expectAPIError(t, "unavailable", response, err)
 			failure := response["error"].(map[string]any)
 			if failure["reason"] != "writer_missing" {
 				t.Fatalf("lifecycle operation reported %v; want writer_missing", failure)
@@ -164,7 +164,7 @@ func TestAPIVLANConflictIdentifiesBlockingPVID(t *testing.T) {
 }
 
 func TestAPILogicalInterfaceDescriptionReadback(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	fixture := newAPITRENDnet(t)
 	fixture.lagDescriptions = map[int]string{2: "left lag.desc-Bundle", 3: "right lag.desc-Bundle"}
 	server := httptest.NewServer(fixture)
@@ -210,7 +210,7 @@ func TestAPILogicalInterfaceDescriptionReadback(t *testing.T) {
 
 func TestAPILoginErrorsDoNotExposeNativeResponse(t *testing.T) {
 	const secret = "api-fixture-password"
-	t.Setenv("SWITCHCTL_PASSWORD", secret)
+	t.Setenv("LANCONTROL_PASSWORD", secret)
 	fixture := newAPITRENDnet(t)
 	for _, timeout := range []bool{false, true} {
 		var reachedLogin atomic.Bool
@@ -231,7 +231,7 @@ func TestAPILoginErrorsDoNotExposeNativeResponse(t *testing.T) {
 		err := runAPI(ctx, []string{"get", "/device", "--host", server.URL, "--username", "fixture"}, strings.NewReader(""), &out)
 		cancel()
 		server.Close()
-		if !reachedLogin.Load() || err == nil || !strings.Contains(out.String(), `"code":"unavailable"`) || strings.Contains(out.String(), secret) {
+		if !reachedLogin.Load() || err == nil || !strings.Contains(out.String(), `"code":"operation_failed"`) || strings.Contains(out.String(), secret) {
 			t.Errorf("timeout=%t: error=%v, response=%s", timeout, err, &out)
 		}
 	}

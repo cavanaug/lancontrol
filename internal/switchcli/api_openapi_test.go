@@ -41,7 +41,7 @@ func TestAPIOpenAPIBundlesResourceOperations(t *testing.T) {
 	if document["openapi"] != "3.1.0" || document["servers"] != nil {
 		t.Fatal("expected a process-only OpenAPI 3.1 document")
 	}
-	transport := document["x-switchctl-transport"].(map[string]any)
+	transport := document["x-lanctl-transport"].(map[string]any)
 	if got := transport["argv"].([]any); !slices.Equal(got, []any{"api", "{method-lowercase}", "{resource-path}"}) {
 		t.Errorf("transport argv is %v", got)
 	}
@@ -85,7 +85,7 @@ func TestAPIOpenAPIBundlesResourceOperations(t *testing.T) {
 		t.Errorf("MSTP instance create lost its action-specific requirement: %v", got)
 	}
 	preview := testAPIMap(paths, "/management/ipv4", "patch")
-	if preview["x-switchctl-preview-only"] != true {
+	if preview["x-lanctl-preview-only"] != true {
 		t.Error("management IPv4 operation does not declare its preview-only policy")
 	}
 	if got := testAPIMap(document, "components", "schemas", "resource_traffic_counter_direction", "properties", "hc_octets")["maximum"]; got != json.Number("18446744073709551615") {

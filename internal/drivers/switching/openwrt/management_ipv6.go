@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type netifdIPv6Interface struct {
@@ -26,7 +26,7 @@ type netifdIPv6Interface struct {
 func (d *device) ManagementIPv6(ctx context.Context) (switches.ManagementIPv6, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	text, err := d.session.Read(ctx, "management IPv6", netifdDumpCommand)
+	text, err := d.session.Command(ctx, "Read management IPv6", netifdDumpCommand)
 	if err != nil {
 		return switches.ManagementIPv6{}, err
 	}

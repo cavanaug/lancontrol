@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/cavanaug/switchctl/internal/display"
+	"github.com/cavanaug/lancontrol/internal/display"
 )
 
 type warningOutputKey struct{}

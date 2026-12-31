@@ -1,0 +1,41 @@
+---
+# Go scopes the prompt to the authenticated session's CLI name and enforces
+# byte limits while reading. These are the Instant shell's mode patterns.
+prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}(?:[ \t]*\((?:config|(?:SSID Profile|Access Rule|MPSK-local) "[^"\r\n]*")\)[ \t]*)?#[ \t]*$'
+default_mode: 'exec'
+modes:
+  - name: 'exec'
+    prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}#[ \t]*$'
+    accessible_modes:
+      - name: 'configuration'
+        instructions:
+          - send_input:
+              input: 'configure terminal'
+  - name: 'configuration'
+    prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}[ \t]*\(config\)[ \t]*#[ \t]*$'
+    accessible_modes:
+      - name: 'exec'
+        instructions:
+          - send_input:
+              input: 'end'
+  - name: 'ssid-profile'
+    prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}[ \t]*\(SSID Profile "[^"\r\n]*"\)[ \t]*#[ \t]*$'
+    accessible_modes:
+      - name: 'configuration'
+        instructions:
+          - send_input:
+              input: 'exit'
+  - name: 'access-rule'
+    prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}[ \t]*\(Access Rule "[^"\r\n]*"\)[ \t]*#[ \t]*$'
+    accessible_modes:
+      - name: 'configuration'
+        instructions:
+          - send_input:
+              input: 'exit'
+  - name: 'mpsk-local'
+    prompt_pattern: '^[A-Za-z0-9_.:-]{1,128}[ \t]*\(MPSK-local "[^"\r\n]*"\)[ \t]*#[ \t]*$'
+    accessible_modes:
+      - name: 'configuration'
+        instructions:
+          - send_input:
+              input: 'exit'

@@ -1,8 +1,8 @@
-# Standalone switchctl-snmpd: read-only design
+# Standalone lanctl-snmpd: read-only design
 
 ## Deployment contract
 
-`switchctl-snmpd` is a single standalone executable. It serves multiple
+`lanctl-snmpd` is a single standalone executable. It serves multiple
 switches in one process, with a distinct UDP listen address and port per
 target. Operators provision any virtual IP addresses separately. A container
 may package the binary, but deployment does not require a second daemon or a
@@ -69,7 +69,7 @@ fixtures and does not connect to managed hardware.
 ## Transport decision and release gates
 
 **GoSNMPServer** — https://github.com/slayercat/GoSNMPServer — is the selected
-agent library. It will be linked into `switchctl-snmpd`, with one UDP listener
+agent library. It will be linked into `lanctl-snmpd`, with one UDP listener
 and independent engine state per target. The transport consumes a read-only
 view captured once per request. The device worker and canonical switch state
 stay outside the library integration.

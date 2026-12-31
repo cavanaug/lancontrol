@@ -9,7 +9,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -117,7 +118,7 @@ func (d *device) planDAI(ctx context.Context, before switches.DAI, intent switch
 		} else {
 			// The vendor form requires an existing VLAN even when there is
 			// no change to its inspection state.
-			rows, err := d.VLANs(ctx)
+			rows, err := d.VLANs(readsnapshot.Bypass(ctx))
 			if err != nil {
 				return advancedChange[switches.DAI]{}, err
 			}

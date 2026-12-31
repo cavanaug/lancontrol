@@ -8,12 +8,13 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cavanaug/lancontrol/internal/shellio"
 )
 
 type contextKey struct{}
@@ -21,7 +22,17 @@ type contextKey struct{}
 type Logger struct {
 	level int
 	log   *log.Logger
+	color bool
 }
+
+type Severity string
+
+const (
+	Info  Severity = "INFO"
+	Debug Severity = "DEBUG"
+	Warn  Severity = "WARN"
+	Error Severity = "ERROR"
+)
 
 func FromContext(ctx context.Context) *Logger {
 	logger, _ := ctx.Value(contextKey{}).(*Logger)
@@ -33,9 +44,35 @@ func (l *Logger) Enabled(level int) bool { return l != nil && l.level >= level }
 // Printf is for diagnostic metadata only. Callers must not pass raw arguments,
 // protocol headers or bodies, or error text that may contain those values.
 func (l *Logger) Printf(level int, format string, args ...any) {
-	if l.Enabled(level) {
-		l.log.Printf(format, args...)
+	severity := Debug
+	if level == 1 {
+		severity = Info
 	}
+	l.Logf(level, severity, format, args...)
+}
+
+// Logf writes a diagnostic with severity independent of the verbosity filter.
+// Like Printf, it accepts only metadata safe for diagnostic output.
+func (l *Logger) Logf(level int, severity Severity, format string, args ...any) {
+	if !l.Enabled(level) {
+		return
+	}
+	label := fmt.Sprintf("%-5s", severity)
+	if l.color {
+		var style string
+		switch severity {
+		case Error:
+			style = "\x1b[31m"
+		case Warn:
+			style = "\x1b[33m"
+		case Debug:
+			style = "\x1b[2m"
+		}
+		if style != "" {
+			label = style + label + "\x1b[0m"
+		}
+	}
+	l.log.Printf("%s %s %s", label, time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
 }
 
 // Start consumes leading debug options before subcommand dispatch.
@@ -55,14 +92,16 @@ func Start(ctx context.Context, args []string, program string, stderr io.Writer)
 		writer = file
 		fmt.Fprintln(stderr, "Debug log:", file.Name())
 	}
-	logger := &Logger{level: options.level, log: log.New(writer, "", log.LstdFlags|log.Lmicroseconds|log.LUTC)}
+	color := options.output == "stderr" && shellio.IsTerminal(stderr) &&
+		os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	logger := &Logger{level: options.level, log: log.New(writer, "", 0), color: color}
 	logger.Printf(1, "start program=%s command=%s level=%d", program, commandName(args), logger.level)
 	return context.WithValue(ctx, contextKey{}, logger), args, func(success bool) {
-		outcome := "failed"
+		severity, outcome := Error, "failed"
 		if success {
-			outcome = "ok"
+			severity, outcome = Info, "ok"
 		}
-		logger.Printf(1, "finish outcome=%s elapsed=%s", outcome, time.Since(now).Round(time.Microsecond))
+		logger.Logf(1, severity, "finish outcome=%s elapsed=%s", outcome, time.Since(now).Round(time.Microsecond))
 		if file != nil {
 			_ = file.Close()
 		}
@@ -90,8 +129,8 @@ func parseOptions(args []string) (options, []string, error) {
 			if opts.level != 0 {
 				return opts, args, errors.New("--debug can be specified only once")
 			}
-			if value != "1" && value != "2" && value != "3" {
-				return opts, args, errors.New("--debug requires a level of 1, 2, or 3")
+			if len(value) != 1 || value[0] < '1' || value[0] > '4' {
+				return opts, args, errors.New("--debug requires a level from 1 to 4")
 			}
 			opts.level = int(value[0] - '0')
 		case "--debug-output":
@@ -152,11 +191,6 @@ func commandName(args []string) string {
 	}
 }
 
-// Origin excludes userinfo, paths, queries, and fragments.
-func Origin(target *url.URL) string {
-	return (&url.URL{Scheme: target.Scheme, Host: target.Host}).String()
-}
-
 // DeviceIdentity contains the already-qualified model and revision metadata.
 type DeviceIdentity struct {
 	Vendor, Model, Hardware, Board, Firmware, Boot string
@@ -177,25 +211,10 @@ func (id DeviceIdentity) LogFields() string {
 }
 
 // SSHQualification records the result of opening a device through an SSH driver.
-func SSHQualification(ctx context.Context, target, driver string, id DeviceIdentity, err error) {
+func SSHQualification(ctx context.Context, driver string, id DeviceIdentity, err error) {
 	logger := FromContext(ctx)
-	if !logger.Enabled(1) {
-		return
-	}
-	if !strings.Contains(target, "://") {
-		if net.ParseIP(target) != nil && strings.Contains(target, ":") {
-			target = "[" + target + "]"
-		}
-		target = "ssh://" + target
-	}
-	endpoint, parseErr := url.Parse(target)
-	if parseErr != nil || endpoint.Scheme != "ssh" || endpoint.Hostname() == "" {
-		return
-	}
-	if endpoint.Port() == "" {
-		endpoint.Host = net.JoinHostPort(endpoint.Hostname(), "22")
-	}
-	logger.Printf(1, "ssh qualification target=%s driver=%q%s outcome=%s", Origin(endpoint), driver, id.LogFields(), Outcome(err))
+	logger.Transportf(1, Info, "ssh", "qualify", "Qualify device", "driver=%q%s outcome=%s",
+		driver, id.LogFields(), Outcome(err))
 }
 
 // Outcome classifies common transport errors without logging their text.

@@ -12,10 +12,10 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter"
-	"github.com/cavanaug/switchctl/internal/snmpadapter/config"
-	"github.com/cavanaug/switchctl/internal/snmpadapter/engine"
-	"github.com/cavanaug/switchctl/third_party/gosnmpserver"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/config"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/engine"
+	"github.com/cavanaug/lancontrol/third_party/gosnmpserver"
 )
 
 type readSource interface {

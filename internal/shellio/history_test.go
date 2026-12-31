@@ -10,7 +10,7 @@ import (
 func TestShellHistoryUsesXDGState(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", dir)
-	for _, name := range []string{"switchctl", "wifictl"} {
+	for _, name := range []string{"lanctl", "lanctl"} {
 		path, err := shellHistoryPath(name)
 		if err != nil || path != filepath.Join(dir, name, "history.json") {
 			t.Fatalf("history path = %q, %v", path, err)
@@ -19,7 +19,7 @@ func TestShellHistoryUsesXDGState(t *testing.T) {
 }
 
 func TestShellHistoryKeepsRecentCommandsFromConcurrentSessions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "switchctl", "history.json")
+	path := filepath.Join(t.TempDir(), "lanctl", "history.json")
 	if err := saveShellHistory(path, []string{"show version"}); err != nil {
 		t.Fatal(err)
 	}

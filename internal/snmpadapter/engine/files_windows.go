@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter/internal/statefile"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/internal/statefile"
 	"golang.org/x/sys/windows"
 )
 

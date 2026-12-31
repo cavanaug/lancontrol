@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var models = []string{"TEG-3102WS", "TEG-3284WS", "GS324T", "GS308T"}
@@ -227,8 +227,8 @@ func collectLive(ctx context.Context, model, mapping string, skew time.Duration)
 	if os.Getenv("SNMP_HARDWARE_TEST") != "1" {
 		return c, errors.New("hardware opt-in and authorized read credentials have not been supplied")
 	}
-	user := os.Getenv("SNMP_HARDWARE_SWITCH_USERNAME")
-	host, password := os.Getenv("SNMP_HARDWARE_SWITCH_HOST"), os.Getenv("SWITCHCTL_PASSWORD")
+	user := os.Getenv("LANCONTROL_USERNAME")
+	host, password := os.Getenv("SNMP_HARDWARE_SWITCH_HOST"), os.Getenv("LANCONTROL_PASSWORD")
 	if host == "" || password == "" {
 		return c, errors.New("switch management target or credential is missing")
 	}
@@ -248,6 +248,8 @@ func collectLive(ctx context.Context, model, mapping string, skew time.Duration)
 	if err := validatePortMap(c.PortMap); err != nil {
 		return c, err
 	}
+	// Keep one driver session across both samples. The CLI does not expose
+	// the separate static VLAN and bulk counter reads used below.
 	client, err := switchclient.Connect(ctx, switchclient.Config{Host: host, Username: user,
 		Password: password, AllowHTTP: os.Getenv("SNMP_HARDWARE_ALLOW_HTTP") == "1", VerifiedOnly: true})
 	if err != nil {

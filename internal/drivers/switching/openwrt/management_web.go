@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -92,7 +92,7 @@ func parseLuCIState(output string) (luciTimeoutState, error) {
 func (d *device) ManagementWeb(ctx context.Context) (switches.ManagementWeb, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	text, err := d.session.Read(ctx, "LuCI session timeout", luciSessionTimeRead)
+	text, err := d.session.Command(ctx, "Read LuCI timeout", luciSessionTimeRead)
 	if err != nil {
 		return switches.ManagementWeb{}, err
 	}
@@ -104,7 +104,7 @@ func (d *device) supportsManagementWebWrite(_ context.Context) bool {
 }
 
 func (d *device) readLuCIState(ctx context.Context) (luciTimeoutState, error) {
-	text, err := d.session.Read(ctx, "LuCI session timeout state", luciStateReadCommand)
+	text, err := d.session.Command(ctx, "Read LuCI timeout state", luciStateReadCommand)
 	if err != nil {
 		return luciTimeoutState{}, err
 	}
@@ -149,7 +149,7 @@ func (s luciTimeoutState) plan(intent switches.ManagementWebIntent) (switches.Re
 func luciConfigWriteScript(baseline [sha256.Size]byte, seconds int) string {
 	return fmt.Sprintf(`set +x
 umask 077
-lock=/var/lock/switchctl-luci
+lock=/var/lock/lanctl-luci
 config=/etc/config/luci
 mkdir "$lock" 2>/dev/null || { report busy; exit 0; }
 work=
@@ -158,7 +158,7 @@ trap 'exit 1' HUP INT TERM
 stale() { report stale; exit 0; }
 [ -f "$config" ] && [ ! -L "$config" ] && [ "$(sha256sum "$config" | awk '{print $1}')" = "%x" ] || stale
 [ -z "$(uci changes luci 2>/dev/null)" ] || stale
-work=$(mktemp -d /etc/config/switchctl-luci-XXXXXX) || exit 1
+work=$(mktemp -d /etc/config/lanctl-luci-XXXXXX) || exit 1
 cp -p "$config" "$work/original" &&
 cp -p "$config" "$work/luci" || exit 1
 uci -c "$work" set luci.sauth.sessiontime=%d &&
@@ -198,7 +198,7 @@ func (d *device) applyManagementWeb(ctx context.Context, state luciTimeoutState,
 		return err
 	}
 	verified := false
-	status, err := d.session.RunTransaction(ctx, "LuCI session timeout apply", state.boot,
+	status, err := d.runWriteTransaction(ctx, "Apply LuCI timeout", state.boot,
 		luciConfigWriteScript(state.digest, after.IdleTimeoutMinutes*60),
 		func(ctx context.Context, status string) {
 			if status != "committed" {

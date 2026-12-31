@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const accessVLANCommand = "switchport access vlan"
@@ -62,6 +62,9 @@ func (c *console) stageAccessVLAN(ctx context.Context, request switches.Mutation
 		if before != *request.AccessVLAN {
 			draft.preview, draft.before = preview, before
 			c.plan = draft
+			for _, warning := range preview.Steps[0].Warnings {
+				fmt.Fprintf(c.out, "Warning: %s\n", warning)
+			}
 		}
 		return nil
 	})

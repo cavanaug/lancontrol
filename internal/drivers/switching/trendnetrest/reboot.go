@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -166,7 +166,7 @@ func (d *device) rebootReadback(ctx context.Context, username, password, origina
 	}
 	d.mu.Lock()
 	if d.token == originalToken {
-		d.token, fresh.token = fresh.token, ""
+		d.adoptSessionLocked(fresh)
 	}
 	d.mu.Unlock()
 	return after, nil

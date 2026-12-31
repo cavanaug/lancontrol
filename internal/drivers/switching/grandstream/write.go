@@ -10,7 +10,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) checkWriteIdentity(ctx context.Context) error {
@@ -35,6 +36,7 @@ type writeState struct {
 }
 
 func (d *device) readWriteState(ctx context.Context) (writeState, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	table, err := d.readVLANTable(ctx)
 	if err != nil {
 		return writeState{}, err
@@ -646,6 +648,7 @@ func (d *device) MutateSystemSettings(ctx context.Context, intent switches.Syste
 }
 
 func (d *device) SetPortMirroring(ctx context.Context, intent switches.MirrorIntent, apply bool) (switches.Result, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if d.mac == "" {
 		return switches.Result{}, switches.ErrUnsupported
 	}

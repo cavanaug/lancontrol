@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching"
 )
 
 func TestRPCDiscoveryReusesQualifiedIdentityAndBaseMAC(t *testing.T) {

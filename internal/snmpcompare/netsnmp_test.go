@@ -11,8 +11,8 @@ import (
 )
 
 func TestNetSNMPReferenceCollector(t *testing.T) {
-	if os.Getenv("SWITCHCTL_SNMPD_NETSNMP") != "1" {
-		t.Skip("set SWITCHCTL_SNMPD_NETSNMP=1 to run the independent loopback agent")
+	if os.Getenv("LANCONTROL_SNMPD_NETSNMP") != "1" {
+		t.Skip("set LANCONTROL_SNMPD_NETSNMP=1 to run the independent loopback agent")
 	}
 	dir := t.TempDir()
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")

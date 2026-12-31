@@ -1,4 +1,4 @@
-"""Validate the published contracts and offline CLI responses for both tools."""
+"""Validate the published API contracts and offline CLI responses."""
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -6,15 +6,24 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import Thread
-from urllib.parse import urljoin
 
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
-from referencing import Registry, Resource
 
 
 ROOT = Path(__file__).resolve().parent.parent
+TRANSPORT = "x-lanctl-transport"
+SWITCH_FIXTURE_HOST = (ROOT / "internal/drivers/switching/tplinkjetstream/testdata/sg2008").as_uri().replace(
+    "file:", "jetstream-fixture:", 1,
+)
+WIRELESS_REPLAY = ROOT / "internal/drivers/wireless/omada/testdata/eap773-v2"
+ERROR_STATUS = {
+    "invalid_request": "400", "authentication_failed": "401", "not_found": "404",
+    "method_not_allowed": "405", "conflict": "409", "unsupported": "422",
+    "fw_unsupported": "424", "apply_uncertain": "500", "unavailable": "501", "operation_failed": "503",
+}
 
 
 def run_cli(binary, args, request=None, *, password=""):
@@ -23,61 +32,11 @@ def run_cli(binary, args, request=None, *, password=""):
         input=json.dumps(request) if request is not None else "",
         capture_output=True,
         text=True,
-        env={**os.environ, "SWITCHCTL_PASSWORD": password},
+        env={**os.environ, "LANCONTROL_USERNAME": "admin" if password else "", "LANCONTROL_PASSWORD": password},
         timeout=20,
     )
     assert not result.stderr, (binary, args, result.stderr)
     return result.returncode, json.loads(result.stdout)
-
-
-class Contract:
-    def __init__(self, name, binary):
-        self.binary = Path(binary).resolve()
-        directory = ROOT / "schemas" / name / "v1"
-        entry = directory / "openapi.json"
-        document = json.loads(entry.read_text())
-        validate(document, base_uri=entry.as_uri())
-
-        resources = []
-        for filename in ("mutation.json", "response.json", "resources.json"):
-            path = directory / filename
-            schema = json.loads(path.read_text())
-            Draft202012Validator.check_schema(schema)
-            resources.append((path.as_uri(), Resource.from_contents(schema)))
-        registry = Registry().with_resources(resources)
-        self.schemas = {
-            key: Draft202012Validator(
-                {"$ref": urljoin(entry.as_uri(), component["$ref"])},
-                registry=registry,
-                format_checker=Draft202012Validator.FORMAT_CHECKER,
-            )
-            for key, component in document["components"]["schemas"].items()
-        }
-        self.cli = document["x-cli"]
-        assert self.cli["executable"] == name
-        assert self.cli["stdout"] in self.schemas
-        for name, operation in self.cli["operations"].items():
-            assert operation["data"] in self.schemas, name
-            assert "stdin" not in operation or operation["stdin"] in self.schemas, name
-
-    def run(self, operation, target, request=None, error=None, **parameters):
-        spec = self.cli["operations"][operation]
-        if request is not None:
-            request_schema = self.schemas[spec["stdin"]]
-            if error == "invalid_request":
-                assert not request_schema.is_valid(request), (self.binary, operation)
-            else:
-                request_schema.validate(request)
-
-        args = [argument.format(**parameters) for argument in spec["args"]]
-        exit_code, response = run_cli(self.binary, [*args, *target], request)
-        assert exit_code == (1 if error else 0), (self.binary, operation, exit_code, response)
-        self.schemas[self.cli["stdout"]].validate(response)
-        if error:
-            assert response["error"]["code"] == error, (self.binary, operation, response)
-        else:
-            self.schemas[spec["data"]].validate(response["data"])
-        return response
 
 
 def schema_validator(document, schema):
@@ -94,6 +53,56 @@ def schema_validator(document, schema):
 
 def json_schema(content):
     return content["content"]["application/json"]["schema"]
+
+
+def check_response(document, operation, response, status, error=None, *, context=None):
+    assert status == (1 if error else 0), (context, status, response)
+    response_label = "200"
+    if error:
+        code = response["error"]["code"]
+        assert code in (error if isinstance(error, tuple) else (error,)), (context, response)
+        response_label = ERROR_STATUS[code]
+    responses = operation["responses"]
+    response_spec = responses.get(response_label) or responses["default"]
+    if "$ref" in response_spec:
+        component = response_spec["$ref"].removeprefix("#/components/responses/")
+        response_spec = document["components"]["responses"][component]
+    schema_validator(document, json_schema(response_spec)).validate(response)
+
+
+def route_invoker(binary, document, fixture_target):
+    transport = document[TRANSPORT]
+
+    def invoke(method, path, *, resource=None, body=None, error=None, mode=None,
+               validate_body=True, target=None, password="", **parameters):
+        operation = document["paths"][path][method]
+        if resource is not None:
+            parameters["id"] = resource
+        path = path.format(**parameters)
+        args = [
+            token.replace("{method-lowercase}", method).replace("{resource-path}", path)
+            for token in transport["argv"]
+        ]
+        required = operation.get("x-lanctl-required-arguments", operation.get("x-cli-required-args"))
+        if required is not None:
+            args.extend(token.format(**parameters) for token in required)
+        elif method != "get":
+            args.extend(transport["mutation"][mode or "preview"])
+        assert ("requestBody" in operation) == (body is not None), (method, path)
+        if body is not None:
+            validator = schema_validator(document, json_schema(operation["requestBody"]))
+            if validate_body:
+                validator.validate(body)
+            else:
+                assert not validator.is_valid(body), (method, path, body)
+            args.extend(transport["requestBody"]["flags"]["stdin"])
+        if target is None:
+            target = fixture_target
+        status, response = run_cli(binary, [*args, *target], body, password=password)
+        check_response(document, operation, response, status, error, context=(method, path))
+        return response
+
+    return invoke
 
 
 def check_mirror_session(invoke):
@@ -153,7 +162,7 @@ def check_mirror_session(invoke):
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
-            options = {"target": ["--host", f"http://127.0.0.1:{server.server_port}", "--username", "admin"],
+            options = {"target": ["--host", f"http://127.0.0.1:{server.server_port}"],
                        "password": "fixture-password"}
             body = {"enabled": True, "destination_port": "5",
                     "rx_source_ports": ["3", "4"], "tx_source_ports": ["3", "4"]}
@@ -171,66 +180,26 @@ def check_mirror_session(invoke):
             worker.join()
 
 
-def check_switchctl(binary):
-    binary = Path(binary).resolve()
-    status, document = run_cli(binary, ["api", "openapi"])
-    assert status == 0
-    validate(document)
-    transport = document["x-switchctl-transport"]
-    assert transport["executable"] == "switchctl" and transport["type"] == "process"
-    assert "servers" not in document
-    fixture = ROOT / "internal/drivers/switching/tplinkjetstream/testdata/sg2008"
-    host = fixture.as_uri().replace("file:", "jetstream-fixture:", 1)
-    fixture_target = [flag.replace("{host}", host) for flag in transport["target"]["required"]]
-
-    def invoke(method, path, *, resource=None, body=None, error=None, mode=None,
-               validate_body=True, target=None, password=""):
-        operation = document["paths"][path][method]
-        if resource is not None:
-            path = path.replace("{id}", resource)
-        args = [
-            token.replace("{method-lowercase}", method).replace("{resource-path}", path)
-            for token in transport["argv"]
-        ]
-        if "x-switchctl-required-arguments" in operation:
-            args.extend(operation["x-switchctl-required-arguments"])
-        elif method != "get":
-            args.extend(transport["mutation"][mode or "preview"])
-        if body is not None:
-            validator = schema_validator(document, json_schema(operation["requestBody"]))
-            if validate_body:
-                validator.validate(body)
-            else:
-                assert not validator.is_valid(body), (method, path, body)
-            args.extend(transport["requestBody"]["flags"]["stdin"])
-        exit_code, response = run_cli(binary, [*args, *(target or fixture_target)], body, password=password)
-        assert exit_code == (1 if error else 0), (method, path, response)
-        if error:
-            assert response["error"]["code"] == error, (method, path, response)
-            response_key = {
-                "invalid_request": "400", "not_found": "404", "method_not_allowed": "405",
-                "conflict": "409", "apply_uncertain": "500", "unsupported": "501", "unavailable": "503",
-            }[error]
-        else:
-            response_key = "200"
-        response_spec = operation["responses"][response_key]
-        if "$ref" in response_spec:
-            component = response_spec["$ref"].removeprefix("#/components/responses/")
-            response_spec = document["components"]["responses"][component]
-        schema_validator(document, json_schema(response_spec)).validate(response)
-        return response
+def check_switch(binary, document):
+    transport = document[TRANSPORT]
+    assert transport["credentials"]["usernameEnvironmentVariable"] == "LANCONTROL_USERNAME"
+    assert transport["credentials"]["passwordEnvironmentVariable"] == "LANCONTROL_PASSWORD"
+    target = [flag.format(host=SWITCH_FIXTURE_HOST) for flag in transport["target"]["required"]]
+    invoke = route_invoker(binary, document, target)
 
     fixture_reads = {
         "/device", "/system", "/capabilities", "/snapshot", "/vlans", "/vlans/{id}",
+        "/vlan-definitions",
         "/interfaces", "/interfaces/{id}", "/interfaces/{id}/vlan",
         "/interface-status", "/interfaces/{id}/status",
-        "/mirror-sessions", "/mirror-sessions/{id}", "/syslog",
+        "/mirror-sessions", "/syslog",
     }
     bodies = {
         "createVLAN": {"vlan_id": 42, "name": "Fixture"},
         "patchVLAN": {"name": "Renamed"},
         "patchVLANMode": {"mode": "none"},
         "patchInterface": {"pvid": 30},
+        "patchAccessVLAN": {"vlan_id": 30},
         "patchInterfacePoE": {"enabled": False},
         "patchSystem": {"contact": "", "name": "rack"},
         "patchFirmwareBoot": {"next_boot": "image2"},
@@ -267,6 +236,7 @@ def check_switchctl(binary):
         "patchManagementWeb": {"idle_timeout_minutes": 15},
     }
     fixture_writes = {"createVLAN", "patchVLAN", "deleteVLAN", "patchInterface"}
+    assert all("get" in document["paths"][path] for path in fixture_reads)
     seen_ids = set()
     needed_bodies = set()
     for path, methods in document["paths"].items():
@@ -290,8 +260,11 @@ def check_switchctl(binary):
                 needed_bodies.add(operation_id)
             supported = path in fixture_reads if method == "get" else operation_id in fixture_writes
             invoke(method, path, resource=resource, body=bodies.get(operation_id),
-                   error=None if supported else "unsupported")
+                   error=None if supported else ("unsupported", "unavailable"))
     assert needed_bodies == set(bodies)
+    vlan_rows = invoke("get", "/vlans")["data"]
+    definitions = invoke("get", "/vlan-definitions")["data"]
+    assert definitions == [{"vlan_id": row["vlan_id"], "name": row["name"]} for row in vlan_rows]
     ntp_patch = document["paths"]["/ntp"]["patch"]
     servers = [{"host": "192.0.2.10", "role": "primary", "port": 123},
                {"host": "time.example", "role": "secondary", "port": 123}]
@@ -305,7 +278,7 @@ def check_switchctl(binary):
         if dry_run:
             data["would_change"] = True
         response_schema.validate({"api_version": 1, "data": data})
-    invoke("patch", "/ntp", body={"remove": "time.example"}, error="unsupported")
+    invoke("patch", "/ntp", body={"remove": "time.example"}, error="unavailable")
     for body in ({"add": {"host": "time.example"}, "remove": ""}, {"add": {"host": "time.example", "port": 0}}):
         invoke("patch", "/ntp", body=body, error="invalid_request", validate_body=False)
 
@@ -333,34 +306,60 @@ def check_switchctl(binary):
     invoke("post", "/firmware/prepare", body={
         "directory": "prepared", "latest": True, "image": "sysupgrade.bin",
     }, error="invalid_request", validate_body=False)
+    invoke("get", "/device", target=["--host", "http://127.0.0.1:1"], error="invalid_request")
 
     check_mirror_session(invoke)
+    return len(seen_ids)
 
 
-def check_wifictl(binary):
-    contract = Contract("wifictl", binary)
-    fixture = ROOT / "internal/drivers/wireless/omada/testdata/eap773-v2"
-    target = ["--replay", fixture]
-    for operation in ("device", "capabilities", "wlans", "radios", "rf"):
-        contract.run(operation, target)
-    contract.run("neighbors", target, error="unsupported")
-    contract.run("regulatory", target, error="unsupported")
-    contract.run("scan", target, error="unsupported", radio_id="radio1")
-    request = {"api_version": 1, "operation": "wlan.delete", "ssid": "Fixture"}
-    route = {"resource": "wlans", "method": "DELETE"}
-    contract.run("preview", target, request, error="unsupported", **route)
-    contract.run("apply", ["--host", "192.0.2.10"], {**request, "api_version": 2}, error="invalid_request", **route)
+def check_wireless(binary, document):
+    invoke = route_invoker(binary, document, ["--replay", WIRELESS_REPLAY])
+    supported_reads = {"device", "capabilities", "wlans", "radios", "rf"}
+    security = {"security": "wpa2-personal", "bands": ["5ghz"]}
+    credentials = {"credentials": [{"passphrase": "fixture-only", "vlan": 42}]}
+    bodies = {
+        "wlan.create": {"ssid": "Fixture", **security, **credentials},
+        "wlan.update": {**security, "vlan": 42},
+        "wlan.rotate-credentials": {**security, **credentials},
+        "radio.update": {"channel": 36},
+        "regulatory.update": {"country": "US"},
+        "client.disconnect": {"interface": "wlan0"},
+    }
+    identifiers = {"ssid": "Fixture", "id": "radio1", "mac": "02%3A00%3A00%3A00%3A00%3A01"}
+    seen_ids = set()
+    needed_bodies = set()
+    for path, methods in document["paths"].items():
+        for method, operation in methods.items():
+            operation_id = operation["operationId"]
+            assert operation_id not in seen_ids, operation_id
+            seen_ids.add(operation_id)
+            if "requestBody" in operation:
+                needed_bodies.add(operation_id)
+            response = invoke(method, path, body=bodies.get(operation_id), radio_id="radio1",
+                              error=None if operation_id in supported_reads else "unavailable", **identifiers)
+            if operation_id == "wlans":
+                assert len(response["data"]) == 3
+    assert supported_reads <= seen_ids
+    assert needed_bodies == set(bodies)
+
+    # Replay rejects all mutations before reading their body. With an explicit
+    # loopback target, malformed input must instead fail before opening SSH.
+    invoke("patch", "/radios/{id}", id="radio1", body={"channel": 36, "api_version": 2},
+           mode="apply", target=["--host", "ssh://127.0.0.1:1"], error="invalid_request", validate_body=False)
+    operation = document["paths"]["/radios"]["get"]
+    args = ["api", "patch", "/radios", "--schema", "wireless-v1"]
+    status, response = run_cli(binary, args)
+    check_response(document, operation, response, status, "method_not_allowed", context=args)
+    return len(seen_ids)
 
 
-def check_change_set_protocol(binary, stage):
-    code, document = run_cli(binary, ["api", "openapi"])
-    assert code == 0
-    validate(document)
-    session = document["x-switchctl-transport"]["session"]
-    requests = [stage, {"op": "unstage", "step": 1}, {"op": "exit"}]
+def check_change_set_protocol(binary, document, stage):
+    session = document[TRANSPORT]["session"]
+    unstage = {"op": "unstage", "step": 1}
+    requests = [stage, unstage, unstage, {"op": "exit"}]
     for request in requests:
         schema_validator(document, session["request"]).validate(request)
-    args = [arg.format(host="192.0.2.10") for arg in session["argv"]]
+    args = [arg.format(host=SWITCH_FIXTURE_HOST) for arg in session["argv"]]
     result = subprocess.run(
         [binary, *args],
         input="".join(json.dumps(request) + "\n" for request in requests),
@@ -370,20 +369,52 @@ def check_change_set_protocol(binary, stage):
     )
     assert result.returncode == 0 and not result.stderr, (result.stdout, result.stderr)
     replies = [json.loads(line) for line in result.stdout.splitlines()]
-    assert [reply.get("data") for reply in replies] == [{"step": 1}, {"step": 1}, {"exited": True}]
+    assert [reply.get("data") for reply in replies] == [{"step": 1}, {"step": 1}, None, {"exited": True}]
+    assert replies[2]["error"]["code"] == "not_found"
     for reply in replies:
         schema_validator(document, session["response"]).validate(reply)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(f"usage: {sys.argv[0]} SWITCHCTL WIFICTL")
-    check_switchctl(sys.argv[1])
-    check_wifictl(sys.argv[2])
-    check_change_set_protocol(sys.argv[1], {
+def check_lanctl(binary):
+    status, index = run_cli(binary, ["api", "openapi"])
+    assert status == 0 and index["executable"] == "lanctl"
+    assert index["api_version"] == 1 and len(index["contracts"]) == 2
+    specs = {}
+    for contract in index["contracts"]:
+        schema = contract["schema"]
+        status, spec = run_cli(binary, contract["argv"])
+        assert status == 0 and schema not in specs and "servers" not in spec and "x-cli" not in spec
+        validate(spec)
+        Draft202012Validator.check_schema({"$defs": spec["components"]["schemas"]})
+        transport = spec[TRANSPORT]
+        assert transport["executable"] == "lanctl" and transport["schema"] == schema and transport["type"] == "process"
+        specs[schema] = spec
+    assert set(specs) == {"switch-v1", "wireless-v1"}
+
+    switch = specs["switch-v1"]
+    wireless = specs["wireless-v1"]
+    switch_operations = check_switch(binary, switch)
+    wireless_operations = check_wireless(binary, wireless)
+    for path in ("/device", "/capabilities"):
+        args = ["api", "get", path, "--host", SWITCH_FIXTURE_HOST]
+        status, response = run_cli(binary, args)
+        for document in specs.values():
+            check_response(document, document["paths"][path]["get"], response, status, "invalid_request", context=args)
+    check_change_set_protocol(binary, switch, {
         "op": "stage", "method": "patch", "path": "/vlans/42", "body": {"name": "guest"},
     })
-    check_change_set_protocol(sys.argv[2], {
+    check_change_set_protocol(binary, wireless, {
         "op": "stage", "method": "delete", "path": "/wlans/guest",
     })
-    print("Both OpenAPI documents and CLI JSON contracts verified.")
+    print(f"Validated emitted OpenAPI, {switch_operations} switch operations, "
+          f"{wireless_operations} wireless operations, and both JSONL sessions.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(f"usage: {sys.argv[0]} LANCTL")
+    with TemporaryDirectory(prefix="lanctl-api-schemas-") as isolated_config:
+        # Never resolve fixture endpoints using the operator's client config.
+        os.environ.update(XDG_CONFIG_HOME=isolated_config, LANCONTROL_CONFIG="", LANCONTROL_INVENTORY="",
+                          LANCONTROL_USERNAME="", LANCONTROL_PASSWORD="")
+        check_lanctl(Path(sys.argv[1]).resolve())

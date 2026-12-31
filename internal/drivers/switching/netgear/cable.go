@@ -10,7 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const cableCommand = "diag_copper"
@@ -57,7 +58,7 @@ func (d *device) CableTest(ctx context.Context, port string) (switches.CableTest
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}
-	ports, err := d.PortStatus(ctx)
+	ports, err := d.PortStatus(readsnapshot.Bypass(ctx))
 	if err != nil {
 		return switches.CableTestResult{}, err
 	}

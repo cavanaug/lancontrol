@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const cableResultScript = "/DS/CableDiag.js"

@@ -61,7 +61,20 @@ type PoEPort struct {
 	OperationalEnabled bool    `json:"operational_enabled"`
 	Status             string  `json:"status"`
 	PowerDrawWatts     float64 `json:"power_draw_watts"`
+	// Standard is the qualified PSE standard supported by the physical port.
+	// It is independent of negotiated power, configured limits, and live draw.
+	Standard PoEStandard `json:"-"`
 }
+
+type PoEStandard string
+
+const (
+	PoE8023af      PoEStandard = "802.3af"
+	PoE8023at      PoEStandard = "802.3at"
+	PoE8023bt      PoEStandard = "802.3bt" // Type not independently qualified.
+	PoE8023btType3 PoEStandard = "802.3bt type 3"
+	PoE8023btType4 PoEStandard = "802.3bt type 4"
+)
 
 type PoEIntent struct {
 	Port            string     `json:"port"`

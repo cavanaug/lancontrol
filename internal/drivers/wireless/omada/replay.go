@@ -16,7 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -88,7 +88,33 @@ func (*replay) Capabilities(context.Context) (wireless.Capabilities, error) {
 	}, nil
 }
 
-func (r *replay) WLANs(context.Context) ([]wireless.WLANState, error) { return r.wlans, nil }
+// The replay is already a single immutable in-memory snapshot: opening the
+// fixture decodes it once, and neither reads nor Close reload its files.
+func (r *replay) WLANs(ctx context.Context) ([]wireless.WLANState, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows := slices.Clone(r.wlans)
+	for i := range rows {
+		row := &rows[i]
+		row.Bands = slices.Clone(row.Bands)
+		row.VLAN = clonePointer(row.VLAN)
+		row.Instances = slices.Clone(row.Instances)
+		for j := range row.Instances {
+			instance := &row.Instances[j]
+			instance.Networks = slices.Clone(instance.Networks)
+			instance.VLAN = clonePointer(instance.VLAN)
+		}
+	}
+	return rows, nil
+}
+
+func clonePointer[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
+}
 
 func (r *radioReplay) Capabilities(ctx context.Context) (wireless.Capabilities, error) {
 	caps, err := r.replay.Capabilities(ctx)
@@ -97,12 +123,21 @@ func (r *radioReplay) Capabilities(ctx context.Context) (wireless.Capabilities, 
 	return caps, err
 }
 
-func (r *radioReplay) Radios(context.Context) ([]wireless.Radio, error) {
-	return []wireless.Radio{r.radio}, nil
+func (r *radioReplay) Radios(ctx context.Context) ([]wireless.Radio, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	radio := r.radio
+	radio.Enabled = clonePointer(radio.Enabled)
+	radio.Channel = clonePointer(radio.Channel)
+	radio.FrequencyMHz = clonePointer(radio.FrequencyMHz)
+	radio.WidthMHz = clonePointer(radio.WidthMHz)
+	radio.TxPowerDBm = clonePointer(radio.TxPowerDBm)
+	return []wireless.Radio{radio}, nil
 }
 
 func readSample(dir, name string, dst any, optional bool) (bool, error) {
-	failure := wireless.Unavailable("missing or invalid Omada replay sample: " + name)
+	failure := wireless.OperationFailed("missing or invalid Omada replay sample: " + name)
 	path := filepath.Join(dir, name)
 	info, err := os.Stat(path)
 	if optional && errors.Is(err, os.ErrNotExist) {
@@ -175,7 +210,7 @@ func replayWLANs(native []nativeWLAN) ([]wireless.WLANState, error) {
 	for _, row := range native {
 		if row.SSID == "" || len(row.SSID) > 32 || row.Radio == nil || bands[*row.Radio] == "" ||
 			row.VLAN != nil && (*row.VLAN < 0 || *row.VLAN > 4094) {
-			return nil, wireless.Unavailable("invalid WLAN row in the Omada replay")
+			return nil, wireless.OperationFailed("invalid WLAN row in the Omada replay")
 		}
 		band := bands[*row.Radio]
 		instance := wireless.Instance{RadioID: strconv.Itoa(*row.Radio), Band: band, Networks: []string{}}
@@ -266,13 +301,13 @@ func (n nativeRadio) observation() (wireless.Radio, error) {
 	}
 	match := channelStatus.FindStringSubmatch(n.Channel)
 	if match == nil {
-		return wireless.Radio{}, wireless.Unavailable("missing or invalid channel in the Omada radio replay")
+		return wireless.Radio{}, wireless.OperationFailed("missing or invalid channel in the Omada radio replay")
 	}
 	channel, _ := strconv.Atoi(match[1])
 	frequency, _ := strconv.Atoi(match[2])
 	if n.ID != nil && *n.ID != 0 ||
 		!(channel >= 1 && channel <= 13 && frequency == 2407+5*channel || channel == 14 && frequency == 2484) {
-		return wireless.Radio{}, wireless.Unavailable("the Omada radio sample is not from the qualified 2.4 GHz radio")
+		return wireless.Radio{}, wireless.OperationFailed("the Omada radio sample is not from the qualified 2.4 GHz radio")
 	}
 	radio.Channel, radio.FrequencyMHz = &channel, &frequency
 	if n.Region != nil && *n.Region == 841 {

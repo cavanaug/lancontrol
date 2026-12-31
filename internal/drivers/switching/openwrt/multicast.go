@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) {
@@ -16,7 +16,7 @@ func (d *device) IGMPSnooping(ctx context.Context) (switches.IGMPStatus, error) 
 	command := `br="/sys/class/net/` + d.bridge + `/bridge"
 [ "$(cat "$br/vlan_filtering" 2>/dev/null)" = 1 ] || exit 1
 cat "$br/multicast_snooping"`
-	text, err := d.session.Read(ctx, "DSA bridge multicast snooping", command)
+	text, err := d.session.Command(ctx, "Read multicast snooping", command)
 	if err != nil {
 		return switches.IGMPStatus{}, err
 	}

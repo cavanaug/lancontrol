@@ -16,8 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -33,6 +34,7 @@ var (
 
 type device struct {
 	profile             profile
+	snapshots           readsnapshot.Cache
 	mac                 string
 	origin              *url.URL
 	client              *http.Client
@@ -196,6 +198,7 @@ func (d *device) cookie() *http.Cookie {
 
 func (d *device) Close() {
 	d.close.Do(func() {
+		d.snapshots.Invalidate()
 		defer d.client.CloseIdleConnections()
 		if cookie := d.cookie(); d.session && cookie != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -215,6 +218,11 @@ type httpStatus int
 func (s httpStatus) Error() string { return fmt.Sprintf("TP-Link Easy Managed returned HTTP %d", s) }
 
 func (d *device) exchange(ctx context.Context, path, referer string, query, form url.Values) ([]byte, error) {
+	// This family encodes its native set requests as parameterized GETs.
+	// Plain page reads never supply query parameters or a form.
+	if len(query) != 0 || form != nil {
+		defer d.snapshots.Invalidate()
+	}
 	target := *d.origin
 	target.Path, target.RawQuery = path, query.Encode()
 	method := http.MethodGet
@@ -237,7 +245,7 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 	if path == cableStartCGI || path == mirrorCGI {
 		client = webmgmt.SingleAttempt(client)
 	}
-	resp, err := client.Do(req)
+	resp, err := webmgmt.Do(client, req, requestDescription(req.URL.Path))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -255,6 +263,57 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 	return readPage(resp.Body, path)
 }
 
+func requestDescription(path string) string {
+	switch path {
+	case "/":
+		return "Probe Easy Managed"
+	case loginPath:
+		return "Log in"
+	case logoutPath:
+		return "Log out"
+	case "/" + infoPage:
+		return "Identify device"
+	case "/" + ipPage:
+		return "Read management IPv4"
+	case "/" + portPage:
+		return "Read port config"
+	case "/portCur.xml":
+		return "Read port status"
+	case "/" + vlanPage, "/vlanEntry.xml":
+		return "List VLANs"
+	case "/" + loopPage:
+		return "Read loop detection"
+	case "/cfg_STP_Config.html":
+		return "Read STP"
+	case "/" + igmpPage:
+		return "Read IGMP snooping"
+	case "/" + groupsPage:
+		return "Read IGMP groups"
+	case "/" + mirrorPage:
+		return "Read port mirroring"
+	case "/" + cableView:
+		return "Prepare cable test"
+	case "/cableCur.xml":
+		return "Read cable results"
+	case cableStartCGI:
+		return "Start cable test"
+	case "/port_setting.cgi":
+		return "Apply port config"
+	case "/qvlanSet.cgi":
+		return "Apply VLAN config"
+	case "/qvlanPvidSet.cgi":
+		return "Apply PVIDs"
+	case "/igmpSnooping.cgi":
+		return "Apply IGMP snooping"
+	case "/loop_prevention_set.cgi":
+		return "Apply loop detection"
+	case mirrorCGI:
+		return "Apply port mirroring"
+	default:
+		return "Request Easy Managed page"
+	}
+}
+
 func (d *device) read(ctx context.Context, page string) ([]byte, error) {
 	body, err := d.exchange(ctx, "/"+page, "/homepage.html", nil, nil)
 	var status httpStatus
@@ -267,7 +326,13 @@ func (d *device) read(ctx context.Context, page string) ([]byte, error) {
 	return body, err
 }
 
+var currentSnapshot = readsnapshot.NewKey[*snapshot]("switch-inventory")
+
 func (d *device) current(ctx context.Context) (*snapshot, error) {
+	return readsnapshot.Get(ctx, &d.snapshots, currentSnapshot, 0, d.loadCurrent)
+}
+
+func (d *device) loadCurrent(ctx context.Context) (*snapshot, error) {
 	current, err := d.profile.readState(ctx, d.read)
 	if err != nil {
 		return nil, err

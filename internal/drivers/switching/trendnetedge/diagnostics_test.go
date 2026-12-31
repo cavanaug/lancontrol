@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestStockDiagnostics(t *testing.T) {
@@ -18,7 +18,7 @@ func TestStockDiagnostics(t *testing.T) {
 			f.diagnostics = map[string]string{
 				"/DS/Statistics.js": "var ds_Statistics=[[4294967295,20,3,4]" + strings.Repeat(",[0,0,0,0]", ports-1) + "];",
 				"/DS/STP.js":        "var ds_STPEn=1;\nvar ds_RSTPMode=1;\nvar ds_STPTrap=[0,0];\nvar ds_STPInfo=['4096:02-00-00-00-00-01',2000,20,15,4];",
-				"/DS/STP_Port.js":   "var ds_STPPtList=[[2,4]" + strings.Repeat(",[0,0]", ports-1) + "];",
+				"/DS/STP_Port.js":   "var ds_STPPtList=[[2,4],[2,2]" + strings.Repeat(",[0,0]", ports-2) + "];",
 				"/DS/LBD.js":        "var ds_LBDEn=1;\nvar ds_LBDIntv=2;\nvar ds_LBDRecv=60\nvar ds_LBDList=[[1,1]" + strings.Repeat(",[0,0]", ports-1) + "];",
 				"/DS/IGMP.js":       "var ds_IGMPSEn=1;",
 				"/DS/IgsGroup.js":   fmt.Sprintf("var ds_staticGrp=[];\nvar ds_igsGroup=[[10,'239.1.2.3',%d]];", 1|(1<<(ports-1))),
@@ -42,6 +42,10 @@ func TestStockDiagnostics(t *testing.T) {
 				stp.RootBridgeID != "1000.020000000001" || stp.RootPort != "4" || stp.RootPathCost == nil ||
 				*stp.RootPathCost != 2000 || stp.Ports[0].State != "Forwarding" || stp.Ports[0].Role != "" {
 				t.Fatalf("STP = %+v, %v", stp, err)
+			}
+			if stp.Ports[0].RoleKind != "" || stp.Ports[0].StateKind != switches.STPPortStateForwarding ||
+				stp.Ports[1].State != "Blocking" || stp.Ports[1].StateKind != switches.STPPortStateDiscarding {
+				t.Fatalf("unexpected typed STP states: %+v", stp.Ports[:2])
 			}
 			loop, err := c.Loop.LoopProtection(ctx)
 			if err != nil || loop.Interval != "2" || loop.Recovery != "60" || len(loop.Ports) != ports || loop.Ports[0].State != "Loop" {

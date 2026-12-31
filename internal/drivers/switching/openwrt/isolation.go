@@ -1,8 +1,8 @@
 package openwrt
 
 import (
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func matchesGLMT6000(id switches.Identity) bool {

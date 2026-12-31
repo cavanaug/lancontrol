@@ -11,10 +11,11 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
-func (d *device) mutateInterface(ctx context.Context, intent switches.InterfaceIntent, apply bool) (switches.Result, error) {
+func (d *device) mutateInterface(ctx context.Context, serial string, intent switches.InterfaceIntent, apply bool) (switches.Result, error) {
 	index := interfaceNumber(intent.Port) - 1
 	if index >= physicalPorts {
 		return d.mutateLAGDescription(ctx, intent, index-physicalPorts, apply)
@@ -33,20 +34,89 @@ func (d *device) mutateInterface(ctx context.Context, intent switches.InterfaceI
 	if err != nil {
 		return switches.Result{}, err
 	}
+	var warnings []string
 	if len(steps) > 0 {
-		if err := before.checkPort(index); err != nil {
+		if before.isLAGMemberAdmin(index, intent) {
+			if !d.supportsLAGMemberAdmin(ctx) {
+				return switches.Result{}, switches.MissingCapability("LAG member administrative state")
+			}
+			if err := d.checkQualifiedWriteIdentity(ctx, serial); err != nil {
+				return switches.Result{}, err
+			}
+			groups, err := d.liveLAGGroups(ctx)
+			if err != nil {
+				return switches.Result{}, err
+			}
+			warning, err := before.qualifyLAGMemberAdmin(index, groups, &steps[0])
+			if err != nil {
+				return switches.Result{}, err
+			}
+			warnings = []string{warning}
+		} else if err := before.checkPort(index); err != nil {
 			return switches.Result{}, err
 		}
 	}
 	after, err := d.runXUISteps(ctx, before, steps, []int{index}, apply)
 	if err != nil {
-		return switches.Result{}, err
+		return switches.Result{Warnings: warnings}, err
 	}
 	return switches.Result{
-		Changed: len(steps) > 0,
-		Before:  switches.InterfaceFromPort(before.ports[index].PortVLAN, before.status[index].PortStatus),
-		After:   switches.InterfaceFromPort(after.ports[index].PortVLAN, after.status[index].PortStatus),
+		Changed:  len(steps) > 0,
+		Before:   switches.InterfaceFromPort(before.ports[index].PortVLAN, before.status[index].PortStatus),
+		After:    switches.InterfaceFromPort(after.ports[index].PortVLAN, after.status[index].PortStatus),
+		Warnings: warnings,
 	}, nil
+}
+
+func (d *device) supportsLAGMemberAdmin(ctx context.Context) bool {
+	return d.identity.Boot == rebootBootloader && d.serial != "" && !d.verifiedOnly && !webmgmt.VerifiedOnly(ctx)
+}
+
+func (s writeState) isLAGMemberAdmin(index int, intent switches.InterfaceIntent) bool {
+	return s.status[index].kind == "Trunk Member" && intent.Enabled != nil &&
+		intent.PVID == nil && intent.Admission == nil && intent.Description == nil && intent.Isolated == nil && !intent.Force
+}
+
+func (s writeState) qualifyLAGMemberAdmin(index int, groups []switches.LAG, step *xuiStep) (string, error) {
+	port := s.status[index]
+	group := slices.IndexFunc(groups, func(group switches.LAG) bool { return slices.Contains(group.Members, port.Port) })
+	if group < 0 || port.LinkUp == nil {
+		return "", fmt.Errorf("%w: NETGEAR could not confirm EtherChannel membership or link state for %s", switches.ErrConflict, port.Port)
+	}
+	if !*step.after.status[index].Enabled {
+		if err := s.checkLAGMemberShutdown(index, groups[group], groups); err != nil {
+			return "", err
+		}
+	}
+	step.lags, step.memberAdminLAG = groups, groups[group].ID
+	return fmt.Sprintf("%s is a member of EtherChannel %s; changing its administrative state may interrupt traffic.", port.Port, step.memberAdminLAG), nil
+}
+
+func (s writeState) checkLAGMemberShutdown(index int, group switches.LAG, groups []switches.LAG) error {
+	lag := s.ports[interfaceNumber(group.ID)-1]
+	management := s.vlans[s.vlanIndex(s.management)]
+	if !lag.membershipKnown {
+		return fmt.Errorf("%w: NETGEAR could not confirm management VLAN membership for EtherChannel %s", switches.ErrConflict, group.ID)
+	}
+	// VLAN Status can omit a detached LAG. Include its configured VLANs
+	// and PVID even when it is absent from the effective membership table.
+	if lag.PVID != s.management && !slices.Contains(lag.tagged, s.management) &&
+		!slices.Contains(lag.untagged, s.management) && !slices.Contains(lag.dynamic, s.management) &&
+		membershipSlot(management, group.ID) == "0" {
+		return nil
+	}
+	for _, member := range group.ActiveMembers {
+		i := interfaceNumber(member) - 1
+		port := s.status[i]
+		if i != index && port.kind == "Trunk Member" && port.Enabled != nil && *port.Enabled &&
+			port.LinkUp != nil && *port.LinkUp {
+			return nil
+		}
+	}
+	if s.hasActiveStandaloneManagementPort(groups) {
+		return nil
+	}
+	return fmt.Errorf("%w: no confirmed alternate management path for EtherChannel %s", switches.ErrConflict, group.ID)
 }
 
 func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([]xuiStep, error) {
@@ -81,7 +151,7 @@ func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([
 		}
 		s.ports = slices.Clone(s.ports)
 		s.ports[index] = vlan
-		steps = append(steps, xuiStep{path: pvidPath, after: s, form: portVLANForm(oldVLAN, vlan, nativeAdmission)})
+		steps = append(steps, xuiStep{path: pvidPath, item: "port VLANs", after: s, form: portVLANForm(oldVLAN, vlan, nativeAdmission)})
 	}
 	old := s.status[index]
 	desired := old
@@ -103,7 +173,7 @@ func (s writeState) planInterface(index int, intent switches.InterfaceIntent) ([
 	if !samePortConfiguration(old, desired) {
 		s.status = slices.Clone(s.status)
 		s.status[index] = desired
-		steps = append(steps, xuiStep{path: statusPath, after: s, form: portSettingsForm(old, desired)})
+		steps = append(steps, xuiStep{path: statusPath, item: "port config", after: s, form: portSettingsForm(old, desired)})
 	}
 	return steps, nil
 }

@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestCableTestStandaloneArguments(t *testing.T) {
@@ -32,7 +33,7 @@ func TestCableTestOpenAPIDescribesBodylessAction(t *testing.T) {
 	if post["operationId"] != "testInterfaceCable" || post["requestBody"] != nil || path["get"] != nil {
 		t.Fatalf("unexpected cable test route: %+v", path)
 	}
-	required, ok := post["x-switchctl-required-arguments"].([]any)
+	required, ok := post["x-lanctl-required-arguments"].([]any)
 	if !ok || len(required) != 1 || required[0] != "--apply" {
 		t.Fatalf("unexpected cable test requirements: %v", required)
 	}
@@ -70,5 +71,14 @@ func TestConsoleEOSCableTestRequiresApplyInExecMode(t *testing.T) {
 	}
 	if strings.Join(service.ports, ",") != "7" || !strings.Contains(out.String(), "Cable test on 7") {
 		t.Fatalf("test calls %v, output %q", service.ports, out.String())
+	}
+}
+
+func TestPreviewOnlyRejectsCableTestBeforeServiceLookup(t *testing.T) {
+	// No cable service is bound: this checks the console guard without
+	// issuing a diagnostic or relying on the device to reject it.
+	c := console{device: &switches.Connection{Session: testReadOnlySwitch{}}}
+	if err := c.executeCableTest(shellio.WithPreviewOnly(t.Context()), "7"); err == nil || !strings.Contains(err.Error(), "preview-only") {
+		t.Fatalf("expected preview-only rejection, got %v", err)
 	}
 }

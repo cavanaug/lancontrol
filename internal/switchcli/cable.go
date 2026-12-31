@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switchclient"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const cableTestCommand = "test l1 cable base-t interfaces"
@@ -61,6 +62,9 @@ func (c *console) handleCableTest(ctx context.Context, words []string) (bool, er
 }
 
 func (c *console) executeCableTest(ctx context.Context, port string) error {
+	if err := shellio.CheckApply(ctx); err != nil {
+		return err
+	}
 	if c.device.CableTest == nil {
 		return c.unsupported(cableTestCommand)
 	}

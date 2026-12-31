@@ -15,8 +15,9 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -34,6 +35,7 @@ var gs324t = switches.Identity{
 var errLoginNotEstablished = errors.New("NETGEAR login did not establish an authenticated session")
 
 type device struct {
+	snapshots     readsnapshot.Cache
 	origin        *url.URL
 	client        *http.Client
 	identity      switches.Identity
@@ -73,6 +75,13 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 	if d.identity.Boot == rebootBootloader {
 		conn.MirroringRead = d
 		conn.SyslogRead = d
+		if d.serial != "" {
+			if d.verifiedOnly {
+				conn.SyslogWriteError = syslogWriteVerificationRequired
+			} else {
+				conn.SyslogWrite = d
+			}
+		}
 		conn.FirmwareFeatures = switches.FirmwareMirroring | switches.FirmwareQoS |
 			switches.FirmwarePortQoS | switches.FirmwareDHCPSnooping | switches.FirmwareLLDPLocal |
 			switches.FirmwareLLDPConfig | switches.FirmwareStormControl | switches.FirmwareSyslog |
@@ -95,13 +104,13 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 		conn.Services.InterfaceDescRead = d
 		conn.Services.LogicalDescEdit = d
 	}
+	if d.supportsLogicalAccessVLAN(ctx) {
+		conn.AccessVLANRead, conn.AccessVLANChangeSet = d, d
+	}
 	if !webmgmt.VerifiedOnly(ctx) {
 		// This exact profile's multi-resource write path is fixture-qualified.
 		conn.ChangeSet = d
 		conn.ConfigCopyWrites = switches.CopyVLANMembership | switches.CopyPortPVID | switches.CopyPortDescription | switches.CopyPortAdmin
-		if conn.SyslogRead != nil && d.serial != "" {
-			conn.SyslogWrite = d
-		}
 		if d.identity.Boot == ntpWriteBootloader {
 			conn.NTPWrite = d
 		}
@@ -128,7 +137,7 @@ func Connect(ctx context.Context, target string, allowHTTP bool, credentials swi
 }
 
 func (d *device) authenticate(ctx context.Context, credentials switches.Credentials) error {
-	page, err := d.page(ctx, "/", "", nil)
+	page, err := d.page(ctx, "Probe NETGEAR HTML", "/", "", nil)
 	if err != nil {
 		var status responseStatus
 		if errors.As(err, &status) && status.code >= 300 && status.code < 500 {
@@ -154,7 +163,7 @@ func (d *device) authenticate(ctx context.Context, credentials switches.Credenti
 	if password == "" {
 		return errors.New("NETGEAR requires a password")
 	}
-	page, err = d.page(ctx, loginPath, "/", url.Values{
+	page, err = d.page(ctx, "Log in", loginPath, "/", url.Values{
 		"CSRFToken": {token}, "pwd": {password}, "err_flag": {"0"}, "err_msg": {""}, "submt": {""},
 	})
 	if err != nil {
@@ -164,7 +173,7 @@ func (d *device) authenticate(ctx context.Context, credentials switches.Credenti
 		return errLoginNotEstablished
 	}
 	d.authenticated = true
-	page, err = d.page(ctx, identityPath, loginPath, nil)
+	page, err = d.page(ctx, "Identify device", identityPath, loginPath, nil)
 	if err != nil {
 		return err
 	}
@@ -183,7 +192,7 @@ func (d *device) authenticate(ctx context.Context, credentials switches.Credenti
 func (d *device) Identity() switches.Identity { return d.identity }
 
 func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Read system info", identityPath, loginPath, nil)
 	if err != nil {
 		return switches.SystemInfo{}, err
 	}
@@ -232,19 +241,20 @@ func qualifiedIdentity(page *goquery.Document) (switches.Identity, bool) {
 
 func (d *device) Close() {
 	d.closeOnce.Do(func() {
+		defer d.snapshots.Invalidate()
 		defer d.client.CloseIdleConnections()
 		if !d.authenticated {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		page, err := d.page(ctx, logoutPath, loginPath, nil)
+		page, err := d.page(ctx, "Read logout token", logoutPath, loginPath, nil)
 		if err != nil {
 			return
 		}
 		token, err := csrfToken(page.Find(`form[action="/base/status.html"]`))
 		if err == nil {
-			_, _ = d.page(ctx, logoutPath, logoutPath, url.Values{"CSRFToken": {token}, "sessionID": {""}})
+			_, _ = d.page(ctx, "Log out", logoutPath, logoutPath, url.Values{"CSRFToken": {token}, "sessionID": {""}})
 		}
 	})
 }
@@ -277,7 +287,14 @@ func (path requestFailed) Error() string {
 	return fmt.Sprintf("NETGEAR %s request failed", string(path))
 }
 
-func (d *device) page(ctx context.Context, path, referer string, form url.Values) (*goquery.Document, error) {
+// postChange is for native changes, not the form POSTs used to select or
+// paginate read-only tables. A failed acknowledgement still invalidates.
+func (d *device) postChange(ctx context.Context, description, path, referer string, form url.Values) (*goquery.Document, error) {
+	defer d.snapshots.Invalidate("configuration")
+	return d.page(ctx, description, path, referer, form)
+}
+
+func (d *device) page(ctx context.Context, description, path, referer string, form url.Values) (*goquery.Document, error) {
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
@@ -295,7 +312,7 @@ func (d *device) page(ctx context.Context, path, referer string, form url.Values
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", d.origin.String())
 	}
-	res, err := d.client.Do(req)
+	res, err := webmgmt.Do(d.client, req, description)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

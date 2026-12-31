@@ -19,8 +19,6 @@ type hostStanza struct {
 	patterns []string // raw patterns from `Host ...`
 	concrete string   // primary alias for concrete stanzas; empty for wildcard-only stanzas
 	uri      string
-	scheme   string
-	user     string
 	auth     string
 	vendor   string
 	model    string
@@ -107,7 +105,7 @@ func (inv *sshInventory) parseFile(path string, auth map[string]authProfile, see
 			}
 			st := hostStanza{patterns: patterns}
 			// First positive non-wildcard token that is a valid alias becomes
-			// the primary device alias shown by `switchctl devices` and completion.
+			// the primary device alias shown by `lanctl devices` and completion.
 			if first := patterns[0]; !isWildcardOrNegated(first) && aliasName.MatchString(strings.ToLower(first)) &&
 				!isIPOrFQDN(first) {
 				st.concrete = strings.ToLower(first)
@@ -133,20 +131,9 @@ func (inv *sshInventory) parseFile(path string, auth map[string]authProfile, see
 				current.uri = val
 			}
 		case "scheme":
-			s := strings.ToLower(val)
-			if s != "http" && s != "https" && s != "ssh" {
-				return fmt.Errorf("%w: %s:%d: Scheme must be http, https, or ssh", errConfig, filepath.Base(abs), lineNum)
-			}
-			if current.scheme == "" {
-				current.scheme = s
-			}
+			return fmt.Errorf("%w: %s:%d: Scheme is no longer supported; use a Uri such as https://%%h", errConfig, filepath.Base(abs), lineNum)
 		case "user":
-			if val == "" || strings.ContainsFunc(val, unsafeCharacter) {
-				return fmt.Errorf("%w: %s:%d: invalid User", errConfig, filepath.Base(abs), lineNum)
-			}
-			if current.user == "" {
-				current.user = val
-			}
+			return fmt.Errorf("%w: %s:%d: User is no longer supported; put the username in the SSH Uri or Auth profile", errConfig, filepath.Base(abs), lineNum)
 		case "auth":
 			low := strings.ToLower(val)
 			if low == "none" {
@@ -263,20 +250,13 @@ func (inv *sshInventory) resolve(s *source, input string) (Target, bool) {
 		} else {
 			dialHost = expanded
 		}
-	} else if eff.scheme != "" {
-		dialHost = applyScheme(eff.scheme, matchKey)
 	}
 
 	authName := eff.auth
 	if authName == "none" {
 		authName = ""
 	}
-	username := eff.user
-	if username == "" && authName != "" {
-		if prof, ok := s.Auth[authName]; ok {
-			username = prof.Username
-		}
-	}
+	username := s.Auth[authName].Username
 	var types []string
 	wifi := eff.wifi != nil && *eff.wifi
 	if wifi {
@@ -295,8 +275,6 @@ func (inv *sshInventory) resolve(s *source, input string) (Target, bool) {
 type resolvedHostOptions struct {
 	concrete string
 	uri      string
-	scheme   string
-	user     string
 	auth     string
 	vendor   string
 	model    string
@@ -309,12 +287,6 @@ func (o *resolvedHostOptions) merge(st hostStanza) {
 	}
 	if o.uri == "" && st.uri != "" {
 		o.uri = st.uri
-	}
-	if o.scheme == "" && st.scheme != "" {
-		o.scheme = st.scheme
-	}
-	if o.user == "" && st.user != "" {
-		o.user = st.user
 	}
 	if o.auth == "" && st.auth != "" {
 		o.auth = st.auth
@@ -468,19 +440,11 @@ func validURIValue(val string) bool {
 }
 
 func expandURITokens(uri, host string) string {
+	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil && addr.Is6() {
+		host = "[" + strings.Trim(host, "[]") + "]"
+		uri = strings.ReplaceAll(uri, "[%h]", "%h")
+	}
 	return strings.ReplaceAll(uri, "%h", host)
-}
-
-func applyScheme(scheme, host string) string {
-	if strings.Contains(host, "://") {
-		return host
-	}
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		if _, err := netip.ParseAddr(host); err == nil {
-			return scheme + "://[" + host + "]"
-		}
-	}
-	return scheme + "://" + host
 }
 
 func parseYesNo(v string) (bool, bool) {

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var bridgeID = regexp.MustCompile(`^[0-9a-f]{4}\.[0-9a-f]{12}$`)
@@ -47,7 +47,7 @@ fi
     break
   done
 done`
-	text, err := d.session.Read(ctx, "DSA bridge spanning tree", command)
+	text, err := d.session.Command(ctx, "Read spanning tree", command)
 	if err != nil {
 		return switches.STPStatus{}, err
 	}
@@ -108,7 +108,7 @@ func parseSpanningTree(text string) (switches.STPStatus, error) {
 		if mode == 1 && number == rootPort && state != 0 {
 			status.RootPort, port.Role = port.Port, "root"
 		}
-		status.Ports = append(status.Ports, port)
+		status.Ports = append(status.Ports, port.WithTopologyKinds(status.Version))
 	}
 	if len(status.Ports) == 0 {
 		return switches.STPStatus{}, fmt.Errorf("%w: selected OpenWrt bridge has no DSA spanning tree ports", switches.ErrUnsupported)

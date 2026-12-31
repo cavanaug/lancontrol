@@ -9,8 +9,8 @@ import (
 	"net"
 	"reflect"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type nativeSystemMetadata struct {
@@ -42,10 +42,17 @@ func (s *session) systemBaseMAC(ctx context.Context) (string, error) {
 	var ctrl struct {
 		MAC string `json:"systemSwitchBaseMacAddress"`
 	}
-	if err := s.get(ctx, "sysSystemCtrl", &ctrl); err != nil || ctrl.MAC == "" {
+	if err := s.get(ctx, "sysSystemCtrl", &ctrl); err != nil {
 		return "", err
 	}
-	mac, err := net.ParseMAC(ctrl.MAC)
+	return decodeBaseMAC(ctrl.MAC)
+}
+
+func decodeBaseMAC(text string) (string, error) {
+	if text == "" {
+		return "", nil
+	}
+	mac, err := net.ParseMAC(text)
 	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" {
 		return "", errors.New("TRENDnet reported an invalid base MAC address")
 	}
@@ -58,11 +65,14 @@ func (c *Client) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 		if err != nil {
 			return switches.SystemInfo{}, err
 		}
-		mac, err := s.systemBaseMAC(ctx)
+		ctrl, err := (readSource{c, s}).systemControl(ctx)
 		if err != nil {
 			return switches.SystemInfo{}, err
 		}
-		info := switches.SystemInfo{ProductName: s.profile.model, Description: native.Description, ObjectID: native.ObjectID, BaseMAC: mac}
+		if ctrl.macErr != nil {
+			return switches.SystemInfo{}, ctrl.macErr
+		}
+		info := switches.SystemInfo{ProductName: s.profile.model, Description: native.Description, ObjectID: native.ObjectID, BaseMAC: ctrl.mac}
 		settings := native.settings()
 		if settings.Fields() != 0 {
 			info.Settings = &settings
@@ -82,7 +92,7 @@ func (s *session) checkSystemSettingsUI(ctx context.Context, page []byte) error 
 	if !s.hasMultiGigLayer2() || !bytes.Contains(page, []byte(systemSettingsChunk)) {
 		return ErrUnsupportedProfile
 	}
-	asset, err := s.client.request(ctx, systemSettingsAsset, "", "")
+	asset, err := s.client.request(ctx, "Check system writes", systemSettingsAsset, "", "")
 	if err != nil {
 		return err
 	}
@@ -187,7 +197,7 @@ func (s *session) mutateSystemSettings(ctx context.Context, intent switches.Syst
 		"Template": "sysSystemInfo", "sysInfoSysName": *after.Name,
 		"sysInfoSysLocation": *after.Location, "sysInfoSysContact": *after.Contact,
 	}
-	if err := s.rpc(ctx, "CommonSet", fields, nil); err != nil {
+	if err := s.rpc(ctx, "Apply system name", "CommonSet", fields, nil); err != nil {
 		return switches.Result{}, attempted(err)
 	}
 	actual, err := s.readWritableSystemSettings(ctx)

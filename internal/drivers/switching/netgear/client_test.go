@@ -19,7 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestLoginRequiresExplicitFirstLoginStatus(t *testing.T) {
@@ -77,6 +78,8 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	const password = "demo&+#"
 	var reorderPorts, expired, mstp, failHome atomic.Bool
 	var logins, logouts atomic.Int32
+	var vlanStatusReads, vlanInterfaceReads, protectedReads atomic.Int32
+	var portStatusReads atomic.Int32
 	sessionID := func() string { return fmt.Sprintf("%032d", logins.Load()) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, digest, present := strings.Cut(r.URL.RawQuery, "&bj4=")
@@ -168,6 +171,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				}
 				io.WriteString(w, `,{"port":"All"}]}}`)
 			case "port_port":
+				portStatusReads.Add(1)
 				if expired.Load() && logins.Load() == 1 {
 					io.WriteString(w, `{"logout":true}`)
 					return
@@ -194,6 +198,7 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 				}
 				io.WriteString(w, `]}}`)
 			case "port_protect":
+				protectedReads.Add(1)
 				io.WriteString(w, `{"data":{"ports":[{"state":0},{"state":1},{"state":0},{"state":0},{"state":0},{"state":0},{"state":0},{"state":0}]}}`)
 			case "lldp_neighbor":
 				io.WriteString(w, `{"data":{"neighbors":[{"chassisId":"02:11:22:33:44:55","localPort":7,"sysName":"lab-peer","portID":"g7"}]}}`)
@@ -271,8 +276,12 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 			case "mac_tbl":
 				io.WriteString(w, `{"data":{"totalNum":2,"macs":[{"mac":"02:00:00:00:00:02","port":0,"status":0,"vid":42},{"mac":"02:00:00:00:00:01","port":-1,"status":2,"vid":1}]}}`)
 			case "vlan_conf", "vlan_status":
+				if cmd == "vlan_status" {
+					vlanStatusReads.Add(1)
+				}
 				io.WriteString(w, `{"data":{"vlans":[{"vlan":1,"name":"Default","mbrs":"g1 - g8, l1 - l8"},{"vlan":42,"name":"Lab","mbrs":"g1"}]}}`)
 			case "vlan_intf":
+				vlanInterfaceReads.Add(1)
 				io.WriteString(w, `{"data":{"ports":[`)
 				taggedIndex := 0
 				if reorderPorts.Load() {
@@ -338,6 +347,22 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 		if row := rows[9]; row.Port != "l2" || row.Description == nil || *row.Description != "Lab backup" ||
 			row.LinkUp == nil || !*row.LinkUp {
 			t.Fatalf("native LAG description row: %+v", row)
+		}
+	})
+	t.Run("operation shares physical status and descriptions", func(t *testing.T) {
+		before := portStatusReads.Load()
+		op := readsnapshot.Scope(ctx)
+		status, err := connection.Status.PortStatus(op)
+		if err != nil || len(status) != 8 || status[3].Description == nil {
+			t.Fatalf("physical status: %+v, %v", status, err)
+		}
+		*status[3].Description = "caller-owned"
+		rows, err := connection.InterfaceDescRead.InterfaceDescriptions(op)
+		if err != nil || len(rows) != 16 || rows[3].Description == nil || *rows[3].Description != "Lab Downlink" {
+			t.Fatalf("description inventory: %+v, %v", rows, err)
+		}
+		if got := portStatusReads.Load() - before; got != 1 {
+			t.Fatalf("port_port requests = %d, want 1", got)
 		}
 	})
 	neighbors, err := connection.LLDP.LLDPNeighbors(ctx)
@@ -441,6 +466,36 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	if connection.VLAN == nil || connection.PortVLAN == nil {
 		t.Fatal("VLAN read services missing")
 	}
+	t.Run("operation shares validated VLAN and PVID views", func(t *testing.T) {
+		before := [3]int32{vlanStatusReads.Load(), vlanInterfaceReads.Load(), protectedReads.Load()}
+		op := readsnapshot.Scope(ctx)
+		vlans, err := connection.VLAN.VLANs(op)
+		if err != nil || len(vlans) != 2 || len(vlans[1].Tagged) != 1 {
+			t.Fatalf("VLANs: %+v, %v", vlans, err)
+		}
+		vlans[1].Tagged[0] = "caller-owned"
+		if got := protectedReads.Load() - before[2]; got != 0 {
+			t.Fatalf("VLAN-only view fetched protected ports %d times", got)
+		}
+		ports, err := connection.PortVLAN.PortVLANs(op)
+		if err != nil || len(ports) != 16 || ports[0].PVID != 1 || ports[1].Isolated == nil || !*ports[1].Isolated {
+			t.Fatalf("port VLANs: %+v, %v", ports, err)
+		}
+		if got := [3]int32{vlanStatusReads.Load() - before[0], vlanInterfaceReads.Load() - before[1], protectedReads.Load() - before[2]}; got != [3]int32{1, 1, 1} {
+			t.Fatalf("vlan_status, vlan_intf, port_protect requests = %v, want [1 1 1]", got)
+		}
+		reorderPorts.Store(true)
+		defer reorderPorts.Store(false)
+		vlans, err = connection.VLAN.VLANs(op)
+		if err != nil || len(vlans) != 2 || strings.Join(vlans[1].Tagged, ",") != "g1" {
+			t.Fatalf("caller modified the shared VLAN view: %+v, %v", vlans, err)
+		}
+		for name, fresh := range map[string]context.Context{"new operation": readsnapshot.Scope(ctx), "bypass": readsnapshot.Bypass(op)} {
+			if vlans, err := connection.VLAN.VLANs(fresh); err == nil || vlans != nil {
+				t.Errorf("%s accepted inconsistent native membership: %+v, %v", name, vlans, err)
+			}
+		}
+	})
 	vlans, err := connection.VLAN.VLANs(ctx)
 	if err != nil || len(vlans) != 2 || vlans[1].ID != 42 ||
 		strings.Join(vlans[1].Tagged, ",") != "g1" || len(vlans[0].Untagged) != 16 {
@@ -462,6 +517,10 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 	}
 	// The hook must update the transport used by the readers that were
 	// already bound to this connection.
+	oldSession := readsnapshot.Scope(ctx)
+	if _, err := connection.VLAN.VLANs(oldSession); err != nil {
+		t.Fatal(err)
+	}
 	expired.Store(true)
 	if _, err := connection.Status.PortStatus(ctx); !errors.Is(err, switches.ErrSessionExpired) {
 		t.Fatalf("expired session was not identified: %v", err)
@@ -479,6 +538,9 @@ func TestGS308TPasswordOnlyAndAuthenticatedReads(t *testing.T) {
 		t.Fatalf("read through renewed session: %v, logins=%d, boot=%q", err, logins.Load(), connection.Identity().Boot)
 	}
 	reorderPorts.Store(true)
+	if vlans, err := connection.VLAN.VLANs(oldSession); err == nil || vlans != nil {
+		t.Fatalf("renewal retained VLANs from the prior session: %+v, %v", vlans, err)
+	}
 	if vlans, err := connection.VLAN.VLANs(ctx); err == nil || vlans != nil {
 		t.Fatalf("accepted positional VLAN rows that disagree with named membership: %v", err)
 	}

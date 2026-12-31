@@ -11,7 +11,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/changeset"
 )
 
 const (
@@ -25,6 +25,7 @@ type Failure struct {
 	Code    string           `json:"code"`
 	Message string           `json:"message"`
 	Outcome string           `json:"outcome,omitempty"`
+	Reason  string           `json:"reason,omitempty"`
 	Steps   []changeset.Step `json:"steps,omitempty"`
 }
 

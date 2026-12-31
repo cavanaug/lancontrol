@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestTopologyRSTPScopedWrite(t *testing.T) {
@@ -262,7 +262,8 @@ func TestStockRSTPOperationalPortTable(t *testing.T) {
 	if got.RootBridgeID != "6000.020000000010" || got.RootPort != "8" || got.RootPathCost == nil || *got.RootPathCost != 20000 {
 		t.Fatalf("spanning tree root = %q via %q, cost %v", got.RootBridgeID, got.RootPort, got.RootPathCost)
 	}
-	if port := got.Ports[0]; port.State != "Forwarding" || port.PathCost != "20000" {
+	if port := got.Ports[0]; port.State != "Forwarding" || port.PathCost != "20000" ||
+		port.RoleKind != switches.STPPortRoleDesignated || port.StateKind != switches.STPPortStateForwarding {
 		t.Fatalf("RSTP port state = %+v", port)
 	}
 }
@@ -376,6 +377,7 @@ type topologyFixture struct {
 	inactiveRSTPHidesEnable bool
 	activeRSTPHidesEnable   bool
 	patches                 []string
+	reads                   map[string]int
 }
 
 func newTopologyFixture(t *testing.T) (*device, *topologyFixture) {
@@ -394,6 +396,7 @@ func newTopologyFixtureFor(t *testing.T, model draftFixtureModel) (*switches.Con
 		lacp:       map[string]any{"systemPriority": 32768, "loadBalanceAlgorithm": "src-dest-mac"},
 		instances:  []map[string]any{},
 		loopUplink: "8",
+		reads:      make(map[string]int),
 	}
 	for i := 1; i <= model.total+8; i++ {
 		id := strconv.Itoa(i)
@@ -416,6 +419,7 @@ func newTopologyFixtureFor(t *testing.T, model draftFixtureModel) (*switches.Con
 	target, _ := newFixture(t, overrides, func(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.reads[r.Method+" "+r.URL.Path]++
 		if r.Method == http.MethodGet && r.URL.Path == p.writeBundle.path {
 			fmt.Fprint(w, fixtureBundle)
 			return true

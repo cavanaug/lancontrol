@@ -6,7 +6,7 @@ import (
 	"io"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // lagPortStatusReader returns membership and physical status from the same live snapshot.
@@ -36,6 +36,7 @@ func (c *console) frontPanelLAGCommand() liveCommand {
 		}
 
 		view := c.frontPanelDirections(ctx, ports)
+		_ = c.readFrontPanelPoE(ctx, &view)
 		view.setLAGs(groups, descriptions)
 		return panelRead{ports: ports, view: view}, ctx.Err()
 	}, func(out io.Writer, data panelRead) error {

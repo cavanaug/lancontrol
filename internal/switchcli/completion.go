@@ -1,9 +1,9 @@
 package switchcli
 
 import (
-	"github.com/cavanaug/switchctl/internal/inventory"
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/inventory"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *console) complete(line []rune, cursor int) ([][]rune, int) {
@@ -80,6 +80,9 @@ func (c *console) configurationCommands() []string {
 
 	commands = append(commands, "end")
 	if c.logicalDescriptionSelected() {
+		if c.device.AccessVLANChangeSet != nil && c.device.WriteCapabilityError == nil {
+			commands = append(commands, accessVLANCommand+" VLAN")
+		}
 		return append(commands, "description TEXT", "no description")
 	}
 	if c.device.VLANEdit != nil {
@@ -197,7 +200,7 @@ func (c *console) configurationCommands() []string {
 		if _, management := c.plan.(*managementIPv4Draft); management {
 			commands = append(commands, "ip address dhcp", "ip address ADDRESS/PREFIX")
 		} else {
-			if c.device.AccessVLANChangeSet != nil && c.device.WriteCapabilityError == nil && !c.logicalDescriptionSelected() {
+			if c.device.AccessVLANChangeSet != nil && c.device.WriteCapabilityError == nil {
 				commands = append(commands, accessVLANCommand+" VLAN")
 			}
 			commands = append(commands, "switchport pvid ID", "switchport accept-frame all",

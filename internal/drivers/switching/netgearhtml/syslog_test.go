@@ -13,7 +13,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestSyslogReadsServerLogXUI(t *testing.T) {
@@ -183,6 +184,18 @@ func TestSyslogWriteUsesStockXUIAndVerifiesDestination(t *testing.T) {
 			d.identity.Boot = "B1.0.0.5"
 			request := switches.Mutation{Resource: "syslog", Action: "create", Syslog: &switches.SyslogIntent{Host: "192.0.2.10", Port: new(5140)}}
 			ctx := t.Context()
+			var policy switches.VerificationRequired
+			if _, err := d.Mutate(webmgmt.WithVerifiedOnly(ctx), request, false); !errors.As(err, &policy) {
+				t.Errorf("expected explicit verified-only request denial, got %v", err)
+			}
+			d.verifiedOnly = true
+			if _, err := d.Mutate(ctx, request, true); !errors.As(err, &policy) {
+				t.Errorf("expected explicit verified-only connection denial, got %v", err)
+			}
+			d.verifiedOnly = false
+			if reads, posts := identityReads.Load(), writes.Load(); reads != 0 || posts != 0 {
+				t.Fatalf("denied syslog operation reached native guard or writer: %d identity reads, %d writes", reads, posts)
+			}
 			if result, err := d.Mutate(ctx, request, false); err != nil || !result.Changed || writes.Load() != 0 {
 				t.Fatalf("preview: %+v, %v, %d writes", result, err, writes.Load())
 			}

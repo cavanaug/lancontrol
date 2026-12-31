@@ -12,7 +12,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -52,7 +52,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 	logicalChange := hasLogicalMemberChange(affected)
 	var groups []switches.LAG
 	if logicalChange {
-		groups, err = d.LinkAggregation(ctx)
+		groups, err = d.liveLAGGroups(ctx)
 		if err != nil {
 			return switches.Result{}, err
 		}
@@ -97,7 +97,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 		slots[index] = membershipSlot(desired, label)
 	}
 	if logicalChange {
-		fresh, err := d.LinkAggregation(ctx)
+		fresh, err := d.liveLAGGroups(ctx)
 		if err != nil {
 			return switches.Result{}, err
 		}
@@ -105,7 +105,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 			return switches.Result{}, fmt.Errorf("%w: NETGEAR LAG or member VLAN state changed during validation", switches.ErrConflict)
 		}
 	}
-	status, err := d.portStatusRows(ctx)
+	status, err := d.loadPortStatusRows(ctx)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -126,7 +126,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 	if err := ctx.Err(); err != nil {
 		return switches.Result{}, err
 	}
-	response, writeErr := d.page(ctx, membershipAction, membershipAction, form)
+	response, writeErr := d.postChange(ctx, "Apply VLAN membership", membershipAction, membershipAction, form)
 	actual, readErr := d.readWriteState(ctx)
 	current.vlans[index] = desired
 	if writeErr != nil || !membershipAck(response) || readErr != nil || !current.sameConfig(actual) {
@@ -137,7 +137,7 @@ func (d *device) mutateMembership(ctx context.Context, intent switches.VLANInten
 		return switches.Result{}, fmt.Errorf("%w: could not verify NETGEAR VLAN membership bitmap", switches.ErrApplyUncertain)
 	}
 	if logicalChange {
-		fresh, err := d.LinkAggregation(ctx)
+		fresh, err := d.liveLAGGroups(ctx)
 		if err != nil || !sameLAGConfiguration(groups, fresh) ||
 			!sameLAGMemberVLANs(current, actual, affected, groups) || actual.checkMembershipPorts(affected, fresh) != nil {
 			return switches.Result{}, fmt.Errorf("%w: could not verify NETGEAR LAG and member VLAN state", switches.ErrApplyUncertain)
@@ -284,7 +284,7 @@ func sameMembershipBitmap(bitmap string, expected []string) bool {
 }
 
 func (d *device) membershipView(ctx context.Context, id int) (url.Values, error) {
-	page, err := d.page(ctx, membershipPath, loginPath, nil)
+	page, err := d.page(ctx, "Read VLAN membership", membershipPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +299,7 @@ func (d *device) membershipView(ctx context.Context, id int) (url.Values, error)
 		form.Set("vlanId", vid)
 		form.Set("hiddenTagged", "")
 		form.Set("hiddenUnTagged", "")
-		page, err = d.page(ctx, membershipAction, membershipPath, form)
+		page, err = d.page(ctx, "Select VLAN", membershipAction, membershipPath, form)
 		if err != nil {
 			return nil, err
 		}

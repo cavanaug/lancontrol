@@ -13,8 +13,12 @@ import (
 )
 
 const (
-	stateVersion = "switchctl-snmp-engine-v1"
+	stateVersion = "lanctl-snmp-engine-v1"
 	maxStateSize = 300
+
+	// The previous daemon used the same layout and reservation protocol.
+	// Accept its marker on read; persist always writes the current marker.
+	previousStateVersion = "switchctl-snmp-engine-v1"
 )
 
 type enginePrefix [5]byte
@@ -50,7 +54,7 @@ func load(dir *os.Root, name, targetKey string, prefix enginePrefix) (engineStat
 	}
 
 	fields := strings.Split(string(data), "\n")
-	if len(fields) != 5 || fields[0] != stateVersion || fields[1] != targetKey || fields[4] != "" {
+	if len(fields) != 5 || (fields[0] != stateVersion && fields[0] != previousStateVersion) || fields[1] != targetKey || fields[4] != "" {
 		return engineState{}, errors.New("invalid engine state format, version, or target")
 	}
 	var state engineState

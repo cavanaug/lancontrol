@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func (d *device) startupSaveAvailable() bool {
@@ -244,7 +244,7 @@ func (d *device) downloadStartupConfigRaw(ctx context.Context, token string) ([]
 		return nil, errors.New("could not create NETGEAR startup download request")
 	}
 	request.Header.Set("Cache-Control", "no-cache")
-	response, err := d.client.Do(request)
+	response, err := webmgmt.Do(d.client, request, "Download startup config")
 	if err != nil {
 		return nil, errors.New("NETGEAR startup download failed")
 	}

@@ -3,7 +3,8 @@ package switchclient
 import (
 	"context"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (c *Client) PreviewChangeSet(ctx context.Context, ops []changeset.Operation[Mutation]) (changeset.Preview, error) {
@@ -25,7 +26,7 @@ func (c *Client) checkChangeSet(ops []changeset.Operation[Mutation]) error {
 		return c.connection.WriteCapabilityError
 	}
 	if c.connection.ChangeSet == nil {
-		return ErrUnsupported
+		return switches.MissingCapability("configuration sessions")
 	}
 	for _, op := range ops {
 		if err := ValidateMutation(op.Mutation); err != nil {

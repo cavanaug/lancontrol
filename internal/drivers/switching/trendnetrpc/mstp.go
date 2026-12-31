@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const mstSettingsChunk = `"chunk-2d0c7e65":"f9d03d89"`

@@ -3,6 +3,31 @@
 For new models or protocol families to investigate, see the
 [device support wishlist](docs/candidate-devices.md).
 
+## Shared read snapshots
+
+The generic read scope is wired into composed CLI and API reads. Aruba
+Instant shares local identity and BSS data; OpenWrt wireless shares bulk ubus
+and interface observations; Grandstream shares validated port and LAG tables;
+TP-Link Easy Managed and JetStream replay share decoded switch inventory.
+OpenWrt wired, NETGEAR JSON and HTML, HRUI/SODOLA, TP-Link Easy Smart, and
+TRENDnet RPC, REST, and EdgeSmart also share typed reads in fixture tests.
+Omada replay already loads one fixed capture; it returns independent typed
+projections without additional file I/O.
+All currently use operation-only freshness. This is an internal optimization,
+not a newly advertised device operation.
+
+- [ ] Verify complete public command and API budgets on each affected
+  hardware profile, not just the individual cached readers. GS324T
+  `show running-config` now shares the LAG slot table and all eight configured
+  member views; verify whether the stock firmware has a bulk configured
+  membership source that also reports down and disabled members.
+- [ ] Coalesce Aruba wired and WLAN running-config projections where the
+  native filter can preserve strict stanza and credential boundaries. Keep
+  protected-key verification and real uplink/survey consistency checks fresh.
+- [ ] Qualify any cross-command lifetime per data group before enabling it on
+  a driver. Test external drift, write and reconnect invalidation, and forced
+  refresh rather than setting a global cache lifetime.
+
 ## Management IPv4 on every supported switch
 
 Provide the same EOS commands and JSON resource for management IPv4 across
@@ -68,6 +93,16 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
 
 ## EOS CLI and configuration
 
+- [ ] Qualify `lanctl command --host HOST show running-config sanitized` on the GL-MT6000 on hardware,
+  then review enabling it under `--verified-only`. Obtain standalone Omada
+  configuration evidence separately; the EAP773 status replay does not
+  establish a running-configuration reader. Independently verify loaded
+  shared-key/PPSK export, the OpenWrt exact-SSID protected handoff, and the
+  fixture-qualified single-WLAN protected restore on hardware. Qualify grouped
+  PPSK merges, radio restoration and startup readback separately; none is
+  implied by the current fixture.
+  Direct PPSK editing in the WLAN shell remains open; the typed API and
+  guarded copy are the existing complete-set paths.
 - [ ] Qualify each writable configuration field for round trip by profile:
   export, parse, preview, apply on a different fixture baseline, verify native
   readback, and confirm a second apply is a no-op. The initial
@@ -104,7 +139,7 @@ exact emulator URLs, firmware evidence, and unimplemented candidates.
   after the management connection is lost.
 - [ ] Extend API change-set qualification across the remaining profiles and
   operation combinations in the [switch matrix](docs/supported-devices.md#api-configuration-sessions)
-  and [wireless matrix](docs/wifictl/supported-devices.md). Start with GS308T
+  and [wireless matrix](docs/wireless/supported-devices.md). Start with GS308T
   and TEG-3284WS VLAN batches; GS324T existing-VLAN additions and physical
   PVIDs; and TEG-3102WS, TL-SG108E, and SODOLA VLAN plus physical-port
   changes. Verify native batch readback, partial outcomes, and persistence
@@ -193,6 +228,9 @@ record exact firmware limitations, and leave profiles with missing evidence open
 - [ ] GS324T: verify tagged membership changes on an existing inactive LAG
   and native logical-description set and clear. Qualify typed system
   metadata and remote syslog writes.
+- [ ] GS324T logical access VLAN: qualify the typed move with an active
+  isolated LACP peer, including forwarding, management reachability, and
+  reversal. Find a stock operation that clears the old-VLAN exclusion.
 - [ ] TEG-3102WS: verify both RSTP/MSTP transition directions with a successful
   typed result, then bridge and port changes. Qualify the remaining stock
   LLDP, storm control, isolation, LAG/LACP, multicast, DHCP snooping,
@@ -213,6 +251,84 @@ record exact firmware limitations, and leave profiles with missing evidence open
 
 ## Wireless qualification
 
+- [ ] Aruba AP-515 in Cluster mode: manage the directly connected physical
+  AP only, without a cluster resource or mode change. Qualify member identity
+  against a non-conductor and a peer, then AP-local Ethernet/RF reads and
+  individual AP-local writes. Prove no peer or shared-policy changes with
+  before/after readback. Keep cluster-wide WLAN/VLAN edits and backup/restore
+  disabled; current Cluster support is identity-only.
+- [ ] Aruba AP-515 Standalone, `8.13.2.0 LSR` build `95415`: automatic channel
+  policy is verified independently of operating channels. Qualify configured
+  fixed channel, width and power and the local override before/apply/clear
+  cycle (including reboot requirements and restoration to ARM) before
+  binding a radio writer. Keep RF writes gated while clients are associated.
+- [ ] Aruba AP-515 RF observations: cached ARM utilization is verified on
+  both radios. Qualify a scoped scan separately from the ARM cache, and
+  leave noise units and cumulative airtime unmapped without native evidence.
+- [ ] Aruba AP-515 wired VLANs: Ethernet status, counters, the EOS `show vlan`
+  wired datapath membership summary, and `show interfaces switchport`
+  profile policy are qualified. Per-jack tagged/untagged membership is not.
+  Stock wired profiles include logical assignments beyond the physical
+  jacks; the uplink table reports both jacks as WAN bond members, and the
+  active datapath bridge shows `bond0`. Qualify effective VLAN scope and
+  forwarding separately before binding per-jack PVID or VLAN operations.
+  Explicit single-ID native names now feed EOS running config and
+  `/vlan-definitions`. Native VLAN pools and wired profile translation are
+  open: `wired-port-profile` carries access/trunk, allowed and native VLAN
+  fields, but `enet0-port-profile` can assign a profile independently of the
+  effective WAN bond policy. Do not render the assignment as an EOS
+  per-interface switchport policy without establishing equivalence.
+- [ ] Aruba AP-515 wired parity against NETGEAR GS324T and TRENDnet TEG-3284WS:
+  `show visual ports` and `show visual wireless` work; `vlan`, `vlan all`,
+  and `lag` overlays need qualified backing reads. Native `show vlan`
+  lists name-to-ID mappings, not port membership. Native `show lacp status`
+  returned `LACP Not Configured` while the WAN bond was active; qualify a
+  populated LACP case before exposing the overlay. LLDP neighbors passed
+  hardware; local advertisement, TX/RX configuration and any supported
+  edits still need separate qualification. Syslog collector reads are bound;
+  test a populated collector list, guarded writes, and delivery on hardware.
+  The two-port AP's native spanning-tree diagnostic reports no STP device; don't infer
+  wired-switch parity for unsupported RSTP.
+- [ ] Aruba AP-515 management and switch services: configured system name,
+  uptime, serial, explicit NTP peers and synchronization status are readable.
+  One-shot NTP add/remove and system-name write/reversal passed hardware.
+  Qualify system location/contact,
+  management IPv4/DNS and address-change recovery, wired configuration copy,
+  and switch-v1 NTP sessions separately. Native uplink readback shows DHCP
+  mode and the effective bridge address, mask and gateway; DNS is not yet mapped.
+- [ ] Aruba AP-515 WLAN configuration: the typed band-only preflight, apply,
+  independent readback, no-op, reversal and sanitized display cycle passed
+  on a temporary secured WLAN. Typed deletion also passed live preview,
+  removal readback and no-op reapply. One-shot 5 GHz WPA2 creation passed
+  live preflight, apply, independent readback, duplicate rejection and
+  cleanup. One-shot and staged passphrase-only updates passed on an idle
+  5 GHz-only managed WPA2 WLAN, with same-key no-op and reversal. Qualify
+  key updates on other bands, association, VLAN forwarding, persistence
+  and grouped changes separately.
+- [ ] Aruba AP-515 Local MPSK: a live scoped OpenWrt handoff created one
+  secured 5 GHz WPA2 WLAN with four original key-to-VLAN bindings. The
+  legacy WLAN was removed only after verifying the replacement. Qualify
+  client association, DHCP/forwarding and isolation on every VLAN, then
+  consider `--verified-only` admission. Local MPSK update, delete, file
+  restore and persistence need separate qualification.
+- [x] Aruba AP-515 band-only protected backup round trip: public verified-only
+  export, read-only preview, changing apply, native readback, no-op reapply
+  and identical re-export passed. Existing keys and numeric VLAN matched;
+  native default attachment was verified without guessing a VLAN ID.
+- [x] Aruba AP-515 missing-profile protected restore: public verified-only
+  copy recreated one deleted 5 GHz WPA2 WLAN, including its key and VLAN,
+  with read-only preview, no-op reapply and byte-identical re-export.
+- [x] Aruba AP-515 protected passphrase restore: verified-only copy replaced
+  the key of an existing idle managed 5 GHz WLAN, with no-write preview,
+  independent readback, no-op reapply and byte-identical re-export.
+- [ ] Aruba AP-515 backup expansion: qualify additional creation bands,
+  broader passphrase changes, VLAN replacement, and grouped restore separately.
+- [ ] Aruba AP-515 JSONL session: single managed WPA2 5 GHz create,
+  band-policy edit, 5 GHz passphrase-only edit, and delete passed live
+  preview, commit, and independent readback under `--verified-only`. Stale
+  creation and passphrase previews and duplicate create were refused;
+  updates and deletes passed no-op reapply. Qualify other session edits
+  and grouped changes separately.
 - [ ] On the qualified `25.12.6` WLAN profile, verify native WLAN security
   edits and deletion, client disconnect and block expiry, and the stock BSS
   PPSK conversion/restoration with on-air association and DHCP. Verify

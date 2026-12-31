@@ -4,10 +4,10 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -15,25 +15,24 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/debuglog"
+	"github.com/cavanaug/lancontrol/internal/transport/sshconn"
 )
 
 const readTimeout = 8 * time.Second
-const commandBegin = "switchctl-begin"
-const commandEnd = "switchctl-end:"
+const commandBegin = "lanctl-begin"
+const commandEnd = "lanctl-end:"
 const maxOutput = 2 << 20
 
 const defaultSSHPort = 22
 
-type readShell interface {
-	readFrame(context.Context, string, string) (string, error)
-	close()
-}
+//go:embed shell.yaml
+var shellProfile []byte
 
 // Session serializes framed reads from one OpenWrt SSH shell.
 type Session struct {
 	mu                 sync.Mutex
-	shell              readShell
+	shell              sshconn.FramedShell
 	binary, host, user string
 	port               uint16
 	debug              *debuglog.Logger
@@ -50,21 +49,31 @@ func Dial(ctx context.Context, host, user string, port uint16) (_ *Session, err 
 		port = defaultSSHPort
 	}
 	logger := debuglog.FromContext(ctx)
-	if logger.Enabled(1) {
-		target := sshDebugTarget(host, port)
-		start := time.Now()
-		logger.Printf(1, "ssh connect target=%s", target)
-		defer func() {
-			logger.Printf(1, "ssh connect target=%s outcome=%s elapsed=%s",
-				target, debuglog.Outcome(err), time.Since(start).Round(time.Microsecond))
-		}()
+	if finish := logger.StartSSH("connect"); finish != nil {
+		defer func() { finish(err) }()
 	}
-	binary, err := exec.LookPath(sshExecutable)
+	binary, err := sshconn.OpenSSH()
 	if err != nil {
-		return nil, fmt.Errorf("OpenWrt SSH requires the local %s executable on PATH", sshExecutable)
+		return nil, err
 	}
 	s := &Session{binary: binary, host: host, user: user, port: port, debug: logger}
-	if err := s.openShell(ctx); err != nil {
+	shell, needsProbe, err := sshconn.OpenFramedShell(ctx, sshconn.PTYConfig{
+		Host: host, User: user, Port: port, Binary: binary,
+		ProfileName: "openwrt_shell", Profile: shellProfile,
+		ExtraArgs: sshPolicy + " -o RequestTTY=force", Width: 2000, Timeout: readTimeout,
+	}, s.execArgs("exec sh -s"))
+	if err != nil {
+		return nil, errSSHConnection
+	}
+	s.shell = shell
+	// Starting a pipe-backed client does not prove authentication.
+	if needsProbe {
+		if _, err := s.Read(ctx, "SSH startup", ":"); err != nil {
+			s.Close()
+			return nil, errSSHConnection
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -82,14 +91,21 @@ func (s *Session) closeLocked() {
 	if s.shell == nil {
 		return
 	}
-	s.shell.close()
+	s.shell.Close()
 	s.shell = nil
+}
+
+// IsOpen reports whether the shell is usable after the last framed read.
+func (s *Session) IsOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shell != nil
 }
 
 // Read runs a trusted, read-only shell command and returns its framed output.
 // The label is used in diagnostics.
 func (s *Session) Read(ctx context.Context, label, command string) (_ string, err error) {
-	if record := s.debugOperation(ctx, label); record != nil {
+	if record := s.debugOperation(ctx, "command", label, command); record != nil {
 		defer func() { record(err) }()
 	}
 	s.mu.Lock()
@@ -105,7 +121,11 @@ func (s *Session) Read(ctx context.Context, label, command string) (_ string, er
 		`); printf '\n` + end + `%s\n' "$?"; )`
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	result, err := s.shell.readFrame(ctx, input, end)
+	trailerPattern := frameTrailer(end)
+	maxTrailer := len(end) + len("\n255\r\n")
+	result, err := s.shell.Exchange(ctx, input, maxOutput, func(response []byte, previous int) bool {
+		return trailerPattern.Match(response[max(0, previous-maxTrailer):])
+	})
 	if err != nil {
 		s.closeLocked()
 		return "", fmt.Errorf("could not read OpenWrt %s", label)
@@ -147,7 +167,14 @@ func (s *Session) execArgs(remoteCommand string) []string {
 // A nonempty bootID binds the command to the boot observed on the main
 // session. The caller supplies the operation timeout and output bounds.
 func (s *Session) Transfer(ctx context.Context, label, bootID, script string, input io.Reader, output io.Writer) (err error) {
-	if record := s.debugOperation(ctx, label); record != nil {
+	action := "command"
+	switch {
+	case input != nil:
+		action = "write"
+	case output != nil:
+		action = "read"
+	}
+	if record := s.debugOperation(ctx, action, label, script); record != nil {
 		defer func() { record(err) }()
 	}
 	if bootID != "" {
@@ -170,7 +197,7 @@ func (s *Session) Transfer(ctx context.Context, label, bootID, script string, in
 // reporting status, the script can wait for stdin to close while verify reads
 // back state on the main session.
 func (s *Session) RunTransaction(ctx context.Context, label, bootID, script string, verify func(context.Context, string)) (_ string, err error) {
-	if record := s.debugOperation(ctx, label); record != nil {
+	if record := s.debugOperation(ctx, "transaction", label, ""); record != nil {
 		defer func() { record(err) }()
 	}
 	s.mu.Lock()
@@ -180,7 +207,7 @@ func (s *Session) RunTransaction(ctx context.Context, label, bootID, script stri
 		return "not_started", errors.New("OpenWrt SSH session is closed")
 	}
 	tag := rand.Text()
-	ready, result := "wifictl-ready-"+tag, "wifictl-result-"+tag
+	ready, result := "lanctl-ready-"+tag, "lanctl-result-"+tag
 	bootstrap := `boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1; printf '%s %s\n' '` + ready + `' "$boot"; exec sh -s`
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -230,14 +257,7 @@ func (s *Session) RunTransaction(ctx context.Context, label, bootID, script stri
 	return status, nil
 }
 
-func sshDebugTarget(host string, port uint16) string {
-	if port == 0 {
-		port = defaultSSHPort
-	}
-	return "ssh://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
-}
-
-func (s *Session) debugOperation(ctx context.Context, label string) func(error) {
+func (s *Session) debugOperation(ctx context.Context, action, label, native string) func(error) {
 	logger := debuglog.FromContext(ctx)
 	if logger == nil {
 		logger = s.debug
@@ -246,13 +266,14 @@ func (s *Session) debugOperation(ctx context.Context, label string) func(error) 
 		return nil
 	}
 	start := time.Now()
+	var command string
+	if action == "transaction" {
+		command = "exec sh -s"
+	} else {
+		command = debugCommandName(native)
+	}
 	return func(err error) {
-		level := 2
-		if err != nil {
-			level = 1
-		}
-		logger.Printf(level, "ssh target=%s operation=%q outcome=%s elapsed=%s",
-			sshDebugTarget(s.host, s.port), label, debuglog.Outcome(err), time.Since(start).Round(time.Microsecond))
+		logger.SSHResult(2, action, label, command, debuglog.Outcome(err), start)
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/firmware"
 )
 
 const (

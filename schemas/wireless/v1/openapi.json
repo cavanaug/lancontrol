@@ -1,0 +1,63 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "lanctl Automation API",
+    "version": "1",
+    "description": "Local process API for one standalone access point. The offline export describes the method and resource path in argv; there are no HTTP endpoints."
+  },
+  "externalDocs": {"description": "CLI invocation, credentials, and profile support", "url": "../../../docs/wireless/api-v1.md"},
+  "x-lanctl-transport": {
+    "type": "process",
+    "executable": "lanctl",
+    "argv": ["api", "{method-lowercase}", "{resource-path}"],
+    "target": {
+      "required": ["--host", "{host}"],
+      "optional": [["--username", "{username}"], ["--verified-only"]],
+      "description": "Append flags after the resource path. For GET /device, /capabilities, /wlans, /radios, or /rf, --replay DIRECTORY selects a local Omada fixture instead of a host."
+    },
+    "pathEncoding": {
+      "description": "Percent-encode each exact identifier as one UTF-8 path segment. Encode slashes as %2F and literal percent signs as %25. The CLI splits at literal slashes and decodes identifier segments exactly once. Use %2E for each dot in a dot-only identifier. Omit query strings and fragments.",
+      "example": "/wlans/Guest%2FLab"
+    },
+    "requestBody": {
+      "mediaType": "application/json",
+      "flags": {
+        "inline": [["--data", "{json}"], ["-d", "{json}"]],
+        "file": ["--data-file", "{file-path}"],
+        "stdin": ["--data-file", "-"]
+      },
+      "description": "Supply exactly one source for a required JSON body (maximum 1 MiB). Omit body flags for bodyless operations. Do not put path identifiers in the body. Use stdin or a protected file for WLAN passphrases."
+    },
+    "mutation": {
+      "apply": ["--apply"],
+      "preview": ["--dry-run"],
+      "description": "Append exactly one of --apply or --dry-run for mutations and client disconnect. An explicit POST /scan requires --radio instead."
+    },
+    "status": {
+      "stdout": "One JSON envelope per completed API invocation.",
+      "stderr": "Diagnostics only.",
+      "exitCodes": {"success": 0, "failure": 1},
+      "description": "OpenAPI response keys label process outcomes. They are not HTTP responses or fields in the envelope. Use the exit code and error.code."
+    },
+    "examples": [
+      {"argv": ["api", "get", "/wlans", "--host", "{host}"]},
+      {"argv": ["api", "patch", "/radios/radio1", "--host", "{host}", "--dry-run", "--data-file", "-"], "stdin": {"channel": 36}}
+    ]
+  },
+  "components": {
+    "schemas": {
+      "Mutation": {"$ref": "mutation.json"},
+      "Response": {"$ref": "response.json"},
+      "Device": {"$ref": "resources.json#/$defs/device"},
+      "Capabilities": {"$ref": "resources.json#/$defs/capabilities"},
+      "WLANs": {"$ref": "resources.json#/$defs/wlans"},
+      "Radios": {"$ref": "resources.json#/$defs/radios"},
+      "Clients": {"$ref": "resources.json#/$defs/clients"},
+      "Survey": {"$ref": "resources.json#/$defs/survey_rows"},
+      "Scan": {"$ref": "resources.json#/$defs/scan"},
+      "RFReport": {"$ref": "resources.json#/$defs/rf_report"},
+      "Regulatory": {"$ref": "resources.json#/$defs/regulatory"},
+      "Change": {"$ref": "resources.json#/$defs/change"}
+    }
+  }
+}

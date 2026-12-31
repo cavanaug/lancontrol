@@ -14,8 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/drivers/switching/netgearhtml"
-	"github.com/cavanaug/switchctl/internal/switchclient"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/drivers/switching/netgearhtml"
+	"github.com/cavanaug/lancontrol/internal/switchclient"
 )
 
 const gs324tLogin = `<title>NETGEAR GS324T</title>
@@ -50,6 +51,8 @@ type gs324tWriteFixture struct {
 	lagUp               bool
 	lagDrift            bool
 	lagDriftAfterCreate bool
+	memberDisabled      atomic.Bool
+	memberTagged        bool
 }
 
 func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string, state *gs324tWriteFixture, extraVLANRows ...string) (switchclient.Config, *atomic.Int32, *atomic.Int32) {
@@ -81,11 +84,16 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /base/system/management/sysInfo.html":
+			boot := "B1.0.0.6"
+			if state != nil && state.native == "member-admin" {
+				boot = "B1.0.0.5"
+			}
 			fmt.Fprintf(w, `<table><tr><td aid="1_10_1_left">Serial Number</td><td aid="1_10_1_right">%s</td></tr>
 <tr><td>Model Name</td><td>Boot Version</td><td>Software Version</td></tr>
-<tr><td>GS324T</td><td>B1.0.0.6</td><td>%s</td></tr></table>`, gs324tFixtureSerial, firmware)
+<tr><td>GS324T</td><td>%s</td><td>%s</td></tr></table>`, gs324tFixtureSerial, boot, firmware)
 		case "GET /vlanStatus.html":
 			members := "g1, lag 1"
+			defaultPorts := defaultMembers
 			vlanName := "Lab &amp; Test"
 			var extra string
 			if state != nil && state.native != "create" && state.withMember.Load() {
@@ -96,6 +104,13 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 			}
 			if state != nil {
 				switch state.native {
+				case "member-admin":
+					if !state.memberDisabled.Load() {
+						defaultPorts += ",l2"
+						if state.memberTagged {
+							members += ",l2"
+						}
+					}
 				case "create", "delete":
 					if (state.native == "create") == state.nativeDone.Load() {
 						newMembers := "None"
@@ -114,7 +129,7 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 			}
 			fmt.Fprintf(w, `<table id="tbl1"><tr><th id="1_2_1">VLAN ID</th><th id="1_2_2">VLAN Name</th>
 <th id="1_2_3">VLAN Type</th><th id="1_2_4">Member Ports</th></tr>
-%s%s%s%s</table>`, gs324tRow("10", "1", "1", "1", "2", "Default", "3", "Default", "4", defaultMembers),
+%s%s%s%s</table>`, gs324tRow("10", "1", "1", "1", "2", "Default", "3", "Default", "4", defaultPorts),
 				gs324tRow("1", "42", "2", vlanName, "3", "Static", "4", members), extra, strings.Join(extraVLANRows, ""))
 		case "GET /vlanConfiguration.html":
 			state.vlanConfiguration(w)
@@ -186,6 +201,9 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 						tagged = "99"
 					}
 				}
+				if i == 2 && state != nil && state.native == "member-admin" && state.memberTagged {
+					tagged = "42"
+				}
 				io.WriteString(w, gs324tRow("1", fmt.Sprint("l", i), "4", "1", "5", "AdmitUntaggedOnly", "6", "Disable", "8", "0",
 					"10", "Disable", "11", untagged, "12", tagged, "13", "None", "14", "None"))
 			}
@@ -209,6 +227,9 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 					link = "Link Up"
 				}
 				description, admin := "Test port", "Enable"
+				if i == 24 && state != nil && state.native == "member-admin" && state.memberDisabled.Load() {
+					admin, link = "Disable", "Link Down"
+				}
 				if i == 6 && state != nil && state.portDone.Load() {
 					description, admin = "Fixture", "Disable"
 				}
@@ -226,7 +247,7 @@ func gs324tFixtureWithWrite(t *testing.T, login, firmware, defaultMembers string
 				}
 				if i == 2 && state != nil && state.lagTarget {
 					mode = "LACP"
-					if state.lagUp {
+					if state.lagUp && !(state.native == "member-admin" && state.memberDisabled.Load()) {
 						active = "g24"
 					}
 				}
@@ -387,6 +408,27 @@ func TestGS324TSnapshot(t *testing.T) {
 
 func (s *gs324tWriteFixture) membership(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	const action = "/switching/dot1q/vlan_port_cfg_rw.html"
+	if s.native == "member-admin" {
+		vid, name, kind := "1", "Default", "Default"
+		slots := strings.Repeat("3,", 34)
+		if r.Method == http.MethodPost && r.FormValue("vlanId") == "42" && r.FormValue("submt") == "0" {
+			vid, name, kind = "42", "Lab &amp; Test", "Static"
+			slots = strings.Repeat("3,", 27) + "1," + strings.Repeat("3,", 6)
+		}
+		fmt.Fprintf(w, `<form method=post action=%q>
+<select name=vlanId><option value=%q selected>%s</option></select>
+<select name=select><option value=UntagAll selected>UntagAll</option></select>`, action, vid, vid)
+		for name, value := range map[string]string{
+			"CSRFToken": "member-token", "err_flag": "0", "err_msg": "", "vlan_name": name, "vlan_type": kind,
+			"hiddenTagged": "", "hiddenUnTagged": "", "hiddenMem": slots, "submt": "0",
+			"cncel": "", "port_id": "0", "selectedPorts": "", "ignoreMouseUp": "", "mouseX": "", "mouseY": "",
+			"processedClick": "", "unitRowState": "1",
+		} {
+			fmt.Fprintf(w, `<input type=hidden name=%q value=%q>`, name, value)
+		}
+		io.WriteString(w, "</form>")
+		return
+	}
 	text := "Default"
 	vid := "1"
 	mask := "1,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,2,3,3,3,3,3,3,3,"
@@ -783,6 +825,17 @@ func (s *gs324tWriteFixture) xui(t *testing.T, w http.ResponseWriter, r *http.Re
 		}
 	}
 	switch native {
+	case "member-admin":
+		admin, link := "Disable", "Link Up"
+		if s.memberDisabled.Load() {
+			admin, link = "Enable", "Link Down"
+		}
+		add("v_1_1_1_extn", "1", "v_1_1_1", "1", "v_1_1_2", "^Physical$", "1.23.26.gecb_1_2", "on",
+			"v_1_3_1_extn", "1", "v_1_3_1", "1", "inputBox_interface_1_1_null", "", "inputBox_interface_1_3_null", "",
+			"1.23.26.v_1_2_1", "g24", "1.23.26.v_1_2_2", "Test port", "1.23.26.v_1_2_6", admin, "1.23.26.v_1_2_7", "Enable",
+			"1.23.26.v_1_2_17", "Auto", "1.23.26.v_1_2_18", "Auto", "1.23.26.v_1_2_10", link, "1.23.26.v_1_2_11", "Enable",
+			"1.23.26.v_1_2_12", "1500", "1.23.26.v_1_2_20", "Disable", "1.23.26.v_1_2_15", "02:00:00:00:00:01",
+			"1.23.26.v_1_2_16", "24", "1.23.26.v_1_2_13", "24", "v_1_4_1", "g1", "v_1_5_1", "", "v_2_1_2", "Apply")
 	case "create":
 		add("v_g_2_1_1", "99", "v_g_2_1_1", "99", "v_g_2_1_2", "Fixture", "v_g_2_1_2", "Fixture",
 			"v_g_2_1_6", "Disable", "v_g_2_1_4", "Add", "v_1_1_1", "Disable", "v_6_1_1", "Add", "v_6_1_4", "Apply")
@@ -817,6 +870,14 @@ func (s *gs324tWriteFixture) xui(t *testing.T, w http.ResponseWriter, r *http.Re
 		http.Error(w, "unexpected native request", http.StatusBadRequest)
 		return
 	}
+	if native == "member-admin" {
+		if !s.ignore {
+			s.memberDisabled.Store(!s.memberDisabled.Load())
+		}
+		io.WriteString(w, `<form method="post" action="/portsConfiguration.html/a1">
+<input type="hidden" name="err_flag" value="1"><input type="hidden" name="err_msg" value="Cannot configure a trunk member"></form>`)
+		return
+	}
 	if native == "port" {
 		s.portDone.Store(true)
 	} else {
@@ -824,6 +885,71 @@ func (s *gs324tWriteFixture) xui(t *testing.T, w http.ResponseWriter, r *http.Re
 	}
 	gs324tXUIStart(w, path)
 	io.WriteString(w, "</form>")
+}
+
+func TestGS324TLAGMemberAdministrativeState(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		changeSet bool
+		ignore    bool
+		tagged    bool
+	}{
+		{name: "typed interface"},
+		{name: "staged interface", changeSet: true},
+		{name: "tagged EtherChannel loses its last active member", tagged: true},
+		{name: "unapplied write", ignore: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// g6 is the active standalone management path when g24 goes down.
+			state := &gs324tWriteFixture{management: 1, native: "member-admin", lagTarget: true, lagUp: true, linkUp: true, ignore: test.ignore, memberTagged: test.tagged}
+			config, _, _ := gs324tFixtureWithWrite(t, gs324tLogin, "1.0.0.43", "g1-g23,g26", state)
+			ctx := t.Context()
+			client, err := switchclient.Connect(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			intent := &switchclient.InterfaceIntent{Port: "g24", Enabled: new(false)}
+			request := switchclient.Mutation{Resource: "interface", Action: "update", Interface: intent}
+			if test.changeSet {
+				ops := []changeset.Operation[switchclient.Mutation]{{Step: 1, Mutation: request}}
+				preview, err := client.PreviewChangeSet(ctx, ops)
+				if err != nil || preview.Steps[0].Status != "planned" || len(preview.Steps[0].Warnings) == 0 || state.writes.Load() != 0 {
+					t.Fatalf("staged preview: %+v, %v; writes=%d", preview, err, state.writes.Load())
+				}
+				applied, err := client.CommitChangeSet(ctx, ops, &preview)
+				if err != nil || !applied.Attempted || applied.Steps[0].Status != "verified" || state.writes.Load() != 1 {
+					t.Fatalf("staged apply: %+v, %v; writes=%d", applied, err, state.writes.Load())
+				}
+			} else {
+				preview, err := client.Plan(ctx, request)
+				if err != nil || !preview.Changed || len(preview.Warnings) == 0 || state.writes.Load() != 0 {
+					t.Fatalf("preview: %+v, %v; writes=%d", preview, err, state.writes.Load())
+				}
+				applied, err := client.Apply(ctx, request)
+				if test.ignore {
+					if !errors.Is(err, switchclient.ErrApplyUncertain) || state.writes.Load() != 1 {
+						t.Fatalf("unconfirmed apply: %+v, %v; writes=%d", applied, err, state.writes.Load())
+					}
+					return
+				}
+				if err != nil || !applied.Changed || state.writes.Load() != 1 {
+					t.Fatalf("apply: %+v, %v; writes=%d", applied, err, state.writes.Load())
+				}
+			}
+			if same, err := client.Apply(ctx, request); err != nil || same.Changed || state.writes.Load() != 1 {
+				t.Fatalf("repeat apply: %+v, %v; writes=%d", same, err, state.writes.Load())
+			}
+			intent.Enabled, intent.Description = new(true), new("changed")
+			if _, err := client.Apply(ctx, request); !errors.Is(err, switchclient.ErrConflict) || state.writes.Load() != 1 {
+				t.Fatalf("combined edit escaped guard: %v; writes=%d", err, state.writes.Load())
+			}
+			intent.Description = nil
+			if _, err := client.Apply(ctx, request); err != nil || state.writes.Load() != 2 || state.memberDisabled.Load() {
+				t.Fatalf("enable: %v; writes=%d; disabled=%t", err, state.writes.Load(), state.memberDisabled.Load())
+			}
+		})
+	}
 }
 
 func TestGS324TInterfaceSecondStepAllowsLinkThatCameUp(t *testing.T) {

@@ -13,7 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type nativeSysInfo struct {
@@ -331,8 +332,10 @@ func (d *device) readSFPModule(ctx context.Context, pid int) switches.SFPModule 
 	}
 }
 
+var portTableSnapshot = readsnapshot.NewKey[[]nativePortRow]("port-table", "topology")
+
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
-	rows, err := d.readPorts(ctx)
+	rows, err := readsnapshot.Get(ctx, &d.snapshots, portTableSnapshot, 0, d.readPorts)
 	if err != nil {
 		return nil, err
 	}

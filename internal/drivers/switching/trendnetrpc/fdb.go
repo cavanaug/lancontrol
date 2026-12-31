@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -106,7 +106,7 @@ func (s *session) readFDBPage(ctx context.Context, first int) ([]fdbRow, error) 
 		"Gambit": {s.token}, "Port": {"0"},
 		"From": {strconv.Itoa(first)}, "To": {strconv.Itoa(first + fdbPageSize - 1)},
 	}
-	raw, err := s.client.request(ctx, dynamicFDBPath, query.Encode(), "")
+	raw, err := s.client.request(ctx, "Read forwarding table", dynamicFDBPath, query.Encode(), "")
 	if err != nil {
 		return nil, err
 	}

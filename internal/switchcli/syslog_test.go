@@ -4,12 +4,67 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
+
+func TestGS324TSyslogVerifiedOnlyGatesOnlyWrites(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
+	base := &gs324tDescriptionFixture{}
+	var nativeReads, nativeWrites atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /base/system/management/sysInfo.html":
+			io.WriteString(w, `<table><tr><td>Model Name</td><td>Boot Version</td><td>Software Version</td></tr>
+<tr><td>GS324T</td><td>B1.0.0.5</td><td>1.0.0.43</td></tr>
+<tr><td aid="1_10_1_left">Serial Number</td><td aid="1_10_1_right">FIXTURESYSLOG</td></tr></table>`)
+		case "GET /syslogConfiguration.html":
+			nativeReads.Add(1)
+			io.WriteString(w, `<form method="post" action="/syslogConfiguration.html/a1">
+<input type="hidden" name="v_1_1_1" value="Enable"><input type="hidden" name="v_1_2_1" value="514">
+<input type="hidden" name="v_g_2_1_1" value=""><input type="checkbox" name="gecb_2_1"></form>`)
+		case "POST /syslogConfiguration.html/a1":
+			nativeWrites.Add(1)
+			http.Error(w, "unexpected syslog write", http.StatusBadRequest)
+		default:
+			base.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	flags := []string{"--host", srv.URL, "--allow-http", "--verified-only"}
+	envelope, _, err := callAPI(t, "get", "/syslog", "", flags...)
+	want := map[string]any{"enabled": true, "destinations": []any{}}
+	if err != nil || !reflect.DeepEqual(envelope["data"], want) || nativeReads.Load() != 1 {
+		t.Fatalf("verified-only syslog read: %v, %v; native reads=%d", envelope, err, nativeReads.Load())
+	}
+	for _, mode := range []string{"--dry-run", "--apply"} {
+		for _, edit := range []struct{ method, path, body string }{
+			{"post", "/syslog", `{"host":"collector.example"}`},
+			{"delete", "/syslog/collector.example", ""},
+		} {
+			args := append([]string{mode}, flags...)
+			if edit.body != "" {
+				args = append(args, "--data", edit.body)
+			}
+			envelope, _, err := callAPI(t, edit.method, edit.path, "", args...)
+			expectAPIError(t, "unsupported", envelope, err)
+			if failure := envelope["error"].(map[string]any); failure["reason"] != "verification_required" {
+				t.Errorf("%s %s: expected writer qualification error: %v", mode, edit.method, failure)
+			}
+		}
+	}
+	if nativeReads.Load() != 1 || nativeWrites.Load() != 0 {
+		t.Fatalf("blocked mutations reached native syslog: reads=%d, writes=%d", nativeReads.Load(), nativeWrites.Load())
+	}
+}
 
 func TestSyslogCommandsAndAPIValidation(t *testing.T) {
 	for _, tc := range []struct {

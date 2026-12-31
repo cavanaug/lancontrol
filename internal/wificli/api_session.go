@@ -12,9 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/apisession"
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/apisession"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type wirelessSessionTarget struct {
@@ -24,11 +24,8 @@ type wirelessSessionTarget struct {
 }
 
 func (t *wirelessSessionTarget) service(ctx context.Context) (changeset.Service[wireless.Mutation], error) {
-	if t.cli.Connect == nil {
-		return nil, wireless.Unavailable("no wireless connector is configured")
-	}
 	if t.backend == nil {
-		backend, err := t.cli.Connect(ctx, t.target)
+		backend, err := t.cli.openBackend(ctx, t.target)
 		if err != nil {
 			return nil, err
 		}
@@ -36,14 +33,14 @@ func (t *wirelessSessionTarget) service(ctx context.Context) (changeset.Service[
 	}
 	service, ok := t.backend.(changeset.Service[wireless.Mutation])
 	if !ok {
-		return nil, wireless.Unsupported("configuration sessions are not qualified for this profile")
+		return nil, wireless.NotImplemented("configuration sessions")
 	}
 	return service, nil
 }
 
-func (t *wirelessSessionTarget) discardUnavailable(err error) {
+func (t *wirelessSessionTarget) discardFailedConnection(err error) {
 	var failure *wireless.Failure
-	if t.backend != nil && errors.As(err, &failure) && failure.Code == "unavailable" {
+	if t.backend != nil && errors.As(err, &failure) && failure.Code == "operation_failed" {
 		t.backend.Close()
 		t.backend = nil
 	}
@@ -57,7 +54,7 @@ func (t *wirelessSessionTarget) PreviewChangeSet(ctx context.Context, ops []chan
 		return changeset.Preview{}, err
 	}
 	preview, err := service.PreviewChangeSet(ctx, ops)
-	t.discardUnavailable(err)
+	t.discardFailedConnection(err)
 	return preview, err
 }
 
@@ -70,7 +67,7 @@ func (t *wirelessSessionTarget) CommitChangeSet(ctx context.Context, ops []chang
 	}
 	result, err := service.CommitChangeSet(ctx, ops, expected)
 	if !result.Attempted {
-		t.discardUnavailable(err)
+		t.discardFailedConnection(err)
 	}
 	return result, err
 }
@@ -88,12 +85,6 @@ func (c CLI) runAPISession(ctx context.Context, args []string, in io.Reader, out
 		})
 		return 1
 	}
-	resolved, err := target.target.resolve()
-	if err != nil {
-		_ = json.NewEncoder(out).Encode(envelope{Version: 1, Error: oneShotFailure(err)})
-		return 1
-	}
-	target.target = resolved
 	defer func() {
 		if target.backend != nil {
 			target.backend.Close()
@@ -103,11 +94,8 @@ func (c CLI) runAPISession(ctx context.Context, args []string, in io.Reader, out
 		Parse:   parseSessionMutation,
 		Service: &target,
 		Failure: func(err error) apisession.Failure {
-			var failure *wireless.Failure
-			if errors.As(err, &failure) {
-				return apisession.Failure{Code: failure.Code, Message: failure.Message}
-			}
-			return apisession.Failure{Code: "unavailable", Message: "wireless operation failed"}
+			failure := oneShotFailure(err)
+			return apisession.Failure{Code: failure.Code, Message: failure.Message, Reason: failure.Reason}
 		},
 	}); err != nil {
 		return 1

@@ -1,6 +1,6 @@
 package switchcli
 
-import "github.com/cavanaug/switchctl/internal/switches"
+import "github.com/cavanaug/lancontrol/internal/switches"
 
 // This crosswalk describes existing commands and edits that at least one
 // driver implements. Native menu leaves do not create their own CLI rows.
@@ -55,9 +55,9 @@ func (c *console) capabilityStatus(name string, available bool) string {
 	case available:
 		return "Available (?)"
 	case c.device.FirmwareLimitations&feature != 0:
-		return "Unavailable"
+		return "FW_Unsupported"
 	case !implemented && c.device.FirmwareFeatures&feature != 0:
-		return "Not-Implemented"
+		return "Unavailable"
 	default:
 		// Missing evidence, or known driver support not bound on this connection.
 		return "Unknown"

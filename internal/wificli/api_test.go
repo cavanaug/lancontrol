@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 func TestRejectsInputBeforeConnecting(t *testing.T) {
@@ -66,6 +66,26 @@ func TestReplaySelectsOnlyLocalTarget(t *testing.T) {
 	}
 }
 
+func TestAPICapabilityGapAndOperationalFailureHaveSeparateCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"missing reader", "unavailable", nil},
+		{"failed read", "operation_failed", wireless.OperationFailed("could not read device state")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := CLI{Connect: func(context.Context, Target) (wireless.Backend, error) { return &fakeAP{}, tc.err }}
+			var out bytes.Buffer
+			status := cli.Run(t.Context(), []string{"api", "get", "/neighbors", "--host", "ap"}, nil, &out, io.Discard)
+			var reply envelope
+			if err := json.Unmarshal(out.Bytes(), &reply); err != nil || status != 1 || reply.Error == nil || reply.Error.Code != tc.want {
+				t.Fatalf("exit %d, reply %s; want %s", status, &out, tc.want)
+			}
+		})
+	}
+}
+
 func TestMutationStdinHonorsCancellation(t *testing.T) {
 	in, writer := io.Pipe()
 	defer in.Close()
@@ -84,7 +104,7 @@ func TestMutationStdinHonorsCancellation(t *testing.T) {
 	cancel()
 	select {
 	case code := <-result:
-		if code != 1 || !strings.Contains(output.String(), `"code":"unavailable"`) {
+		if code != 1 || !strings.Contains(output.String(), `"code":"operation_failed"`) {
 			t.Fatalf("exit %d, output %s", code, &output)
 		}
 	case <-time.After(time.Second):

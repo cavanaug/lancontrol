@@ -15,7 +15,7 @@ import (
 )
 
 func TestTRENDnetVisualReusesQualifiedReadSession(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
 		name, stpMode string
 		failLLDP      bool
@@ -102,8 +102,8 @@ func TestTRENDnetVisualReusesQualifiedReadSession(t *testing.T) {
 			if err != nil || !strings.Contains(out.String(), "TEG-3284WS") {
 				t.Fatalf("front panel did not render: %v", err)
 			}
-			if strings.Contains(out.String(), "▲ 02 ▲") != (tc.stpMode == "1") ||
-				strings.Contains(out.String(), "▼ 07 ▼") != (tc.wantLLDP > 0 && !tc.failLLDP) {
+			if strings.Contains(out.String(), "02 ▲") != (tc.stpMode == "1") ||
+				strings.Contains(out.String(), "07 ▼") != (tc.wantLLDP > 0 && !tc.failLLDP) {
 				t.Fatal("front panel has incorrect topology markings")
 			}
 			if logins.Load() != 2 || logouts.Load() != 2 || identities.Load() != 2 {

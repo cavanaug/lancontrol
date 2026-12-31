@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -26,7 +26,7 @@ const (
  printf '%s %s %s' "${w%% *}" "${n%% *}" "$b"`
 	transactionStart = `set +x
 umask 077
-lock=/var/lock/wifictl-wireless
+lock=/var/lock/lanctl-wireless
 mkdir "$lock" 2>/dev/null || { report busy; exit 0; }
 trap 'rm -f "$lock/wireless"; rmdir "$lock"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -45,12 +45,12 @@ const wlanMutationConfigCommand = `clean_uci() { ` + wlanPendingCheck + `; }
 read_baseline() { ` + wlanBaselineCommand + `; }
 clean_uci || { printf '%s' stale; exit 0; }
 before=$(read_baseline) || exit 1
- config=$(WIFICTL_SSID="$wifictl_ssid" ucode -e '
+ config=$(LANCTL_SSID="$lanctl_ssid" ucode -e '
   import { cursor } from "uci";
   let c = cursor("/etc/config", "/tmp/.uci", "");
    let w = c.get_all("wireless"), n = c.get_all("network");
    if (type(w) != "object" || type(n) != "object") exit(1);
-   let ssid = b64dec(getenv("WIFICTL_SSID"));
+   let ssid = b64dec(getenv("LANCTL_SSID"));
    let existing = w["` + existing5GHzBSS + `"];
    let has_ssid = type(ssid) == "string" && ssid != "";
    let scoped = has_ssid && type(existing) == "object" && !existing[".anonymous"] && existing.ssid == ssid;
@@ -60,21 +60,21 @@ before=$(read_baseline) || exit 1
         type: s.type, band: s.band };
       if ("disabled" in s) w[name].disabled = s.disabled;
     } else if (s[".type"] == "wifi-station") {
-      if (s[".anonymous"] || (!match(name, /^wifictl_[0-9a-f]{24}_radio1_s[1-9][0-9]*$/) &&
+      if (s[".anonymous"] || (!match(name, /^lanctl_[0-9a-f]{24}_radio1_s[1-9][0-9]*$/) &&
                               !(scoped && match(name, /^` + existing5GHzBSS + `_s[1-9][0-9]*$/))))
         w[name] = { ".type": s[".type"], iface: s.iface };
     } else if (s[".type"] == "wifi-vlan") {
-      if (s[".anonymous"] || (!match(name, /^wifictl_[0-9a-f]{24}_radio1_v[1-9][0-9]*$/) &&
+      if (s[".anonymous"] || (!match(name, /^lanctl_[0-9a-f]{24}_radio1_v[1-9][0-9]*$/) &&
                               !(scoped && match(name, /^` + existing5GHzBSS + `_v[1-9][0-9]*$/))))
         w[name] = { ".type": s[".type"], iface: s.iface };
      } else if (s[".type"] == "wifi-iface" && has_ssid && s.ssid == ssid && !s[".anonymous"] &&
-                name != "` + existing5GHzBSS + `" && !match(name, /^wifictl_[0-9a-f]{24}_radio1$/)) {
+                name != "` + existing5GHzBSS + `" && !match(name, /^lanctl_[0-9a-f]{24}_radio1$/)) {
        w[name] = { ".type": s[".type"], ".anonymous": s[".anonymous"], ".option_names": keys(s),
          ssid: s.ssid, device: s.device, mode: s.mode, encryption: s.encryption, key: s.key, network: s.network };
        for (let opt in ["disabled", "ieee80211w", "ocv"])
          if (opt in s) w[name][opt] = s[opt];
      } else if (s[".type"] != "wifi-iface" || s[".anonymous"] ||
-               (!match(name, /^wifictl_[0-9a-f]{24}_[a-zA-Z0-9_]+$/) &&
+               (!match(name, /^lanctl_[0-9a-f]{24}_[a-zA-Z0-9_]+$/) &&
                 !(scoped && name == "` + existing5GHzBSS + `"))) {
       w[name] = { ".type": s[".type"], ssid: s.ssid };
     }
@@ -113,10 +113,10 @@ var (
 
 func (d *Device) readMutationConfig(ctx context.Context, existingSSID string) (mutationConfigState, error) {
 	var state mutationConfigState
-	scope := "wifictl_ssid='" + base64.StdEncoding.EncodeToString([]byte(existingSSID)) + "'\n"
-	out, err := d.session.Read(ctx, "WLAN mutation configuration", scope+wlanMutationConfigCommand)
+	scope := "lanctl_ssid='" + base64.StdEncoding.EncodeToString([]byte(existingSSID)) + "'\n"
+	out, err := d.session.Command(ctx, "Read WLAN config", scope+wlanMutationConfigCommand)
 	if err != nil {
-		return state, wireless.Unavailable("could not read the OpenWrt WLAN mutation configuration")
+		return state, wireless.OperationFailed("could not read the OpenWrt WLAN mutation configuration")
 	}
 	if strings.TrimSpace(out) == "stale" {
 		return state, wlanConflict("OpenWrt wireless or network configuration changed or has pending UCI changes or overrides")
@@ -126,7 +126,7 @@ func (d *Device) readMutationConfig(ctx context.Context, existingSSID string) (m
 	if !complete || len(baseline) != 3 || !mutationHash.MatchString(baseline[0]) ||
 		!mutationHash.MatchString(baseline[1]) || !mutationBootIDPattern.MatchString(baseline[2]) || !utf8.ValidString(body) ||
 		json.Unmarshal([]byte(body), &state) != nil || state.Wireless == nil || state.Network == nil {
-		return mutationConfigState{}, wireless.Unavailable("OpenWrt returned incomplete WLAN mutation configuration")
+		return mutationConfigState{}, wireless.OperationFailed("OpenWrt returned incomplete WLAN mutation configuration")
 	}
 	state.wirelessHash, state.networkHash, state.bootID = baseline[0], baseline[1], baseline[2]
 	return state, nil
@@ -182,14 +182,14 @@ type mutationRuntimeVLAN struct {
 }
 
 func (d *Device) readMutationRuntime(ctx context.Context) (mutationRuntimeState, string, error) {
-	out, err := d.session.Read(ctx, "WLAN mutation runtime", wlanMutationRuntimeCommand)
+	out, err := d.session.Command(ctx, "Read active WLANs", wlanMutationRuntimeCommand)
 	var state mutationRuntimeState
 	if err != nil || !utf8.ValidString(out) || json.Unmarshal([]byte(out), &state) != nil || len(state) == 0 {
-		return nil, "", wireless.Unavailable("could not read OpenWrt running WLAN status")
+		return nil, "", wireless.OperationFailed("could not read OpenWrt running WLAN status")
 	}
 	for _, radio := range state {
 		if radio.Up == nil || radio.Pending == nil || radio.Interfaces == nil {
-			return nil, "", wireless.Unavailable("OpenWrt returned incomplete radio status")
+			return nil, "", wireless.OperationFailed("OpenWrt returned incomplete radio status")
 		}
 	}
 	digest := sha256.Sum256([]byte(strings.TrimRight(out, "\n")))
@@ -307,7 +307,7 @@ const wlanStageScript = `
   if (type(payload) != "string") exit(1);
   let ops = json(payload);
   if (type(ops) != "array" || !length(ops)) exit(1);
-  let c = cursor("/etc/config", "/var/lock/wifictl-wireless", "");
+  let c = cursor("/etc/config", "/var/lock/lanctl-wireless", "");
   if (!c.load("wireless")) exit(1);
   for (let op in ops) {
     if (op.ssid) {
@@ -328,7 +328,7 @@ const wlanStageScript = `
       if (!c.set("wireless", op.section, op.option, value)) exit(1);
       continue;
     }
-    if (!match(op.section, /^(wifictl_[0-9a-f]{24}_radio1|` + existing5GHzBSS + `)(_[sv][1-9][0-9]*)?$/)) exit(1);
+    if (!match(op.section, /^(lanctl_[0-9a-f]{24}_radio1|` + existing5GHzBSS + `)(_[sv][1-9][0-9]*)?$/)) exit(1);
     if (op.section == "` + existing5GHzBSS + `") {
       if (!(op.option in ["network", "key", "dynamic_vlan"])) exit(1);
       if (!op.delete && ((op.option == "network" && op.value != "` + primaryNetwork + `") ||
@@ -360,7 +360,7 @@ const wlanStageScript = `
 func (c wlanCandidate) writeCommand() (string, error) {
 	payload, err := json.Marshal(c.edits)
 	if err != nil {
-		return "", wireless.Unavailable("could not encode the scoped WLAN change")
+		return "", wireless.OperationFailed("could not encode the scoped WLAN change")
 	}
 	var script strings.Builder
 	script.WriteString(transactionStart)
@@ -372,6 +372,7 @@ guard() {
   ` + wlanPendingCheck + ` || return 1
   h=$(read_baseline) || return 1
   [ "$h" = "` + c.config.wirelessHash + ` ` + c.config.networkHash + ` ` + c.config.bootID + `" ] || return 1
+  baseline=$h
   status=$(
 ` + wlanMutationRuntimeCommand + `
   ) || return 1
@@ -389,9 +390,21 @@ guard() {
 	for _, name := range slices.Sorted(maps.Keys(c.attachments)) {
 		c.attachments[name].writeGuard(&script)
 	}
+	maxScriptBytes := 12 * 1024
+	if c.restore != nil {
+		// Under the shared lock, require both saved/loaded parity and the
+		// same non-secret running projection before staging and commit.
+		guard := "  projection=$(\n" + restoreParityProbe + "\n  ) || return 1\n" +
+			"  h=$(printf '%s' \"$projection\" | sha256sum) || return 1\n" +
+			"  [ \"${h%% *}\" = \"" + c.restore.digest + "\" ] || return 1\n" +
+			"  [ \"$(read_baseline)\" = \"$baseline\" ] || return 1\n" +
+			"  " + wlanPendingCheck + " || return 1\n"
+		script.WriteString(guard)
+		maxScriptBytes += len(guard) // Do not widen the budget for variable input.
+	}
 	script.WriteString(`}
 guard || { report stale; exit 0; }
-ucode -e '` + wlanStageScript + `' <<'WIFICTL_PAYLOAD' 2>/dev/null || { report stage_failed; exit 0; }
+ucode -e '` + wlanStageScript + `' <<'LANCTL_PAYLOAD' 2>/dev/null || { report stage_failed; exit 0; }
 `)
 	// Keep each physical line short for the BusyBox shell editor. The quoted
 	// here-document feeds stdin; the encoded payload never enters process argv.
@@ -402,7 +415,7 @@ ucode -e '` + wlanStageScript + `' <<'WIFICTL_PAYLOAD' 2>/dev/null || { report s
 		encoded = encoded[chunkSize:]
 	}
 	script.WriteString(encoded + `
-WIFICTL_PAYLOAD
+LANCTL_PAYLOAD
 expected=$(uci -q -C "" -t "$lock" -X show wireless) || { report stage_failed; exit 0; }
 guard || { report stale; exit 0; }
 uci -q -C "" -t "$lock" commit wireless || exit 1
@@ -410,7 +423,6 @@ persisted=$(uci -q -C "" -X show wireless) || exit 1
 [ "$persisted" = "$expected" ] || exit 1
 /sbin/wifi reload >/dev/null 2>&1 || finish reload_failed
 finish committed`)
-	const maxScriptBytes = 12 * 1024
 	if script.Len() > maxScriptBytes {
 		return "", wireless.Unsupported("scoped WLAN change exceeds the safe command size")
 	}

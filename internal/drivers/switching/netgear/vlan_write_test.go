@@ -16,7 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestGS308TVLANCreateWithMembershipAndDelete(t *testing.T) {
@@ -245,11 +246,18 @@ func TestGS308TVLANCreateWithMembershipAndDelete(t *testing.T) {
 	mu.Lock()
 	failMembership, raiseCarrier, carrierUp = true, false, false
 	mu.Unlock()
-	if _, err := conn.VLANWrite.Mutate(ctx, request, true); !errors.Is(err, switches.ErrApplyUncertain) {
+	op := readsnapshot.Scope(ctx)
+	if vlans, err := conn.VLAN.VLANs(op); err != nil || len(vlans) != 1 {
+		t.Fatalf("VLANs before ambiguous create: %+v, %v", vlans, err)
+	}
+	if _, err := conn.VLANWrite.Mutate(op, request, true); !errors.Is(err, switches.ErrApplyUncertain) {
 		t.Fatalf("partially applied create: got %v, want uncertain", err)
 	}
 	if name != "Lab" || !tagged || len(posts) != 10 {
 		t.Fatalf("partial create was retried or rolled back: VLAN=%q tagged=%t posts=%v", name, tagged, posts)
+	}
+	if vlans, err := conn.VLAN.VLANs(op); err != nil || len(vlans) != 2 || vlans[1].ID != 120 || len(vlans[1].Tagged) != 1 {
+		t.Fatalf("ambiguous create did not evict the VLAN snapshot: %+v, %v", vlans, err)
 	}
 }
 

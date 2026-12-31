@@ -12,8 +12,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const stockLogin = `<script>
@@ -154,6 +155,33 @@ func TestSystemInfoReadsCurrentAuthenticatedSummary(t *testing.T) {
 	defer fixture.mu.Unlock()
 	if len(fixture.writes) != 0 {
 		t.Fatal("system info read performed a write")
+	}
+}
+
+func TestInventoryViewsShareNativeSnapshot(t *testing.T) {
+	f := newLoopback(t)
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	conn, err := Connect(t.Context(), srv.URL, true, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	requests := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.requests
+	}
+	for range 2 {
+		ctx := readsnapshot.Scope(t.Context())
+		before := requests()
+		if inv, err := conn.Inventory.Inventory(ctx); err != nil || len(inv.Interfaces) != 8 || requests() == before {
+			t.Fatalf("did not load inventory: %+v, %v", inv, err)
+		}
+		loaded := requests()
+		if status, err := conn.Status.PortStatus(ctx); err != nil || len(status) != 8 || requests() != loaded {
+			t.Fatalf("port status did not reuse inventory: %d rows, %d extra requests, %v", len(status), requests()-loaded, err)
+		}
 	}
 }
 

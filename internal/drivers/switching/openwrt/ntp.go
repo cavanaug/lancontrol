@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const ntpReadCommand = `test -x /etc/init.d/sysntpd && test -x /usr/sbin/ntpd &&
@@ -47,7 +47,7 @@ func (d *device) NTP(ctx context.Context) (switches.NTPConfig, error) {
 }
 
 func (d *device) readNTP(ctx context.Context) (openWrtNTPState, error) {
-	text, err := d.session.Read(ctx, "NTP configuration", ntpReadCommand)
+	text, err := d.session.Command(ctx, "Read NTP", ntpReadCommand)
 	if err != nil {
 		return openWrtNTPState{}, err
 	}
@@ -168,7 +168,7 @@ func (d *device) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply
 		return result, nil
 	}
 	verified := false
-	status, txErr := d.session.RunTransaction(ctx, "NTP apply", before.boot, before.writeScript(intent), func(ctx context.Context, status string) {
+	status, txErr := d.runWriteTransaction(ctx, "Apply NTP", before.boot, before.writeScript(intent), func(ctx context.Context, status string) {
 		if status != "committed" {
 			return
 		}
@@ -177,7 +177,7 @@ func (d *device) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply
 			actual.serve != before.serve || actual.useDHCP != before.useDHCP {
 			return
 		}
-		runtime, err := d.session.Read(ctx, "NTP service state", ntpRuntimeCommand)
+		runtime, err := d.session.Command(ctx, "Verify NTP", ntpRuntimeCommand)
 		verified = err == nil && ntpRuntimeMatches(runtime, actual)
 	})
 	switch status {

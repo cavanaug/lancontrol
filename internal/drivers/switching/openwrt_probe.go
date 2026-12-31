@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 // openWrtSSHTarget uses the public LuCI landing page only to select a
@@ -30,7 +30,7 @@ func openWrtSSHTarget(ctx context.Context, target string) string {
 	if err != nil {
 		return ""
 	}
-	response, err := client.Do(request)
+	response, err := webmgmt.Do(client, request, "Probe OpenWrt")
 	if err != nil {
 		return ""
 	}

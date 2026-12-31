@@ -12,7 +12,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -45,6 +46,11 @@ type portStatusRow struct {
 	settings [3]string
 }
 
+var (
+	portVLANRowsKey   = readsnapshot.NewKey[[]portVLANRow]("netgearhtml.portVLANs", "configuration")
+	portStatusRowsKey = readsnapshot.NewKey[[]portStatusRow]("netgearhtml.portStatus", "configuration")
+)
+
 func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
 	rows, err := d.portVLANRows(ctx)
 	if err != nil {
@@ -62,7 +68,7 @@ func (d *device) Inventory(ctx context.Context) (switches.Inventory, error) {
 	for i, row := range rows {
 		var portStatus switches.PortStatus
 		if i < len(status) {
-			portStatus = status[i].PortStatus
+			portStatus = clonePortStatus(status[i].PortStatus)
 		}
 		interfaces = append(interfaces, switches.InterfaceFromPort(row.PortVLAN, portStatus))
 	}
@@ -104,7 +110,11 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 }
 
 func (d *device) portVLANRows(ctx context.Context) ([]portVLANRow, error) {
-	page, err := d.page(ctx, pvidPath, loginPath, nil)
+	return readsnapshot.Get(ctx, &d.snapshots, portVLANRowsKey, 0, d.loadPortVLANRows)
+}
+
+func (d *device) loadPortVLANRows(ctx context.Context) ([]portVLANRow, error) {
+	page, err := d.page(ctx, "Read PVIDs", pvidPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +124,7 @@ func (d *device) portVLANRows(ctx context.Context) ([]portVLANRow, error) {
 	}
 	// The UI selects its All view using a form POST. These fields only change
 	// the displayed interface filter; they contain no configuration fields.
-	page, err = d.page(ctx, pvidPath+"/a1", pvidPath, url.Values{
+	page, err = d.page(ctx, "Read more PVIDs", pvidPath+"/a1", pvidPath, url.Values{
 		"CSRFToken": {token}, "v_1_1_1_extn": {"All"}, "v_1_1_2": {"^Physical$|^Channel$"},
 		"inputBox_interface_1_1_2": {""}, "v_g_1_2_40": {"0"}, "v_1_3_1_extn": {"All"},
 		"inputBox_interface_1_3_2": {""}, "submit_flag": {"1"}, "submit_target": {"portPvidConfiguration.html"},
@@ -184,7 +194,7 @@ func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) 
 	}
 	status := make([]switches.PortStatus, len(rows))
 	for i, row := range rows {
-		status[i] = row.PortStatus
+		status[i] = clonePortStatus(row.PortStatus)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -205,16 +215,29 @@ func (d *device) InterfaceDescriptions(ctx context.Context) ([]switches.PortStat
 	}
 	ports := make([]switches.PortStatus, 0, len(physical)+len(logical))
 	for _, row := range physical {
-		ports = append(ports, row.PortStatus)
+		ports = append(ports, clonePortStatus(row.PortStatus))
 	}
 	for _, slot := range logical {
-		ports = append(ports, slot.status)
+		ports = append(ports, clonePortStatus(slot.status))
 	}
 	return ports, nil
 }
 
+func clonePortStatus(status switches.PortStatus) switches.PortStatus {
+	if status.Enabled != nil {
+		status.Enabled = new(*status.Enabled)
+	}
+	if status.LinkUp != nil {
+		status.LinkUp = new(*status.LinkUp)
+	}
+	if status.Description != nil {
+		status.Description = new(*status.Description)
+	}
+	return status
+}
+
 func (d *device) sfpModules(ctx context.Context) map[int]switches.SFPModule {
-	page, err := d.page(ctx, sfpInfoPath, loginPath, nil)
+	page, err := d.page(ctx, "Read transceivers", sfpInfoPath, loginPath, nil)
 	if err != nil {
 		return nil
 	}
@@ -255,7 +278,11 @@ func netgearSFPCompliance(value string) switches.SFPModule {
 }
 
 func (d *device) portStatusRows(ctx context.Context) ([]portStatusRow, error) {
-	page, err := d.page(ctx, statusPath, loginPath, nil)
+	return readsnapshot.Get(ctx, &d.snapshots, portStatusRowsKey, 0, d.loadPortStatusRows)
+}
+
+func (d *device) loadPortStatusRows(ctx context.Context) ([]portStatusRow, error) {
+	page, err := d.page(ctx, "Read port status", statusPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +332,7 @@ func (d *device) portStatusRows(ctx context.Context) ([]portStatusRow, error) {
 }
 
 func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portStatusRow, mirror *switches.MirrorSession) ([]switches.VLAN, error) {
-	page, err := d.page(ctx, vlanPath, loginPath, nil)
+	page, err := d.page(ctx, "List VLANs", vlanPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +382,14 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 				if vid == 1 && port.PVID == 1 && (index >= len(status) || status[index].kind == "Trunk Member") {
 					continue
 				}
+				if index >= physicalPorts && vid == port.PVID {
+					if err := d.confirmLogicalVLANSlot(ctx, row.VLAN, port, index, "2"); err != nil {
+						return nil, err
+					}
+					row.members = append(row.members, index+1)
+					row.Untagged = append(row.Untagged, port.Port)
+					continue
+				}
 				// VLAN Status omits the active Probe's untagged PVID; the
 				// Port PVID Configuration table still reports it unchanged.
 				if vid != port.PVID || index >= len(status) || status[index].Port != port.Port || status[index].kind != "Probe" {
@@ -369,8 +404,14 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 		}
 		for _, vid := range port.tagged {
 			row := byID[vid]
-			if row == nil || !slices.Contains(row.members, index+1) {
+			if row == nil {
 				return nil, errVLANMembership
+			}
+			if !slices.Contains(row.members, index+1) {
+				if err := d.confirmLogicalVLANSlot(ctx, row.VLAN, port, index, "1"); err != nil {
+					return nil, err
+				}
+				row.members = append(row.members, index+1)
 			}
 			row.Tagged = append(row.Tagged, port.Port)
 		}
@@ -384,6 +425,20 @@ func (d *device) vlans(ctx context.Context, ports []portVLANRow, status []portSt
 	}
 	slices.SortFunc(vlans, func(a, b switches.VLAN) int { return a.ID - b.ID })
 	return vlans, nil
+}
+
+func (d *device) confirmLogicalVLANSlot(ctx context.Context, vlan switches.VLAN, port portVLANRow, index int, want string) error {
+	if index < physicalPorts || d.identity.Boot != rebootBootloader || !port.membershipKnown ||
+		slices.Contains(port.forbidden, vlan.ID) || slices.Contains(port.dynamic, vlan.ID) {
+		return errVLANMembership
+	}
+	// VLAN Status can omit a detached aggregate. The configured membership
+	// must agree with the independent native bitmap before reporting it.
+	slot, err := d.logicalVLANBitmapSlot(ctx, vlan, index)
+	if err != nil || slot != want {
+		return fmt.Errorf("%w: could not confirm configured NETGEAR LAG membership", errVLANMembership)
+	}
+	return nil
 }
 
 func tableRows(page *goquery.Document, firstHeader string) ([]*goquery.Selection, error) {

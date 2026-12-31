@@ -7,7 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type homeInfo struct {
@@ -81,7 +82,29 @@ func (d *device) physicalPortRows(ctx context.Context) ([]physicalPortRow, error
 	return physical, nil
 }
 
+var portStatusKey = readsnapshot.NewKey[[]switches.PortStatus]("netgear.portStatus", "configuration")
+
 func (d *device) PortStatus(ctx context.Context) ([]switches.PortStatus, error) {
+	status, err := readsnapshot.Get(ctx, &d.snapshots, portStatusKey, 0, d.loadPortStatus)
+	if err != nil {
+		return nil, err
+	}
+	ports := slices.Clone(status)
+	for i, port := range ports {
+		if port.Enabled != nil {
+			ports[i].Enabled = new(*port.Enabled)
+		}
+		if port.LinkUp != nil {
+			ports[i].LinkUp = new(*port.LinkUp)
+		}
+		if port.Description != nil {
+			ports[i].Description = new(*port.Description)
+		}
+	}
+	return ports, nil
+}
+
+func (d *device) loadPortStatus(ctx context.Context) ([]switches.PortStatus, error) {
 	rows, err := d.physicalPortRows(ctx)
 	if err != nil {
 		return nil, err
@@ -181,10 +204,11 @@ func (d *device) portVLANRows(ctx context.Context) ([]portVLANRow, error) {
 }
 
 func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
-	_, ports, _, err := d.vlanViews(ctx)
+	views, err := d.readVLANViews(ctx)
 	if err != nil {
 		return nil, err
 	}
+	ports := slices.Clone(views.ports) // Isolation is added only to this copy.
 	var protected struct {
 		Ports []struct{ State *int }
 	}
@@ -206,11 +230,35 @@ func (d *device) PortVLANs(ctx context.Context) ([]switches.PortVLAN, error) {
 }
 
 func (d *device) VLANs(ctx context.Context) ([]switches.VLAN, error) {
-	vlans, _, _, err := d.vlanViews(ctx)
-	return vlans, err
+	views, err := d.readVLANViews(ctx)
+	if err != nil {
+		return nil, err
+	}
+	vlans := slices.Clone(views.vlans)
+	for i := range vlans {
+		vlans[i].Tagged = slices.Clone(vlans[i].Tagged)
+		vlans[i].Untagged = slices.Clone(vlans[i].Untagged)
+	}
+	return vlans, nil
 }
 
-func (d *device) vlanViews(ctx context.Context) ([]switches.VLAN, []switches.PortVLAN, []portVLANRow, error) {
+type vlanViews struct {
+	vlans []switches.VLAN
+	ports []switches.PortVLAN
+}
+
+var vlanViewsKey = readsnapshot.NewKey[vlanViews]("netgear.vlanViews", "configuration")
+
+func (d *device) readVLANViews(ctx context.Context) (vlanViews, error) {
+	return readsnapshot.Get(ctx, &d.snapshots, vlanViewsKey, 0, func(ctx context.Context) (vlanViews, error) {
+		vlans, ports, _, err := d.loadVLANViews(ctx)
+		return vlanViews{vlans: vlans, ports: ports}, err
+	})
+}
+
+// loadVLANViews is the live reader for mutation guards and startup
+// comparison. Native form fields are never part of the shared projection.
+func (d *device) loadVLANViews(ctx context.Context) ([]switches.VLAN, []switches.PortVLAN, []portVLANRow, error) {
 	var data struct {
 		VLANs []struct {
 			ID      int     `json:"vlan"`

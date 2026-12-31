@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) MACTable(ctx context.Context) ([]switches.MACEntry, error) {
@@ -141,7 +141,7 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		out.Ports[i] = switches.STPPort{
 			Port: d.portLabels[i], State: row.State, Role: row.Role, PathCost: strconv.Itoa(*row.Cost),
 			P2P: strconv.FormatBool(*row.P2P), Edge: strconv.FormatBool(*row.Edge),
-		}
+		}.WithTopologyKinds(out.Version)
 	}
 	return out, nil
 }

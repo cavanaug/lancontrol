@@ -1,6 +1,6 @@
 # SNMP read-only core implementation plan
 
-**Goal:** Build and exercise the read-only `switchctl-snmpd` backend with two
+**Goal:** Build and exercise the read-only `lanctl-snmpd` backend with two
 independent fixture devices.
 
 **Architecture:** One worker owns each switch session. Workers publish

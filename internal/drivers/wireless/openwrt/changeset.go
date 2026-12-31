@@ -9,8 +9,8 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 var _ changeset.Service[wireless.Mutation] = (*Device)(nil)
@@ -19,6 +19,7 @@ type wlanChangeSetBaseline struct {
 	device  *Device
 	intents [sha256.Size]byte
 	targets []wlanCandidate
+	restore *restoreBaseline
 }
 
 type wlanChangeSetPlan struct {
@@ -37,17 +38,26 @@ type wlanChangeSetState struct {
 }
 
 func (d *Device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation]) (changeset.Preview, error) {
+	return d.previewWLANChangeSet(ctx, ops, nil)
+}
+
+func (d *Device) previewWLANChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation], expected *wireless.RunningConfig) (changeset.Preview, error) {
 	intents, err := wlanChangeSetIntents(ops)
 	if err != nil {
 		return changeset.Preview{}, err
 	}
-	plan, _, err := d.planWLANChangeSet(ctx, ops, nil)
+	plan, _, err := d.planWLANChangeSet(ctx, ops, nil, expected != nil)
 	if err != nil {
 		return changeset.Preview{}, err
 	}
+	if expected != nil {
+		if err := d.prepareRestoreChangeSet(ctx, &plan, *expected); err != nil {
+			return changeset.Preview{}, err
+		}
+	}
 	preview := changeset.Preview{
 		Steps:    make([]changeset.Step, len(ops)),
-		Baseline: wlanChangeSetBaseline{device: d, intents: intents, targets: plan.targets},
+		Baseline: wlanChangeSetBaseline{device: d, intents: intents, targets: plan.targets, restore: plan.native.restore},
 	}
 	for i, target := range plan.targets {
 		preview.Steps[i] = wlanChangeSetStep(ops[i].Step, target)
@@ -56,28 +66,42 @@ func (d *Device) PreviewChangeSet(ctx context.Context, ops []changeset.Operation
 }
 
 func (d *Device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation], expected *changeset.Preview) (changeset.Result, error) {
+	return d.commitWLANChangeSet(ctx, ops, expected, false)
+}
+
+func (d *Device) commitWLANChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation], expected *changeset.Preview, restore bool) (changeset.Result, error) {
 	result := changeset.Result{Steps: make([]changeset.Step, len(ops))}
 	for i, operation := range ops {
 		result.Steps[i] = changeset.Step{Step: operation.Step, Status: "not_attempted"}
 	}
 	var previous []wlanCandidate
+	var restoreConfig *restoreBaseline
+	if restore && expected == nil {
+		return result, staleWLANChangeSet()
+	}
 	if expected != nil {
 		intents, err := wlanChangeSetIntents(ops)
 		if err != nil {
 			return result, err
 		}
 		baseline, ok := expected.Baseline.(wlanChangeSetBaseline)
-		if !ok || baseline.device != d || baseline.intents != intents || len(baseline.targets) != len(ops) {
+		if !ok || baseline.device != d || baseline.intents != intents || len(baseline.targets) != len(ops) || (baseline.restore != nil) != restore {
 			return result, staleWLANChangeSet()
 		}
 		previous = baseline.targets
+		restoreConfig = baseline.restore
 	}
-	plan, failed, err := d.planWLANChangeSet(ctx, ops, previous)
+	plan, failed, err := d.planWLANChangeSet(ctx, ops, previous, restore)
 	if err != nil {
 		if failed >= 0 {
 			result.Steps[failed].Status = "failed_before_write"
 		}
 		return result, err
+	}
+	if restore {
+		if err := d.prepareRestoreChangeSet(ctx, &plan, restoreConfig.config); err != nil {
+			return result, err
+		}
 	}
 	for i, target := range plan.targets {
 		result.Steps[i] = wlanChangeSetStep(ops[i].Step, target)
@@ -117,7 +141,7 @@ func (d *Device) CommitChangeSet(ctx context.Context, ops []changeset.Operation[
 func wlanChangeSetIntents(ops []changeset.Operation[wireless.Mutation]) ([sha256.Size]byte, error) {
 	data, err := json.Marshal(ops)
 	if err != nil {
-		return [sha256.Size]byte{}, wireless.Unavailable("could not encode the scoped WLAN intents")
+		return [sha256.Size]byte{}, wireless.OperationFailed("could not encode the scoped WLAN intents")
 	}
 	return sha256.Sum256(data), nil
 }
@@ -126,7 +150,7 @@ func staleWLANChangeSet() error {
 	return wlanConflict("the OpenWrt WLAN preview is stale; preview the change set again")
 }
 
-func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation], previous []wlanCandidate) (wlanChangeSetPlan, int, error) {
+func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operation[wireless.Mutation], previous []wlanCandidate, restore bool) (wlanChangeSetPlan, int, error) {
 	if len(ops) == 0 {
 		return wlanChangeSetPlan{}, -1, nil
 	}
@@ -161,7 +185,7 @@ func (d *Device) planWLANChangeSet(ctx context.Context, ops []changeset.Operatio
 		native:  wlanCandidate{wlanBaseline: baseline, attachments: make(map[string]vlanAttachment)},
 	}
 	for i, op := range ops {
-		target, err := d.planWLANFrom(ctx, op.Mutation, ssids[i], baseline)
+		target, err := d.planWLANFrom(ctx, op.Mutation, ssids[i], baseline, restore)
 		if err != nil {
 			return wlanChangeSetPlan{}, i, wlanChangeSetStepError(op.Step, err)
 		}
@@ -227,7 +251,7 @@ func wlanChangeSetStepError(step int, err error) error {
 	if errors.As(err, &failure) {
 		return &wireless.Failure{Code: failure.Code, Message: fmt.Sprintf("step %d: %s", step, failure.Message)}
 	}
-	return wireless.Unavailable(fmt.Sprintf("step %d: could not plan the OpenWrt WLAN change", step))
+	return wireless.OperationFailed(fmt.Sprintf("step %d: could not plan the OpenWrt WLAN change", step))
 }
 
 func wlanUsesPPSK(instances map[string]wlanInstance) bool {

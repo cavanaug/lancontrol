@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const (
@@ -84,8 +84,8 @@ func TestWLANChangeSetCreatesDistinctSSIDsInOneTransaction(t *testing.T) {
 			t.Fatal("preview did not show the planned WLAN and persistence warnings")
 		}
 	}
-	if f.writeCommand != "" || mutationCommandCount(f, "WLAN mutation configuration") != 1 ||
-		mutationCommandCount(f, "WLAN mutation runtime") != 1 {
+	if f.writeCommand != "" || mutationCommandCount(f, "Read WLAN config") != 1 ||
+		mutationCommandCount(f, "Read active WLANs") != 1 {
 		t.Fatal("preview must use one config and runtime baseline with no writes")
 	}
 	assertWLANChangeSetRedacted(t, preview)
@@ -101,7 +101,7 @@ func TestWLANChangeSetCreatesDistinctSSIDsInOneTransaction(t *testing.T) {
 			t.Fatalf("step %d was not verified with automatic save", step.Step)
 		}
 	}
-	if mutationCommandCount(f, "WLAN mutation apply") != 1 ||
+	if mutationCommandCount(f, "Apply WLAN") != 1 ||
 		strings.Count(f.writeCommand, "commit wireless") != 1 ||
 		!strings.Contains(f.writeCommand, "network.interface.guest status") ||
 		!strings.Contains(f.writeCommand, "network.interface.iot status") {
@@ -217,8 +217,8 @@ func TestWLANChangeSetTracksWhetherNativeWriteWasAttempted(t *testing.T) {
 	}{
 		{name: "device lock busy", status: "busy", code: "conflict", stepStatus: "failed_before_write"},
 		{name: "native guard drift", status: "stale", code: "conflict", stepStatus: "failed_before_write"},
-		{name: "could not open channel", status: "not_started", code: "unavailable", stepStatus: "failed_before_write", nativeError: true},
-		{name: "native staging failed", status: "stage_failed", code: "unavailable", stepStatus: "failed_before_write"},
+		{name: "could not open channel", status: "not_started", code: "operation_failed", stepStatus: "failed_before_write", nativeError: true},
+		{name: "native staging failed", status: "stage_failed", code: "operation_failed", stepStatus: "failed_before_write"},
 		{name: "lost response", code: "apply_uncertain", stepStatus: "uncertain", nativeError: true, attempted: true},
 		{name: "reload failure", status: "reload_failed", code: "apply_uncertain", stepStatus: "uncertain", attempted: true},
 	}
@@ -427,7 +427,7 @@ func TestWLANChangeSetDoesNotVerifyUnrelatedRunningWLANDrift(t *testing.T) {
 			defer cancel()
 			result, err := wlanChangeSetService(t, device).CommitChangeSet(ctx, fixtureWLANTwoCreates(), nil)
 			assertMutationCode(t, err, "apply_uncertain")
-			if !result.Attempted || len(result.Steps) != 2 || mutationCommandCount(f, "WLAN mutation runtime") < 2 {
+			if !result.Attempted || len(result.Steps) != 2 || mutationCommandCount(f, "Read active WLANs") < 2 {
 				t.Fatal("test did not reach running verification after the transaction")
 			}
 			for _, step := range result.Steps {

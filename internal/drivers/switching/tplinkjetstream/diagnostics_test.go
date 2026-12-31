@@ -43,7 +43,8 @@ func TestOpenFixtureReadsOptionalDiagnostics(t *testing.T) {
 	}
 	tree, err := conn.STP.SpanningTree(ctx)
 	if err != nil || !tree.Enabled || tree.Version != "rstp" || tree.BridgeID != "32768---02-00-00-00-00-01" ||
-		tree.RootBridgeID != tree.BridgeID || tree.RootPort != "" || tree.RootPathCost == nil || *tree.RootPathCost != 0 || tree.Ports == nil {
+		tree.RootBridgeID != tree.BridgeID || tree.RootPort != "" || tree.RootPathCost == nil || *tree.RootPathCost != 0 ||
+		tree.Ports == nil || len(tree.Ports) != 0 {
 		t.Fatalf("spanning tree = %+v, %v", tree, err)
 	}
 	igmp, err := conn.IGMPConfigRead.IGMPConfig(ctx)

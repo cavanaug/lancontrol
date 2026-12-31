@@ -7,7 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 var (
@@ -23,6 +24,7 @@ var cableStateNames = map[int]string{
 }
 
 func (d *device) CableTest(ctx context.Context, port string) (switches.CableTestResult, error) {
+	ctx = readsnapshot.Bypass(ctx)
 	if d.mac == "" {
 		return switches.CableTestResult{}, switches.ErrUnsupported
 	}

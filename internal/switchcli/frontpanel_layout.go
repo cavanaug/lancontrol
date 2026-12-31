@@ -6,12 +6,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type panelJack struct {
 	id, label string
+	poe       panelPoEBand
+	poeGlyph  string
+	poeValue  *string // Non-nil in the PoE view, including for non-PoE jacks.
 	sfp       bool
 	latchDown bool // Lower-row orientation for the latch and VLAN tail.
 	untagged  string
@@ -20,6 +23,9 @@ type panelJack struct {
 }
 
 func (jack panelJack) faceWidth() int {
+	if jack.poeValue != nil {
+		return max(panelJackWidth, len(*jack.poeValue)+2)
+	}
 	if jack.lagID != nil {
 		return max(panelJackWidth, len(*jack.lagID)+2)
 	}
@@ -101,9 +107,13 @@ func panelColumns(id switches.Identity, ports map[string]switches.PortStatus, ma
 			column := panelColumn{gap: bankIndex > 0 && i == bank.First}
 			for row := firstRow; row < endRow && i <= bank.Last; row++ {
 				n := strconv.Itoa(i)
+				label := n
+				if !bank.LabelUnpadded {
+					label = panelPortLabel(n)
+				}
 				jack := panelJack{
 					id:        layout.IDPrefix + n,
-					label:     bank.LabelPrefix + panelPortLabel(n) + bank.LabelSuffix,
+					label:     bank.LabelPrefix + label + bank.LabelSuffix,
 					sfp:       bank.SFP,
 					latchDown: row == 1,
 				}

@@ -16,7 +16,7 @@ func fallbackCachePath(authority string) string {
 		return ""
 	}
 	key := sha256.Sum256([]byte(authority))
-	return filepath.Join(cache, "switchctl", "http-fallback-v1", hex.EncodeToString(key[:]))
+	return filepath.Join(cache, "lanctl", "http-fallback-v1", hex.EncodeToString(key[:]))
 }
 
 func cachedHTTPFallback(path string) bool {

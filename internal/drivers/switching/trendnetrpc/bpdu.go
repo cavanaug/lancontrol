@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func hasPhysicalInterfaceUI(page []byte) bool {
@@ -36,11 +36,11 @@ func (c *Client) BPDUPassthrough(ctx context.Context) ([]switches.BPDUPassthroug
 		if err := s.qualifyBPDUUI(ctx, false); err != nil {
 			return nil, err
 		}
-		inventory, err := s.read(ctx)
+		view, err := (readSource{c, s}).inventory(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return bpduPorts(inventory)
+		return slices.Clone(view.bpdu), view.bpduErr
 	})
 }
 
@@ -143,7 +143,7 @@ func (c *Client) MutateBPDUPassthrough(ctx context.Context, intent switches.BPDU
 			desiredTopology.ports[i].bpduPassthrough = value
 		}
 		rows[0].Function = "Port_Set"
-		if err := s.rpc(ctx, "BatchPost", rows, nil, 20*time.Second); err != nil {
+		if err := s.rpc(ctx, "Apply BPDU passthrough", "BatchPost", rows, nil, 20*time.Second); err != nil {
 			return attempted(fmt.Errorf("Port_Set: %w", err))
 		}
 

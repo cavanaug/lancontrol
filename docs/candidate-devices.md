@@ -1,6 +1,6 @@
 # Device support wishlist
 
-**switchctl** — https://github.com/cavanaug/switchctl
+**lanctl** — https://github.com/cavanaug/lancontrol
 
 Help us bring consistent VLAN and port automation to affordable smart and
 web-managed switches. The list below is a research backlog: a model listed
@@ -84,9 +84,18 @@ coverage, not retail sales rankings.
   device's native CLI coverage, authenticated identity, port layout, and
   statistics before assigning it to a driver family.
 
+## Wireless candidates
+
+- **Aruba Instant AOS-8 AP-515:** [SSH-first support specification](wireless/aruba-instant-intake.md)
+  with live read evidence on `8.13.2.0 LSR` (build `95415`). The first
+  milestone is radio and WLAN inventory in Standalone mode. The current
+  hardware evidence is from a one-member cluster, not Standalone qualification.
+  Cluster configuration stays in Aruba's native tools; Single AP requires
+  separate SSH reachability and read parity before admission.
+
 ## Offer evidence or propose another device
 
-Use the [issue tracker](https://github.com/cavanaug/switchctl/issues) to
+Use the [issue tracker](https://github.com/cavanaug/lancontrol/issues) to
 share evidence or coordinate work, or send a PR with a catalog improvement,
 fixture, or profile. Follow the [contributor guide](../CONTRIBUTING.md)
 and [driver development checklist](driver-development.md) for code changes.

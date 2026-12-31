@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func lifecycleCommand(words []string) string {
@@ -19,12 +20,15 @@ func lifecycleCommand(words []string) string {
 }
 
 func (c *console) executeLifecycle(ctx context.Context, command string) error {
+	if err := shellio.CheckApply(ctx); err != nil {
+		return err
+	}
 	if c.configuring || c.configSession != "" || c.pending() {
 		return errors.New("finish any pending changes and exit configuration mode before saving or rebooting")
 	}
 	if command == "write memory" {
 		if c.device.StartupSave == nil {
-			return c.unsupported(command)
+			return c.unsupported(saveCapability)
 		}
 		result, err := c.device.StartupSave.SaveStartup(ctx)
 		if err != nil {
@@ -34,7 +38,7 @@ func (c *console) executeLifecycle(ctx context.Context, command string) error {
 		return err
 	}
 	if c.device.Reboot == nil {
-		return c.unsupported(command)
+		return c.unsupported(rebootCapability)
 	}
 	result, err := c.device.Reboot.Reboot(ctx)
 	if err == nil || errors.Is(err, switches.ErrApplyUncertain) {

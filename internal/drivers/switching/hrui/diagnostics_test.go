@@ -9,7 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestSODOLAProfileReturnsTypedDiagnostics(t *testing.T) {
@@ -103,6 +104,7 @@ func TestSODOLATopologyDiagnostics(t *testing.T) {
 	// SODOLA's SL-SWTGW218AS web manual, sections 4.3.1 through 4.3.3,
 	// documents the root-election fields and the two separate loop columns.
 	var disabled, duplicate atomic.Bool
+	var loopReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {
 		case "/login.cgi":
@@ -139,6 +141,7 @@ func TestSODOLATopologyDiagnostics(t *testing.T) {
 			}
 			io.WriteString(w, "</table>")
 		case "/loop.cgi":
+			loopReads.Add(1)
 			if disabled.Load() {
 				io.WriteString(w, `<form name="loop"><select name="func_type"><option selected>Off</option></select></form>`)
 				return
@@ -170,8 +173,11 @@ func TestSODOLATopologyDiagnostics(t *testing.T) {
 
 	stp, err := connection.STP.SpanningTree(ctx)
 	if err != nil || !stp.Enabled || stp.RootBridgeID != "1000.020000000001" ||
-		stp.RootPort != "9" || stp.RootPathCost == nil || *stp.RootPathCost != 2000 {
+		stp.RootPort != "9" || stp.RootPathCost == nil || *stp.RootPathCost != 2000 || len(stp.Ports) != 9 {
 		t.Fatalf("unexpected spanning-tree root: %+v, %v", stp, err)
+	}
+	if port := stp.Ports[0]; port.RoleKind != switches.STPPortRoleDesignated || port.StateKind != switches.STPPortStateForwarding {
+		t.Errorf("expected typed designated forwarding on port 1: %+v", port)
 	}
 	loop, err := connection.Loop.LoopProtection(ctx)
 	if err != nil || len(loop.Ports) != 9 || loop.Ports[0].State != "Forwarding" ||
@@ -181,6 +187,34 @@ func TestSODOLATopologyDiagnostics(t *testing.T) {
 	if connection.LoopConfigRead == nil || connection.LoopPortsRead == nil {
 		t.Fatal("the SODOLA profile is missing typed loop services")
 	}
+	t.Run("operation shares validated loop config and port views", func(t *testing.T) {
+		before := loopReads.Load()
+		op := readsnapshot.Scope(ctx)
+		cfg, err := connection.LoopConfigRead.LoopDetectionConfig(op)
+		if err != nil || cfg.Mode != switches.LoopDetectionPrevent {
+			t.Fatalf("loop config = %+v, %v", cfg, err)
+		}
+		status, err := connection.Loop.LoopProtection(op)
+		if err != nil || len(status.Ports) != 9 || status.Ports[8].State != "Blocked" {
+			t.Fatalf("loop status = %+v, %v", status, err)
+		}
+		status.Ports[8].State = "caller-owned"
+		ports, err := connection.LoopPortsRead.LoopDetectionPorts(op)
+		if err != nil || len(ports) != 9 || ports[8].Status != "Blocked" {
+			t.Fatalf("loop ports = %+v, %v", ports, err)
+		}
+		if got := loopReads.Load() - before; got != 1 {
+			t.Fatalf("native loop page reads = %d, want 1", got)
+		}
+		disabled.Store(true)
+		defer disabled.Store(false)
+		for name, fresh := range map[string]context.Context{"new operation": readsnapshot.Scope(ctx), "bypass": readsnapshot.Bypass(op)} {
+			cfg, err := connection.LoopConfigRead.LoopDetectionConfig(fresh)
+			if err != nil || cfg.Enabled {
+				t.Errorf("%s returned stale loop mode: %+v, %v", name, cfg, err)
+			}
+		}
+	})
 	loopConfig, err := connection.LoopConfigRead.LoopDetectionConfig(ctx)
 	if err != nil || !loopConfig.Enabled {
 		t.Fatalf("loop detection config = %+v, %v", loopConfig, err)
@@ -190,7 +224,11 @@ func TestSODOLATopologyDiagnostics(t *testing.T) {
 		t.Fatalf("loop port observations = %+v, %v", loopPorts, err)
 	}
 	duplicate.Store(true)
-	if loop, err := connection.Loop.LoopProtection(ctx); err == nil {
+	op := readsnapshot.Scope(ctx)
+	if cfg, err := connection.LoopConfigRead.LoopDetectionConfig(op); err != nil || !cfg.Enabled {
+		t.Fatalf("global loop settings depend on the port table: %+v, %v", cfg, err)
+	}
+	if loop, err := connection.Loop.LoopProtection(op); err == nil {
 		t.Fatalf("expected duplicate loop port error, got %+v", loop)
 	}
 	disabled.Store(true)

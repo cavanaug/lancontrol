@@ -14,7 +14,7 @@ import (
 	"charm.land/lipgloss/v2/table"
 	"golang.org/x/term"
 
-	"github.com/cavanaug/switchctl/internal/display"
+	"github.com/cavanaug/lancontrol/internal/display"
 )
 
 type OutputMode string

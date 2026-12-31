@@ -12,8 +12,9 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 type writeState struct {
@@ -28,7 +29,8 @@ func (d *device) readWriteState(ctx context.Context) (writeState, error) {
 }
 
 func (d *device) readWriteStateWithMirror(ctx context.Context, mirror *switches.MirrorSession) (writeState, error) {
-	page, err := d.page(ctx, "/ipConfiguration.html", loginPath, nil)
+	ctx = readsnapshot.Bypass(ctx)
+	page, err := d.page(ctx, "Read management IPv4", "/ipConfiguration.html", loginPath, nil)
 	if err != nil {
 		return writeState{}, err
 	}
@@ -91,7 +93,7 @@ func samePortConfiguration(a, b portStatusRow) bool {
 }
 
 func (d *device) writeIdentity(ctx context.Context) (string, error) {
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +146,7 @@ func (d *device) beginQualifiedConfiguration(ctx context.Context, apply bool) (f
 }
 
 func (d *device) checkQualifiedConfigurationIdentity(ctx context.Context) error {
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return err
 	}
@@ -153,6 +155,14 @@ func (d *device) checkQualifiedConfigurationIdentity(ctx context.Context) error 
 		return fmt.Errorf("%w: NETGEAR authenticated chassis or firmware changed", switches.ErrConflict)
 	}
 	return nil
+}
+
+func (d *device) checkQualifiedWriteIdentity(ctx context.Context, serial string) error {
+	// The serial used for the apply lock must be the one qualified at login.
+	if serial != d.serial {
+		return fmt.Errorf("%w: NETGEAR authenticated chassis changed", switches.ErrConflict)
+	}
+	return d.checkQualifiedConfigurationIdentity(ctx)
 }
 
 func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bool) (switches.Result, error) {
@@ -192,7 +202,7 @@ func (d *device) Mutate(ctx context.Context, request switches.Mutation, apply bo
 		}
 	}
 	if request.Resource == "interface" {
-		return d.mutateInterface(ctx, *request.Interface, apply)
+		return d.mutateInterface(ctx, serial, *request.Interface, apply)
 	}
 	if request.Action == "update" && request.VLAN.Name == nil {
 		return d.mutateMembership(ctx, *request.VLAN, apply, nil)

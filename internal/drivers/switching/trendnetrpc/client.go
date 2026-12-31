@@ -20,7 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -51,6 +52,7 @@ type Client struct {
 	startupSaveMAC    string
 	mu                sync.Mutex
 	rebootMAC         string
+	reads             readsnapshot.Cache
 }
 
 func New(config Config) (*Client, error) {
@@ -238,7 +240,7 @@ func (c *Client) login(ctx context.Context) (*session, error) {
 // base64-encoded PKCS#1 v1.5 encrypted username and password. The reply's
 // gambit is the session token, and /wmi/logout ends that session.
 func (c *Client) loginKey(ctx context.Context) (*rsa.PublicKey, error) {
-	raw, err := c.request(ctx, keyPath, "", "")
+	raw, err := c.request(ctx, "Read login key", keyPath, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +273,7 @@ func (c *Client) loginWithKey(ctx context.Context, key *rsa.PublicKey) (*session
 		}
 		fields.Set(name, base64.StdEncoding.EncodeToString(encrypted))
 	}
-	raw, err := c.request(ctx, loginPath, fields.Encode(), "")
+	raw, err := c.request(ctx, "Log in", loginPath, fields.Encode(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +290,7 @@ func (s *session) close() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = s.client.request(ctx, "/wmi/logout", url.Values{"Gambit": {s.token}}.Encode(), "")
+	_, _ = s.client.request(ctx, "Log out", "/wmi/logout", url.Values{"Gambit": {s.token}}.Encode(), "")
 }
 
 // Native replies are JavaScript assignments around a JSON object, with an
@@ -319,7 +321,7 @@ func decodeReply(raw []byte) (rpcReply, error) {
 	return reply, nil
 }
 
-func (c *Client) request(ctx context.Context, path, query, body string, timeout ...time.Duration) ([]byte, error) {
+func (c *Client) request(ctx context.Context, description, path, query, body string, timeout ...time.Duration) ([]byte, error) {
 	target := *c.origin
 	target.Path, target.RawQuery = path, query
 	method := http.MethodGet
@@ -339,7 +341,7 @@ func (c *Client) request(ctx context.Context, path, query, body string, timeout 
 		bounded.Timeout = timeout[0]
 		httpClient = &bounded
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := webmgmt.Do(httpClient, req, description)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -380,14 +382,17 @@ func (e requestStatus) absentLoginSurface() bool {
 // Gambit=<token>&RPC=<percent-encoded {"method":...,"id":0,"params":...}>.
 // CommonGet selects a Template; BatchPost uses FuncName in the first row
 // (or in the object for actions that take one object).
-func (s *session) rpc(ctx context.Context, method string, params any, result any, timeout ...time.Duration) error {
+func (s *session) rpc(ctx context.Context, description, method string, params any, result any, timeout ...time.Duration) error {
 	payload, err := json.Marshal(map[string]any{"method": method, "id": 0, "params": params})
 	if err != nil {
 		return errors.New("could not encode TRENDnet RPC request")
 	}
 	escape := func(text string) string { return strings.ReplaceAll(url.QueryEscape(text), "+", "%20") }
 	body := "Gambit=" + escape(s.token) + "&RPC=" + escape(string(payload))
-	raw, err := s.client.request(ctx, rpcPath, "", body, timeout...)
+	if method != "CommonGet" {
+		defer s.client.reads.Invalidate("switch-state")
+	}
+	raw, err := s.client.request(ctx, description, rpcPath, "", body, timeout...)
 	if err != nil {
 		return err
 	}
@@ -410,14 +415,14 @@ func (s *session) get(ctx context.Context, template string, result any, page ...
 	if len(page) == 2 {
 		params["From"], params["To"] = page[0], page[1]
 	}
-	if err := s.rpc(ctx, "CommonGet", params, result); err != nil {
+	if err := s.rpc(ctx, templateDescription(template), "CommonGet", params, result); err != nil {
 		return fmt.Errorf("read %s: %w", template, err)
 	}
 	return nil
 }
 
-func (s *session) fields(ctx context.Context, path string, result any) error {
-	raw, err := s.client.request(ctx, path, url.Values{"Gambit": {s.token}}.Encode(), "")
+func (s *session) fields(ctx context.Context, description, path string, result any) error {
+	raw, err := s.client.request(ctx, description, path, url.Values{"Gambit": {s.token}}.Encode(), "")
 	if err != nil {
 		return err
 	}

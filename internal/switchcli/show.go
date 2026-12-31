@@ -9,8 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type liveCommand struct {
@@ -32,9 +33,11 @@ func bindRead[S, T any](c *console, name string, service S,
 	if any(service) != nil {
 		entry.run = func(ctx context.Context) error {
 			var data T
+			attempt := readsnapshot.Ensure(ctx)
 			err := c.retryExpiredRead(ctx, func() error {
 				var err error
-				data, err = read(service, ctx)
+				data, err = read(service, attempt)
+				attempt = readsnapshot.Refresh(ctx)
 				return err
 			})
 			if err != nil {
@@ -87,7 +90,14 @@ func (c *console) commandGroups() []commandGroup {
 		return err
 	}}
 	vlan := bindRead(c, "show vlan", s.VLAN, switches.VLANReader.VLANs, showVLANs)
+	if s.VLAN == nil && s.VLANSummaryRead != nil {
+		vlan = bindRead(c, "show vlan", s.VLANSummaryRead, switches.VLANSummaryReader.VLANSummaries, showVLANSummary)
+	}
 	vlan.alias = "show vlan brief"
+	switchport := bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs)
+	if s.PortVLAN == nil && s.VLANPolicyRead != nil {
+		switchport = bindRead(c, "show interfaces switchport", s.VLANPolicyRead, switches.VLANPolicyReader.VLANPolicy, showVLANPolicy)
+	}
 	lldp := bindRead(c, "show lldp neighbors", s.LLDP, switches.LLDPReader.LLDPNeighbors, showNeighbors)
 	lldp.alias = "show lldp"
 	lag := bindRead(c, "show port-channel dense", s.LAG, switches.LAGReader.LinkAggregation, showLAG)
@@ -110,11 +120,11 @@ func (c *console) commandGroups() []commandGroup {
 		{
 			title: "Ports & VLANs",
 			commands: []liveCommand{
-				c.frontPanelCommand(), vlan, c.frontPanelVLANCommand(false), c.frontPanelVLANCommand(true),
+				c.frontPanelCommand(), c.frontPanelPoECommand(), vlan, c.frontPanelVLANCommand(false), c.frontPanelVLANCommand(true),
 				c.frontPanelLAGCommand(),
 				interfaceStatus,
 				description,
-				bindRead(c, "show interfaces switchport", s.PortVLAN, switches.PortVLANReader.PortVLANs, showPortVLANs),
+				switchport,
 				bindRead(c, "show mac address-table", s.MAC, switches.MACReader.MACTable, showMAC),
 				bindRead(c, "show jumbo-frames", s.JumboFrames, switches.JumboFrameReader.JumboFrames, showJumboFrames),
 			},
@@ -250,7 +260,7 @@ func (c *console) commandGroups() []commandGroup {
 				{"[no] logging host HOST", s.SyslogWrite != nil},
 				{ntpSessionCapability, s.NTPWrite != nil},
 				{"boot system {image1:|image2:}", s.FirmwareBootWrite != nil},
-				{"boot startup-config {config1:|config2:} (switchctl extension)", s.ConfigBootWrite != nil},
+				{"boot startup-config {config1:|config2:} (lanctl extension)", s.ConfigBootWrite != nil},
 				{saveCapability, s.StartupSave != nil},
 				{rebootCapability, s.Reboot != nil},
 				{installCapability, s.FirmwareUpgrade != nil},
@@ -283,12 +293,19 @@ func showNeighbors(out io.Writer, neighbors []switches.Neighbor) error {
 func (c *console) unsupported(command string) error {
 	id := c.device.Identity()
 	if c.device.FirmwareLimitations&nativeCapability[command] != 0 {
-		return fmt.Errorf("%s is unavailable in %s %s / %s firmware", command, id.Model, id.Hardware, id.Firmware)
+		return fmt.Errorf("FW_Unsupported: %s is not supported by %s %s / %s firmware", command, id.Model, id.Hardware, id.Firmware)
 	}
-	return fmt.Errorf("%s is not implemented for %s %s / %s", command, id.Model, id.Hardware, id.Firmware)
+	if _, implemented := capabilityIntroduction(id, command); implemented {
+		return fmt.Errorf("%s is not enabled on this connection to %s %s / %s", command, id.Model, id.Hardware, id.Firmware)
+	}
+	return fmt.Errorf("Unavailable: Lancontrol has not implemented %s for %s %s / %s", command, id.Model, id.Hardware, id.Firmware)
 }
 
 func (c *console) showCapabilities(includeProfile, all bool) error {
+	return c.showCapabilitiesNamed(includeProfile, all, func(name string) string { return name })
+}
+
+func (c *console) showCapabilitiesNamed(includeProfile, all bool, label func(string) string) error {
 	if includeProfile {
 		id := c.device.Identity()
 		if _, err := fmt.Fprintf(c.out, "%s %s — hardware %s / firmware %s — %s\n\n",
@@ -305,18 +322,18 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 		groups = append(groups, session)
 	}
 	const availability = "Availability"
-	statusWidth := len("Not-Implemented")
+	statusWidth := len("FW_Unsupported")
 	nameWidth := 57
 	for _, group := range groups {
 		nameWidth = max(nameWidth, len(group.title))
 		for _, entry := range group.commands {
-			nameWidth = max(nameWidth, len(entry.capabilityLabel()))
+			nameWidth = max(nameWidth, len(label(entry.capabilityLabel())))
 			if all {
 				statusWidth = max(statusWidth, len(c.capabilityStatus(entry.capabilityLabel(), entry.run != nil)))
 			}
 		}
 		for _, feature := range group.features {
-			nameWidth = max(nameWidth, len(feature.name))
+			nameWidth = max(nameWidth, len(label(feature.name)))
 			if all {
 				statusWidth = max(statusWidth, len(c.capabilityStatus(feature.name, feature.available)))
 			}
@@ -334,9 +351,9 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 		add := func(name string, available bool) {
 			switch {
 			case !all && available && !(c.configuring && operationalOnlyCapability(name)):
-				rows = append(rows, []string{name})
+				rows = append(rows, []string{label(name)})
 			case all:
-				rows = append(rows, []string{name, c.capabilityStatus(name, available)})
+				rows = append(rows, []string{label(name), c.capabilityStatus(name, available)})
 			}
 		}
 		for _, entry := range group.commands {
@@ -374,11 +391,35 @@ func (c *console) showCapabilities(includeProfile, all bool) error {
 }
 
 func showVLANs(out io.Writer, vlans []switches.VLAN) error {
-	table := shellio.NewTable(out, "VLAN", "Name", "Tagged", "Untagged")
-	table.Column(0, shellio.Number)
+	rows := make([]switches.VLANSummary, 0, len(vlans))
 	for _, vlan := range vlans {
-		table.Row(strconv.Itoa(vlan.ID), vlan.Name,
-			strings.Join(vlan.Tagged, ","), strings.Join(vlan.Untagged, ","))
+		rows = append(rows, switches.VLANSummary{ID: vlan.ID, Name: vlan.Name, Ports: slices.Concat(vlan.Tagged, vlan.Untagged)})
+	}
+	return showVLANSummary(out, rows)
+}
+
+func showVLANSummary(out io.Writer, vlans []switches.VLANSummary) error {
+	headers := []string{"VLAN", "Name", "Status", "Ports"}
+	showTagging := slices.ContainsFunc(vlans, func(v switches.VLANSummary) bool { return v.Tagging != "" })
+	if showTagging {
+		headers = append(headers, "Tagging")
+	}
+	table := shellio.NewTable(out, headers...)
+	table.Column(0, shellio.Number)
+	vlans = slices.Clone(vlans)
+	slices.SortStableFunc(vlans, func(a, b switches.VLANSummary) int { return a.ID - b.ID })
+	for _, vlan := range vlans {
+		ports := slices.Clone(vlan.Ports)
+		slices.SortFunc(ports, comparePanelIDs)
+		status := vlan.Status
+		if status == "" {
+			status = "-"
+		}
+		cells := []string{strconv.Itoa(vlan.ID), vlan.Name, status, strings.Join(slices.Compact(ports), ", ")}
+		if showTagging {
+			cells = append(cells, vlan.Tagging)
+		}
+		table.Row(cells...)
 	}
 	return table.Flush()
 }
@@ -638,8 +679,13 @@ func showSTP(out io.Writer, status switches.STPStatus) error {
 	table.Column(3, shellio.Number)
 	table.Column(4, shellio.Number)
 	for _, port := range status.Ports {
-		table.Row(port.Port, port.State, port.Role, port.PathCost, port.Priority, port.P2P, port.Edge)
-		if strings.EqualFold(port.State, "blocking") {
+		role, state := port.RoleKind, port.StateKind
+		roleLabel := string(role)
+		if role == switches.STPPortRoleDisabled {
+			roleLabel = "-"
+		}
+		table.Row(port.Port, string(state), roleLabel, port.PathCost, port.Priority, port.P2P, port.Edge)
+		if state == switches.STPPortStateBlocking || state == switches.STPPortStateDiscarding {
 			table.MarkCell(0, shellio.Warning)
 			table.MarkCell(1, shellio.Warning)
 		} else if status.Enabled && port.Port == status.RootPort {

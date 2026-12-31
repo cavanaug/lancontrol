@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter"
-	"github.com/cavanaug/switchctl/internal/snmpadapter/config"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/config"
 )
 
 const v3Target = `{

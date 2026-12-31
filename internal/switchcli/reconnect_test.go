@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestUsernameEnvironmentWebLogin(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	in, err := os.Open(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestUsernameEnvironmentWebLogin(t *testing.T) {
 			if strings.Contains(tc.name, "override") || strings.Contains(tc.name, "alias") {
 				user = "other-user"
 			}
-			t.Setenv("SWITCHCTL_USERNAME", user)
+			t.Setenv("LANCONTROL_USERNAME", user)
 			var out bytes.Buffer
 			if err := run(t.Context(), tc.args, in, &out, io.Discard); err != nil || !strings.Contains(out.String(), "SL-SWTGW218AS") {
 				t.Fatalf("device login failed: %v, %s", err, &out)
@@ -101,7 +101,7 @@ func TestConsoleReauthenticatesSODOLAOnSessionExpiry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const password = "fixture-password"
-			t.Setenv("SWITCHCTL_PASSWORD", password)
+			t.Setenv("LANCONTROL_PASSWORD", password)
 			const login = `<title>SL-SWTGW218AS</title><form method="post" name="login" action="login.cgi">
 				<input name="username"><input name="password"><input name="Response"></form>`
 			var logins, reads atomic.Int32
@@ -161,7 +161,7 @@ func TestConsoleReauthenticatesSODOLAOnSessionExpiry(t *testing.T) {
 				t.Fatal(err)
 			}
 			device, prompt := c.device, c.prompt()
-			t.Setenv("SWITCHCTL_PASSWORD", "not-the-session-password")
+			t.Setenv("LANCONTROL_PASSWORD", "not-the-session-password")
 			err := c.execute(t.Context(), []string{"show", "vlan"})
 			if tc.name == "recovers" {
 				if err != nil || strings.Count(out.String(), "Fixture VLAN") != 1 {
@@ -191,7 +191,7 @@ func TestConsoleReauthenticatesTRENDnetRESTOnSessionExpiry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const password = "fixture-password"
-			t.Setenv("SWITCHCTL_PASSWORD", password)
+			t.Setenv("LANCONTROL_PASSWORD", password)
 			var logins, reads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reply := func(key string, value any) {
@@ -284,10 +284,10 @@ func TestConsoleReauthenticatesTRENDnetRESTOnSessionExpiry(t *testing.T) {
 				t.Fatal(err)
 			}
 			device, prompt := c.device, c.prompt()
-			t.Setenv("SWITCHCTL_PASSWORD", "not-the-session-password")
+			t.Setenv("LANCONTROL_PASSWORD", "not-the-session-password")
 			err := c.execute(t.Context(), []string{"show", "visual"})
 			if tc.wantErr == "" {
-				if err != nil || strings.Count(out.String(), "╔") != 1 || !strings.Contains(out.String(), "▲ 02 ▲") {
+				if err != nil || strings.Count(out.String(), "╔") != 1 || !strings.Contains(out.String(), "02 ▲") {
 					t.Fatalf("visual after expiry: output %q, error %v", out.String(), err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {

@@ -1,6 +1,6 @@
-# switchctl
+# Lancontrol
 
-**One automation interface for smart and web-managed switches.**
+**One command for managed switches, access points, and devices that do both.**
 
 Enterprise platforms such as Cisco Catalyst typically offer extensive,
 documented CLIs and other automation interfaces. The more affordable
@@ -15,8 +15,8 @@ after enabling a poorly documented setting. In a mixed-brand network,
 the same routine change can mean maintaining several click-through
 runbooks and one-off scripts.
 
-**switchctl** — https://github.com/cavanaug/switchctl — was built for that
-gap. It talks to each supported switch through its native interface and
+**Lancontrol** — https://github.com/cavanaug/lancontrol — was built for that
+gap. It talks to supported switches and APs through their native interfaces and
 presents a consistent console and versioned JSON API. Start by reading
 inventory across brands. Where writes are qualified, preview VLAN or
 port changes before applying them, then verify them by reading the switch
@@ -27,13 +27,13 @@ rather than full coverage of any vendor's web interface.
 
 The project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-- **Operators:** [Connect and inspect](#quick-start), [stage and commit changes](#stage-and-commit-changes), or [inspect a saved backup](#inspect-a-saved-backup). Coming from IOS? See the [EOS CLI guide](docs/cli.md).
+- **Operators:** [Use the unified lanctl shell, running-config, and backup](docs/lanctl.md). Coming from IOS? See the [EOS CLI guide](docs/cli.md).
 - **Terraform and Ansible users:** [Check your device and the features you can automate](docs/supported-devices.md).
 - **Scripts, agents, and integrations:** [Automation API v1](docs/automation.md) covers requests, responses, capabilities, and dry runs.
 - **Driver contributors:** See the [device support wishlist](docs/candidate-devices.md) for research leads, then start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should follow [AGENTS.md](AGENTS.md) and the [driver development checklist](docs/driver-development.md).
-- **Standalone access points:** [wifictl](docs/wifictl/README.md) provides
-  a shell, stateless commands, and its own API for WLANs, radios, and RF observations.
-- **SNMP monitoring:** [switchctl-snmpd](docs/snmpd.md) exposes supported
+- **Standalone access points:** See the [wireless guide](docs/wireless/README.md)
+  for WLANs, radios, RF observations, and the wireless v1 data contract.
+- **SNMP monitoring:** [lanctl-snmpd](docs/snmpd.md) exposes supported
   switches as independent read-only SNMP endpoints.
 
 Switch drivers live in [`internal/drivers/switching/`](internal/drivers/switching/);
@@ -50,9 +50,9 @@ Choose the archive for your platform:
 
 | Platform | Archive |
 | --- | --- |
-| Linux x86-64 (amd64, glibc) | `switchctl-linux-amd64.tar.gz` |
-| Linux ARM64 (aarch64, glibc) | `switchctl-linux-arm64.tar.gz` |
-| macOS on Apple Silicon | `switchctl-darwin-arm64.tar.gz` |
+| Linux x86-64 (amd64, glibc) | `lanctl-linux-amd64.tar.gz` |
+| Linux ARM64 (aarch64, glibc) | `lanctl-linux-arm64.tar.gz` |
+| macOS on Apple Silicon | `lanctl-darwin-arm64.tar.gz` |
 
 Extract the archive and verify it from the extracted directory with
 `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
@@ -64,22 +64,23 @@ above. Run these commands from the directory containing `go.mod`:
 
 ```sh
 go test ./...
-go build -o switchctl ./cmd/switchctl
-./switchctl --help
+go build -o lanctl ./cmd/lanctl
+./lanctl --help
 ```
 
-Use `go install ./cmd/switchctl`, `go install ./cmd/wifictl`, or
-`go install ./cmd/switchctl-snmpd` to install a command from the checkout.
-To build all three at once, use `task build`;
+Use `go install ./cmd/lanctl` or `go install ./cmd/lanctl-snmpd` to install
+from the checkout. `lanctl` is the operator and automation command;
+`lanctl-snmpd` is the separate read-only monitoring service.
+To build both current commands at once, use `task build`;
 see the [developer task list](CONTRIBUTING.md#local-verification).
 
 On Windows amd64, build from the checkout in PowerShell:
 
 ```powershell
-go build -o switchctl.exe ./cmd/switchctl
-go build -o wifictl.exe ./cmd/wifictl
-.\switchctl.exe --version
-.\wifictl.exe --version
+go build -o lanctl.exe ./cmd/lanctl
+go build -o lanctl-snmpd.exe ./cmd/lanctl-snmpd
+.\lanctl.exe --version
+.\lanctl-snmpd.exe --version
 ```
 
 For live OpenWrt access, install the Windows OpenSSH Client and make sure
@@ -88,13 +89,14 @@ and require the OpenWrt host key to be trusted in `known_hosts`.
 For local JetStream replay, use a drive-qualified URL such as
 `jetstream-fixture:///C:/captures/sg2008`.
 
-Use `--version` to check the build. All three commands share one version:
+Use `--version` to check the build. Both commands share one version:
 release binaries report the release tag, and local builds append `+dev`.
 
-Run `./switchctl` (or `./switchctl shell`) to start the interactive shell,
-then enter `connect 192.0.2.10` at the prompt. The address is a
+Run `./lanctl` (or `./lanctl shell`) to start the interactive shell,
+then enter `connect 192.0.2.10` at the prompt. No device type is required.
+Use `?` to list the commands available on that connection. The address is a
 documentation placeholder; use the management address of a switch you
-administer. For a bare host, `switchctl` tries HTTPS first and retries over
+administer. For a bare host, Lancontrol tries HTTPS first and retries over
 HTTP if the TCP connection is refused, times out, or the endpoint responds
 in plain HTTP. To force the scheme, enter `connect https://192.0.2.10` or
 `connect http://192.0.2.10`.
@@ -114,7 +116,7 @@ The editor uses Emacs-style keys, including arrow-key history, by default.
 If `$EDITOR` names a Vim-family editor such as `nvim`, `vim`, or `vi`, it uses
 Vi keys: Esc enters Normal mode, `k` and `j` navigate history, and `i` returns
 to Insert mode for typing and Tab completion. Override detection with
-`switchctl shell --editing-mode vi` or `--editing-mode emacs`.
+`lanctl shell --editing-mode vi` or `--editing-mode emacs`.
 
 At the connected prompt:
 
@@ -150,7 +152,7 @@ Its [JSON API write path](docs/automation.md#netgear-vlan-and-interface-writes)
 supports VLANs and physical port settings. VLAN and PVID output can include
 the native `g1`–`g8` and `l1`–`l8` interfaces.
 
-All `switchctl` diagnostics use web management on this model. Replace any
+All Lancontrol diagnostics use web management on this model. Replace any
 existing `telnet://` targets with the switch's HTTP(S) management origin.
 Use the [JSON API over web management](docs/automation.md#netgear-cli-access-settings)
 to enable or disable the Telnet and SSH listeners on the qualified firmware.
@@ -170,9 +172,9 @@ For an offline host, provision that release asset and set `LIBSCRAPLI_PATH`
 to its absolute path. Windows runs `ssh.exe` directly.
 
 ```sh
-./switchctl connect ssh://root@192.0.2.30
-./switchctl command --host 192.0.2.30 show visual
-./switchctl api get /snapshot --host ssh://root@192.0.2.30/br-lan
+./lanctl connect ssh://root@192.0.2.30
+./lanctl command --host 192.0.2.30 show visual ports
+./lanctl api get /snapshot --host ssh://root@192.0.2.30/br-lan
 ```
 
 Choose a bridge by adding `/BRIDGE` to the target when multiple DSA bridges
@@ -183,14 +185,14 @@ release series and inventory limits.
 
 ## Run a stateless command
 
-`switchctl command` connects, runs a read command or a configuration session
+`lanctl command` connects, runs a read command or a configuration session
 block, and exits. Pass the block as one multiline argument and end it with
 `commit`. For example, list VLANs or preview a rename on a profile with VLAN
 write support:
 
 ```sh
-switchctl command --host 192.0.2.10 show vlan
-switchctl command --dry-run --host 192.0.2.10 'configure session lab
+lanctl command --host 192.0.2.10 show vlan
+lanctl command --dry-run --host 192.0.2.10 'configure session lab
 vlan 42
  name Lab
  exit
@@ -198,7 +200,7 @@ commit'
 ```
 
 A write command executes when `--dry-run` is omitted. Use
-`switchctl command --help` for syntax.
+`lanctl command --help` for syntax.
 
 ## Stage and commit changes
 
@@ -273,20 +275,20 @@ Export creates a private file in a directory that is not group- or
 world-writable and refuses to overwrite an existing path. Keep the backup
 file as-is for the device's native restore procedure. The TEG-3284WS
 exports the startup configuration from the slot used for the current boot.
-For portable inventory, use `switchctl api get /snapshot --host HOST`.
+For portable switch inventory, use `lanctl api get /snapshot --host HOST`.
 
 ## Automation API v1
 
-Use [`switchctl api`](docs/automation.md) for unattended reads and guarded
+Use [`lanctl api`](docs/lanctl.md#automation-contracts) for unattended reads and guarded
 writes on qualified profiles. Invoke the executable with a method and a
 resource path; it returns JSON on stdout. For password-authenticated targets,
-provide `SWITCHCTL_PASSWORD` in the process environment.
+provide `LANCONTROL_PASSWORD` in the process environment.
 
 ```sh
-switchctl api get /capabilities --host 192.0.2.10
-switchctl api get /vlans --host 192.0.2.10
-switchctl api patch /interfaces/g3 --host 192.0.2.10 -d '{"description":"Lab uplink"}' --dry-run
-switchctl api openapi > switchctl-openapi.json
+lanctl api get /capabilities --schema switch-v1 --host 192.0.2.10
+lanctl api get /vlans --host 192.0.2.10
+lanctl api patch /interfaces/g3 --host 192.0.2.10 -d '{"description":"Lab uplink"}' --dry-run
+lanctl api openapi --schema switch-v1 > lanctl-switch-openapi.json
 ```
 
 Use `--apply` in place of `--dry-run` to execute a reviewed change. The offline

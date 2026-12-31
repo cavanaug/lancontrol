@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/shellio"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func parseLLDPCommand(words []string) (switches.LLDPIntent, bool, error) {
@@ -43,7 +43,7 @@ func (c *console) configureLLDP(ctx context.Context, words []string) (bool, erro
 		return handled, err
 	}
 	if c.device.LLDPRead == nil || c.device.LLDPWrite == nil {
-		return true, c.unsupported("LLDP configuration")
+		return true, c.unsupported("Configure global LLDP settings")
 	}
 	if c.configMode != "" && c.configMode != "config" {
 		return true, errors.New("LLDP settings require global configuration mode")

@@ -17,8 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -40,6 +41,7 @@ var (
 )
 
 type device struct {
+	reads         readsnapshot.Cache
 	origin        *url.URL
 	client        *http.Client
 	mac           string
@@ -219,6 +221,7 @@ func (d *device) SystemInfo(ctx context.Context) (switches.SystemInfo, error) {
 
 func (d *device) Close() {
 	d.closeOnce.Do(func() {
+		defer d.reads.Invalidate()
 		defer d.client.CloseIdleConnections()
 		if d.authenticated {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -239,6 +242,13 @@ func (s responseStatus) Error() string {
 
 func (d *device) request(ctx context.Context, path string, form url.Values) ([]byte, error) {
 	return d.exchange(ctx, path, "/", nil, form)
+}
+
+// applyForm invalidates affected projections even when the native request
+// may have taken effect without acknowledgement. No tags means all groups.
+func (d *device) applyForm(ctx context.Context, path, referer string, query url.Values, tags ...string) ([]byte, error) {
+	defer d.reads.Invalidate(tags...)
+	return d.exchange(ctx, path, referer, query, nil)
 }
 
 func (d *device) exchange(ctx context.Context, path, referer string, query, form url.Values) ([]byte, error) {
@@ -263,7 +273,7 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 	if path == cableStartCGI || path == mirrorEnableCGI || path == mirrorSourceCGI {
 		client = webmgmt.SingleAttempt(client)
 	}
-	resp, err := client.Do(req)
+	resp, err := webmgmt.Do(client, req, requestDescription(req.URL.Path))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -288,4 +298,57 @@ func (d *device) exchange(ctx context.Context, path, referer string, query, form
 		return nil, fmt.Errorf("could not read complete TP-Link %s page", path)
 	}
 	return page, nil
+}
+
+func requestDescription(path string) string {
+	switch path {
+	case "/":
+		return "Probe TP-Link Easy Smart"
+	case loginPath:
+		return "Log in"
+	case logoutPath:
+		return "Log out"
+	case identityPath:
+		return "Identify device"
+	case portPath:
+		return "Read port status"
+	case vlanPath:
+		return "List VLANs"
+	case pvidPath:
+		return "Read PVIDs"
+	case managementIPv4View:
+		return "Read management IPv4"
+	case "/VlanMtuRpm.htm":
+		return "Read MTU VLAN"
+	case "/VlanPortBasicRpm.htm":
+		return "Read port VLANs"
+	case "/PortStatisticsRpm.htm":
+		return "Read port counters"
+	case "/IgmpSnoopingRpm.htm":
+		return "Read IGMP snooping"
+	case "/LoopPreventionRpm.htm":
+		return "Read loop detection"
+	case mirrorPath:
+		return "Read port mirroring"
+	case cablePage:
+		return "Read cable results"
+	case backupPagePath:
+		return "Prepare config backup"
+	case cableStartCGI:
+		return "Start cable test"
+	case "/ip_setting.cgi":
+		return "Apply management IPv4"
+	case "/port_setting.cgi":
+		return "Apply port config"
+	case "/qvlanSet.cgi":
+		return "Apply VLAN config"
+	case "/vlanPvidSet.cgi":
+		return "Apply PVIDs"
+	case "/loop_prevention_set.cgi":
+		return "Apply loop detection"
+	case mirrorEnableCGI, mirrorSourceCGI:
+		return "Apply port mirroring"
+	default:
+		return "Request Easy Smart route"
+	}
 }

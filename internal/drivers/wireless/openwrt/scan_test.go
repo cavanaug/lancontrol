@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type scanFixtureRunner struct {
@@ -41,13 +41,13 @@ func TestScanSelectedFrequenciesOnRadio0(t *testing.T) {
 		}
 	}
 	f.want = "iw dev ap-a scan freq 2437 passive"
-	f.response = "wifictl-scan-start 429.05\n"
+	f.response = "lanctl-scan-start 429.05\n"
 	scan, err := device.Scan(t.Context(), "radio0")
 	if err != nil || !reflect.DeepEqual(scan.RequestedMHz, []int{2437}) {
 		t.Fatalf("current channel: %+v, %v", scan, err)
 	}
 	f.want = "iw dev ap-a scan freq 2412 2462 passive"
-	f.response = `wifictl-scan-start 429.05
+	f.response = `lanctl-scan-start 429.05
 BSS 02:00:5e:10:20:28(on ap-a)
 	freq: 2462.0
 	last seen: 429.157s [boottime]
@@ -81,9 +81,9 @@ BSS 02:00:5e:10:20:31(on ap-a)
 	}
 }
 
-func (f *scanFixtureRunner) Read(ctx context.Context, label, command string) (string, error) {
+func (f *scanFixtureRunner) Command(ctx context.Context, label, command string) (string, error) {
 	if !strings.Contains(command, " scan freq ") {
-		return f.wirelessFixtureRunner.Read(ctx, label, command)
+		return f.wirelessFixtureRunner.Command(ctx, label, command)
 	}
 	if !strings.HasSuffix(command, f.want) {
 		f.t.Fatalf("unexpected scan scope: %q", command)
@@ -106,13 +106,13 @@ func TestExplicitScanUsesLiveCurrentChannel(t *testing.T) {
 	if _, err := device.Scan(t.Context(), "radio1"); err == nil || f.triggered {
 		t.Fatal("a PHY with a managed uplink reached the scan command")
 	}
-	_, ap, _ := strings.Cut(iwFixture, "\n\tInterface ap-b")
-	f.outputs["LC_ALL=C iw dev"] = "phy#2\n\tInterface ap-b" + strings.ReplaceAll(ap, "channel 36 (5180 MHz)", "channel 44 (5220 MHz)")
-	f.response = "wifictl-scan-start 429.05\nscan aborted!\n"
+	_, ap, _ := strings.Cut(iwFixture, "\n	Interface ap-b")
+	f.outputs["LC_ALL=C iw dev"] = "phy#2\n	Interface ap-b" + strings.ReplaceAll(ap, "channel 36 (5180 MHz)", "channel 44 (5220 MHz)")
+	f.response = "lanctl-scan-start 429.05\nscan aborted!\n"
 	if scan, err := device.Scan(t.Context(), "radio1"); err != nil || scan.Complete || len(scan.Neighbors) != 0 {
 		t.Fatalf("aborted scan = %+v, %v", scan, err)
 	}
-	f.response = strings.ReplaceAll(`wifictl-scan-start 429.05
+	f.response = strings.ReplaceAll(`lanctl-scan-start 429.05
 BSS 02:00:5e:10:20:28(on ap-b)
 	freq: 5180.0
 	last seen: 429.157s [boottime]
@@ -130,7 +130,7 @@ BSS 02:00:5e:10:20:30(on ap-b)
 		!reflect.DeepEqual(scan.ObservedMHz, []int{5220}) || len(scan.Neighbors) != 1 {
 		t.Fatalf("scan = %+v, %v", scan, err)
 	}
-	f.response = "wifictl-scan-start 429.05\n"
+	f.response = "lanctl-scan-start 429.05\n"
 	if scan, err := device.Scan(t.Context(), "radio1"); err != nil || !scan.Complete || len(scan.Neighbors) != 0 {
 		t.Fatalf("successful empty scan = %+v, %v", scan, err)
 	}

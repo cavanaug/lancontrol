@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const (
@@ -85,6 +85,8 @@ func (d *device) readPoETable(ctx context.Context) (poeTable, error) {
 		if err != nil {
 			return poeTable{}, fmt.Errorf("TRENDnet PoE port %d: %w", row.Port, err)
 		}
+		// The qualified board check requires every PoE port to support 802.3at.
+		port.Standard = switches.PoE8023at
 		table.ports[row.Port-1], table.priority[row.Port-1] = port, row.Priority
 	}
 	return table, nil

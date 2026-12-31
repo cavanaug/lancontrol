@@ -9,8 +9,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const loopProtectionBoot = "1.0.0.1"
@@ -111,7 +112,7 @@ func (d *device) readProtectedLoopState(ctx context.Context) (protectedLoopState
 	if !ok {
 		return protectedLoopState{}, fmt.Errorf("%w: NETGEAR management VLAN is missing", switches.ErrConflict)
 	}
-	ports, err := d.PortStatus(ctx)
+	ports, err := d.PortStatus(readsnapshot.Bypass(ctx))
 	if err != nil {
 		return protectedLoopState{}, err
 	}

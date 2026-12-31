@@ -3,7 +3,7 @@ package switchcli
 import (
 	"fmt"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func runningQoSConfigSource(s switches.Services) runningConfigRead {

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 // mutationDraft sends the same typed candidate to preview and apply. A

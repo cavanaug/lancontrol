@@ -42,11 +42,15 @@ type device struct {
 // document models both the split client config.yaml (with Inventory + Auth +
 // preferences) and the legacy single-file config.yaml (with Devices + SOPS).
 type document struct {
-	Inventory               string                 `yaml:"inventory"`
-	Devices                 map[string]device      `yaml:"devices"`
-	Auth                    map[string]authProfile `yaml:"auth"`
-	FirmwareBackupDirectory string                 `yaml:"firmware_backup_directory"`
-	SOPS                    map[string]yaml.Node   `yaml:"sops"`
+	Inventory               string                    `yaml:"inventory"`
+	Devices                 map[string]device         `yaml:"devices"`
+	Auth                    map[string]authProfile    `yaml:"auth"`
+	Secrets                 map[string]secretProvider `yaml:"-"` // Populated after validating the YAML keys.
+	BackupKeyAlias          string                    `yaml:"-"`
+	BackupKeys              map[string]secretProvider `yaml:"-"`                  // Legacy backup-only providers.
+	BackupKeyProfile        string                    `yaml:"backup_key_profile"` // Legacy selector.
+	FirmwareBackupDirectory string                    `yaml:"firmware_backup_directory"`
+	SOPS                    map[string]yaml.Node      `yaml:"sops"`
 }
 
 type source struct {
@@ -251,8 +255,8 @@ func defaultConfigDir() (string, error) {
 	return filepath.Join(dir, "lancontrol"), nil
 }
 
-func resolveConfigPath() (string, string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("LANCONTROL_CONFIG")); envPath != "" {
+func resolveConfigPath(envPath string) (string, string, error) {
+	if envPath != "" {
 		expanded := expandPath(envPath, "")
 		if !filepath.IsAbs(expanded) {
 			return "", "", errors.New("LANCONTROL_CONFIG must be an absolute path")
@@ -266,8 +270,22 @@ func resolveConfigPath() (string, string, error) {
 	return filepath.Join(dir, "config.yaml"), dir, nil
 }
 
-func load() (*source, error) {
-	cfgPath, cfgDir, err := resolveConfigPath()
+// WLANRegistryPath returns the reservation file beside the selected client
+// config. Every AP queried with that config uses the same registry.
+func WLANRegistryPath() (string, error) {
+	path, _, err := resolveConfigPath(strings.TrimSpace(os.Getenv("LANCONTROL_CONFIG")))
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		return "", errors.New("could not locate the lancontrol WLAN ID registry")
+	}
+	return path + ".wlan-ids.v1", nil
+}
+
+func loadClientConfig(requireExplicitConfig bool) (*source, error) {
+	envPath := strings.TrimSpace(os.Getenv("LANCONTROL_CONFIG"))
+	cfgPath, cfgDir, err := resolveConfigPath(envPath)
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +305,19 @@ func load() (*source, error) {
 			}
 			src.document = doc
 			src.data = rawCfg
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, os.ErrNotExist) || (requireExplicitConfig && envPath != "") {
 			return nil, errors.New("could not open lancontrol config.yaml")
 		}
 	}
+	return src, nil
+}
+
+func load() (*source, error) {
+	src, err := loadClientConfig(false)
+	if err != nil {
+		return nil, err
+	}
+	cfgDir := src.configDir
 
 	// Determine inventory path: LANCONTROL_INVENTORY > config.yaml inventory > sibling `inventory`.
 	invPath := ""
@@ -332,10 +359,17 @@ func load() (*source, error) {
 }
 
 func decodeConfigDocument(data []byte) (document, error) {
-	var doc document
+	var parsed struct {
+		document `yaml:",inline"`
+		// Untyped YAML keys let validation reject null and non-string names
+		// rather than allowing the decoder to discard or coerce them.
+		Secrets    map[any]secretProvider `yaml:"secrets"`
+		BackupKey  yaml.Node              `yaml:"backup_key"`
+		BackupKeys map[any]secretProvider `yaml:"backup_keys"`
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&doc); err != nil {
+	if err := decoder.Decode(&parsed); err != nil {
 		if errors.Is(err, io.EOF) {
 			return document{}, nil
 		}
@@ -345,6 +379,7 @@ func decodeConfigDocument(data []byte) (document, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return document{}, errConfig
 	}
+	doc := parsed.document
 	if path := doc.FirmwareBackupDirectory; path != "" &&
 		(!filepath.IsAbs(expandPath(path, "")) || strings.ContainsFunc(path, unicode.IsControl)) {
 		return document{}, errors.New("firmware_backup_directory in lancontrol config.yaml must be an absolute path without control characters")
@@ -357,6 +392,33 @@ func decodeConfigDocument(data []byte) (document, error) {
 			return document{}, err
 		}
 	}
+	if parsed.Secrets != nil || parsed.BackupKey.Kind != 0 {
+		if parsed.BackupKeys != nil || doc.BackupKeyProfile != "" {
+			return document{}, fmt.Errorf("%w: use secrets and backup_key or legacy backup_keys and backup_key_profile, not both", errConfig)
+		}
+		secrets, err := decodeSecretProviders(parsed.Secrets, "secrets")
+		if err != nil {
+			return document{}, err
+		}
+		doc.Secrets = secrets
+		if node := parsed.BackupKey; node.Kind != 0 {
+			if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" || !aliasName.MatchString(node.Value) {
+				return document{}, fmt.Errorf("%w: backup_key must be a secret alias", errConfig)
+			}
+			if _, ok := secrets[node.Value]; !ok {
+				return document{}, fmt.Errorf("%w: backup_key must name an alias under secrets", errConfig)
+			}
+			doc.BackupKeyAlias = node.Value
+		}
+	}
+	profiles, err := decodeSecretProviders(parsed.BackupKeys, "backup_keys")
+	if err != nil {
+		return document{}, err
+	}
+	if _, ok := profiles[doc.BackupKeyProfile]; !ok && doc.BackupKeyProfile != "" {
+		return document{}, fmt.Errorf("%w: backup_key_profile must name a configured backup_keys profile", errConfig)
+	}
+	doc.BackupKeys = profiles
 	if doc.Devices != nil {
 		for name, row := range doc.Devices {
 			if !aliasName.MatchString(name) || !validHost(row.Host) || strings.ContainsFunc(row.Username, unsafeCharacter) ||

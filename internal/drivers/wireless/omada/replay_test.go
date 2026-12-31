@@ -9,10 +9,48 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 const fixtureDir = "testdata/eap773-v2"
+
+func TestReplayReadResultsCannotModifyTheLoadedCapture(t *testing.T) {
+	dir := copyFixture(t, "", "")
+	backend, err := OpenReplay(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	// Re-reading a replay uses the loaded capture, not mutable files.
+	for _, sample := range []string{wlanSample, radioSample} {
+		if err := os.Remove(filepath.Join(dir, sample)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wlan := backend.(wireless.WLANReader)
+	radio := backend.(wireless.RadioReader)
+	first, err := wlan.WLANs(t.Context())
+	if err != nil || len(first) == 0 || len(first[0].Bands) == 0 || len(first[0].Instances) == 0 {
+		t.Fatalf("missing WLAN sample: %v", err)
+	}
+	band, id := first[0].Bands[0], first[0].Instances[0].RadioID
+	first[0].Bands[0], first[0].Instances[0].RadioID = "", "changed"
+	second, err := wlan.WLANs(readsnapshot.Refresh(t.Context()))
+	if err != nil || second[0].Bands[0] != band || second[0].Instances[0].RadioID != id {
+		t.Fatal("WLAN caller modified the loaded sample")
+	}
+	radios, err := radio.Radios(t.Context())
+	if err != nil || len(radios) != 1 || radios[0].Channel == nil {
+		t.Fatalf("missing radio sample: %v", err)
+	}
+	channel := *radios[0].Channel
+	*radios[0].Channel = 0
+	radios, err = radio.Radios(readsnapshot.Refresh(t.Context()))
+	if err != nil || *radios[0].Channel != channel {
+		t.Fatal("radio caller modified the loaded sample")
+	}
+}
 
 func TestOpenReplayEAP773V2(t *testing.T) {
 	backend, err := OpenReplay(fixtureDir)

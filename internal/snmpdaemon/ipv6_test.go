@@ -7,8 +7,8 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 
-	"github.com/cavanaug/switchctl/internal/snmpadapter"
-	"github.com/cavanaug/switchctl/internal/snmpadapter/config"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter"
+	"github.com/cavanaug/lancontrol/internal/snmpadapter/config"
 )
 
 func TestIPv6LoopbackUDPWireV2cAndV3(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	model "github.com/cavanaug/switchctl/internal/switches"
+	model "github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestDeviceMarksDraftQualificationInJSON(t *testing.T) {

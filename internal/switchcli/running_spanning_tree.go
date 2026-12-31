@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func runningSpanningTreeConfigSources(s switches.Services) []runningConfigRead {
@@ -59,7 +59,7 @@ func (c *configurationView) addRunningSpanningTreeBridge(cfg switches.RSTPConfig
 		c.globals = append(c.globals, fmt.Sprintf("spanning-tree bpdu tx hold-count %d", cfg.TransmitHoldCount))
 	}
 	if cfg.HelloTimeSeconds > 0 {
-		c.globals = append(c.globals, "! Spanning-tree hello time is omitted (switchctl takes seconds; EOS takes milliseconds); see show spanning-tree configuration.")
+		c.globals = append(c.globals, "! Spanning-tree hello time is omitted (lanctl takes seconds; EOS takes milliseconds); see show spanning-tree configuration.")
 	}
 }
 

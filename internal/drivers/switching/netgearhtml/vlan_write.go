@@ -11,7 +11,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 const maxVLANs = 256
@@ -119,7 +119,7 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 	if membershipChanged && old.Name == desired.Name && action == "update" {
 		return d.mutateMembership(ctx, membership, apply, nil)
 	}
-	step := xuiStep{path: vlanConfigPath, after: after, form: vlanConfigurationForm(action, old, desired, before.vlans)}
+	step := xuiStep{path: vlanConfigPath, item: "VLAN config", after: after, form: vlanConfigurationForm(action, old, desired, before.vlans)}
 	if membershipChanged {
 		// The membership form for a newly created VLAN is only available
 		// after Add. Check the selector shape and port dependencies first.
@@ -128,7 +128,7 @@ func (d *device) mutateVLAN(ctx context.Context, action string, intent switches.
 				return switches.Result{}, err
 			}
 			if hasLogicalMemberChange(affected) {
-				step.lags, err = d.LinkAggregation(ctx)
+				step.lags, err = d.liveLAGGroups(ctx)
 				if err != nil {
 					return switches.Result{}, err
 				}

@@ -1,12 +1,12 @@
 # Automation API change-set session
 
-**switchctl** — https://github.com/cavanaug/switchctl
+**lanctl** — https://github.com/cavanaug/lancontrol
 
 ## Purpose
 
 Stage changes to multiple resources on one managed device and commit them
 with one request. Callers can optionally preview their combined effect. For example,
-create a VLAN, add its port membership, and assign a PVID in one session. The
+create a VLAN and set its tagged port membership in one session. The
 current API writes one resource per invocation, and the shell holds one
 resource draft per configuration session.
 
@@ -16,23 +16,22 @@ persistent session store is required. Keep the existing one-shot
 method/path interface. A future change-set file or shell integration can
 reuse the same typed planner and commit implementation.
 
-## Consistency across the two CLIs
+## Consistency across the two contracts
 
-Both binaries use `api session`, the same input framing, and the same
+Both contracts use `lanctl api session`, the same input framing, and the same
 `stage`, `unstage`, `preview`, `commit`, and `exit` operations and outcomes.
 Both expose the transport and message schemas via `api openapi`. Share
 framing and draft lifecycle code, and supply a product-specific typed
-resource parser and backend. Each session targets a switch or an AP, not
-both; there is no cross-device commit.
+resource parser and backend. Each session targets one endpoint using one schema; there is no
+cross-domain or cross-device commit.
 
 Switch operations use VLAN and interface paths. Wireless session operations
 use `POST /wlans`, `PATCH` or `DELETE /wlans/{ssid}`,
 `PATCH /wlans/{ssid}/credentials`, and `PATCH /radios/{id}`, with resource
 IDs percent-encoded as single path segments. Route fields and bodies map
 to the existing typed wireless mutations. Active scans are outside the
-configuration draft. Keep the existing one-shot command forms working;
-wireless's older resource/`-X`/`--input` invocation is not the new session
-protocol.
+configuration draft. Keep the method-first one-shot interface separate
+from the session protocol.
 
 Apply each device class's existing authentication and exact-profile
 write gates. An OpenWrt AP commit may include native persistence and a
@@ -44,23 +43,23 @@ results. The read-only Omada replay stays read-only.
 ## Invocation and protocol
 
 ```text
-switchctl api session --host HOST [--username USER] [--allow-http] [--verified-only]
-wifictl api session --host HOST [--username USER]
+lanctl api session --schema switch-v1 --host HOST [--username USER] [--allow-http] [--verified-only]
+lanctl api session --schema wireless-v1 --host HOST [--username USER]
 ```
 
 The target and credentials are fixed for the lifetime of the process.
-Connection options follow `session`; use the existing API credential
+Connection options follow `session --schema SCHEMA`; use the existing API credential
 sources. Requests are processed serially. Send one UTF-8 JSON object per
 line and read one JSON response before sending the next. Reserve stdout
-for responses and stderr for diagnostics. `switchctl api openapi` should
+for responses and stderr for diagnostics. `lanctl api openapi` should
 describe the session message schemas and process lifecycle with a
 transport extension; session commands are not resource paths.
 
 Example input, one request at a time:
 
 ```jsonl
-{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":10,"name":"MGMT","untagged_ports":["5"]}}
-{"op":"stage","method":"patch","path":"/interfaces/5","body":{"pvid":10}}
+{"op":"stage","method":"post","path":"/vlans","body":{"vlan_id":10,"name":"MGMT"}}
+{"op":"stage","method":"patch","path":"/vlans/10","body":{"tagged_ports":["5"]}}
 {"op":"commit"}
 {"op":"exit"}
 ```

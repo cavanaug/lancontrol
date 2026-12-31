@@ -22,8 +22,9 @@ import (
 
 	"github.com/gofrs/flock"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -35,6 +36,7 @@ const (
 
 type device struct {
 	mu            sync.RWMutex
+	snapshots     readsnapshot.Cache
 	profile       profile
 	boot          string
 	mac           string
@@ -258,6 +260,7 @@ func (d *device) ManagementWeb(ctx context.Context) (switches.ManagementWeb, err
 
 func (d *device) Close() {
 	d.closeOnce.Do(func() {
+		d.snapshots.Invalidate()
 		defer d.client.CloseIdleConnections()
 		d.mu.Lock()
 		tok := d.token
@@ -288,7 +291,7 @@ func (d *device) postLogoutToken(ctx context.Context, tok string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	req.Header.Set("Authorization", tok)
-	resp, err := webmgmt.SingleAttempt(d.client).Do(req)
+	resp, err := webmgmt.Do(webmgmt.SingleAttempt(d.client), req, "Log out")
 	if err != nil {
 		return err
 	}
@@ -319,6 +322,7 @@ func (d *device) RenewSession(ctx context.Context, credentials switches.Credenti
 	d.token, fresh.token = fresh.token, ""
 	fresh.authenticated = false
 	d.authenticated = true
+	d.snapshots.Invalidate()
 	return nil
 }
 
@@ -431,6 +435,11 @@ func (d *device) getJSON(ctx context.Context, cmd string, params url.Values, out
 }
 
 func (d *device) postJSON(ctx context.Context, cmd string, body any, out any, withAuth bool) error {
+	if withAuth {
+		// Native writes share this boundary. Invalidate even when the
+		// acknowledgement is lost or the returned status is an error.
+		defer d.snapshots.Invalidate()
+	}
 	raw, err := d.do(ctx, http.MethodPost, setCGIPath, url.Values{"cmd": {cmd}}, body, withAuth)
 	if err != nil {
 		return err
@@ -499,7 +508,7 @@ func (d *device) do(ctx context.Context, method, path string, query url.Values, 
 	if method == http.MethodPost {
 		client = webmgmt.SingleAttempt(client)
 	}
-	resp, err := client.Do(req)
+	resp, err := webmgmt.Do(client, req, commandDescription(query.Get("cmd"), body))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

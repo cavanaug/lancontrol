@@ -1,0 +1,22 @@
+[Unit]
+Description=Lancontrol SNMP proxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=lanctl-snmpd
+Group=lanctl-snmpd
+StateDirectory=lanctl-snmpd
+StateDirectoryMode=0700
+EnvironmentFile=/etc/lanctl-snmpd/snmpd.env
+ExecStartPre=/usr/local/bin/lanctl-snmpd --config /etc/lanctl-snmpd/snmpd.json --check-config
+ExecStart=/usr/local/bin/lanctl-snmpd --config /etc/lanctl-snmpd/snmpd.json
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

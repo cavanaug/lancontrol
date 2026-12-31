@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/changeset"
-	"github.com/cavanaug/switchctl/internal/firmware"
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/changeset"
+	"github.com/cavanaug/lancontrol/internal/firmware"
+	"github.com/cavanaug/lancontrol/internal/readsnapshot"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 func TestStockBridgeReadsReportKernelStateWithoutAdvertisingWrites(t *testing.T) {
@@ -22,13 +24,13 @@ func TestStockBridgeReadsReportKernelStateWithoutAdvertisingWrites(t *testing.T)
 	const fixture = `#!/bin/sh
 for remote; do :; done
 case "$remote" in
-  *wifictl-ready-*)
+  *lanctl-ready-*)
     [ -n "$FIXTURE_SYSLOG_STATE" ] || exit 1
-    ready=${remote#*wifictl-ready-}
+    ready=${remote#*lanctl-ready-}
     ready=${ready%%\'*}
-    printf 'wifictl-ready-%s %s\n' "$ready" "${FIXTURE_SYSLOG_EXEC_BOOT:-12345678-1234-4321-abcd-0123456789ab}"
+    printf 'lanctl-ready-%s %s\n' "$ready" "${FIXTURE_SYSLOG_EXEC_BOOT:-12345678-1234-4321-abcd-0123456789ab}"
     IFS= read -r callback || exit 1
-    frame=${callback#*wifictl-result-}
+    frame=${callback#*lanctl-result-}
     frame=${frame%%\'*}
     action= host=
     while IFS= read -r line; do
@@ -56,7 +58,7 @@ case "$remote" in
             delete) rm "$FIXTURE_SYSLOG_STATE";;
             *) exit 1;;
           esac
-          printf 'wifictl-result-%s committed\n' "$frame"
+          printf 'lanctl-result-%s committed\n' "$frame"
           IFS= read -r result || :
           exit 0;;
       esac
@@ -66,7 +68,7 @@ esac
 printf 'root@fixture:~# '
 while IFS= read -r input; do
   if [ -z "$input" ]; then printf '\nroot@fixture:~# '; continue; fi
-  while [ "${input#*switchctl-end:}" = "$input" ]; do
+  while [ "${input#*lanctl-end:}" = "$input" ]; do
     IFS= read -r more || exit 1
     [ "${#more}" -le 511 ] || exit 1
     input="$input $more"
@@ -128,7 +130,10 @@ ${FIXTURE_SYSTEM_INFO:-"{\"uptime\":321,\"load\":[1234,5678,9012],\"memory\":{\"
       data='lan1 1 19 4294967298 35 8 0 4
 lan2 0 0 0 0 0 - 0';;
     *'brport/isolated'*'/flags"'*)
-      data="lan1 br-lan 0 - - 0 ${FIXTURE_NETDEV_FLAGS:-0x1003}
+      [ -z "$FIXTURE_DSA_TRACE" ] || printf 'topology\n' >> "$FIXTURE_DSA_TRACE"
+      flags=${FIXTURE_NETDEV_FLAGS:-0x1003}
+      if [ -n "$FIXTURE_DSA_FLAGS" ]; then flags=$(cat "$FIXTURE_DSA_FLAGS"); fi
+      data="lan1 br-lan 0 - - 0 $flags
 lan2 br-lan - - - 1 0x1002
 lan3 br-lan 0 - - 0 -
 lan4 br-lan 0 - - 0 0x1003
@@ -140,6 +145,7 @@ lan3 br-lan 0 - -
 lan4 br-lan 0 - -
 lan5 br-lan 0 - -';;
     *'uci -q -X show network'*)
+      [ -z "$FIXTURE_DSA_TRACE" ] || printf 'uci\n' >> "$FIXTURE_DSA_TRACE"
       data="network.lab=bridge-vlan
 network.lab.device='br-lan'
 network.lab.vlan='42'
@@ -161,12 +167,13 @@ network.lab.ports='lan1:u*' 'lan2:t'";;
     *'RTM_GETNEIGH'*)
       data='[{"dev":"lan1","master":"br-lan","lladdr":"02:00:00:00:00:01","vlan":42,"state":2}]';;
     *'RTM_GETLINK'*)
+      [ -z "$FIXTURE_DSA_TRACE" ] || printf 'kernel\n' >> "$FIXTURE_DSA_TRACE"
       data='[["br-lan",[[42,0,null]]],["lan1",[[42,6,null]]],["lan2",[[42,0,null]]],["lan3",[]],["lan4",[]],["lan5",[]]]';;
     *) exit 1;;
   esac
-  tag=${input##*switchctl-end:}
+  tag=${input##*lanctl-end:}
   tag=${tag%%\%s*}
-  printf '\nswitchctl-begin%s\n%s\nswitchctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
+  printf '\nlanctl-begin%s\n%s\nlanctl-end:%s0\nroot@fixture:~# ' "${tag%:}" "$data" "$tag"
 done`
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(fixture+"\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -203,6 +210,79 @@ done`
 			status[2].Admin != "" || status[2].Enabled != nil {
 			t.Fatalf("unexpected port status: %+v", status)
 		}
+	})
+	t.Run("inventory readers share one immutable DSA sample per operation", func(t *testing.T) {
+		dir := t.TempDir()
+		trace, flags := filepath.Join(dir, "trace"), filepath.Join(dir, "flags")
+		t.Setenv("FIXTURE_DSA_TRACE", trace)
+		t.Setenv("FIXTURE_DSA_FLAGS", flags)
+		setFlags := func(value string) {
+			t.Helper()
+			if err := os.WriteFile(flags, []byte(value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertSamples := func(count int) {
+			t.Helper()
+			data, err := os.ReadFile(trace)
+			if err != nil || string(data) != strings.Repeat("topology\nuci\nkernel\n", count) {
+				t.Fatalf("DSA trace = %q, %v; want %d complete samples", data, err, count)
+			}
+		}
+		setFlags("0x1003")
+		conn := connect(t)
+		assertSamples(1) // Authentication/qualification is a separate sample.
+		ctx := readsnapshot.Scope(t.Context())
+		inv, err := conn.Inventory.Inventory(ctx)
+		if err != nil || *inv.Interfaces[0].PVID != 42 || !*inv.Interfaces[0].Enabled ||
+			*inv.Interfaces[0].Isolated || *inv.Interfaces[0].LinkUp {
+			t.Fatalf("initial inventory = %+v, %v", inv, err)
+		}
+		inv.VLANs[0].Tagged[0] = "other"
+		inv.VLANs[0].Untagged[0] = "other"
+		*inv.Interfaces[0].PVID = 99
+		*inv.Interfaces[0].Isolated = true
+		*inv.Interfaces[0].Enabled = false
+		*inv.Interfaces[0].LinkUp = true
+		setFlags("0x1002")
+		vlans, err := conn.VLAN.VLANs(ctx)
+		if err != nil || vlans[0].Tagged[0] != "lan2" || vlans[0].Untagged[0] != "lan1" {
+			t.Fatalf("VLANs = %+v, %v", vlans, err)
+		}
+		vlans[0].Tagged[0] = "other"
+		ports, err := conn.PortVLAN.PortVLANs(ctx)
+		if err != nil || ports[0].PVID != 42 || *ports[0].Isolated {
+			t.Fatalf("PVIDs = %+v, %v", ports, err)
+		}
+		*ports[0].Isolated = true
+		status, err := conn.Status.PortStatus(ctx)
+		if err != nil || status[0].Enabled == nil || !*status[0].Enabled || *status[0].LinkUp {
+			t.Fatalf("same-operation port status = %+v, %v; want original admin-up port", status, err)
+		}
+		*status[0].Enabled = false
+		*status[0].LinkUp = true
+		inv, err = conn.Inventory.Inventory(ctx)
+		if err != nil || !*inv.Interfaces[0].Enabled || *inv.Interfaces[0].LinkUp || *inv.Interfaces[0].Isolated || inv.VLANs[0].Tagged[0] != "lan2" {
+			t.Fatalf("caller mutated snapshot: %+v, %v", inv, err)
+		}
+		assertSamples(2)
+		ctx = readsnapshot.Scope(ctx)
+		status, err = conn.Status.PortStatus(ctx)
+		if err != nil || status[0].Enabled == nil || *status[0].Enabled {
+			t.Fatalf("next operation port status = %+v, %v; want new admin-down port", status, err)
+		}
+		assertSamples(3)
+		conn.Close()
+		if _, err := conn.Status.PortStatus(ctx); err == nil {
+			t.Fatal("closed device returned cached status")
+		}
+		setFlags("0x1003")
+		reconnected := connect(t)
+		status, err = reconnected.Status.PortStatus(ctx)
+		if err != nil || status[0].Enabled == nil || !*status[0].Enabled {
+			t.Fatalf("reconnected port status = %+v, %v; want fresh admin-up port", status, err)
+		}
+		assertSamples(5) // New qualification and first read, even with the old scope.
 	})
 	t.Run("malformed netdevice flags fail inventory", func(t *testing.T) {
 		t.Setenv("FIXTURE_NETDEV_FLAGS", "0xinvalid")
@@ -314,10 +394,22 @@ done`
 			t.Fatalf("no-op apply = %+v, %v", result, err)
 		}
 		t.Setenv("FIXTURE_SYSLOG_STUCK", "1")
+		trace := filepath.Join(t.TempDir(), "topology-reads")
+		t.Setenv("FIXTURE_DSA_TRACE", trace)
 		conn = connect(t)
+		ctx := readsnapshot.Scope(t.Context())
+		if _, err := conn.Inventory.Inventory(ctx); err != nil {
+			t.Fatal(err)
+		}
 		request.Action = "delete"
-		if _, err := conn.Mutate(t.Context(), request, true); !errors.Is(err, switches.ErrApplyUncertain) {
+		if _, err := conn.Mutate(ctx, request, true); !errors.Is(err, switches.ErrApplyUncertain) {
 			t.Fatalf("delete with remaining log service: %v", err)
+		}
+		if _, err := conn.Status.PortStatus(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(trace); err != nil || string(data) != strings.Repeat("topology\nuci\nkernel\n", 3) {
+			t.Fatalf("DSA trace = %q, %v; want qualification, pre-write, and post-attempt samples", data, err)
 		}
 		config, err := conn.SyslogRead.Syslog(t.Context())
 		if err != nil || len(config.Destinations) != 0 {
@@ -576,8 +668,11 @@ done`
 			t.Fatal(err)
 		}
 		if status.Version != "stp" || status.RootPort != "lan1" || status.Hello != "2.25" ||
-			status.MaxAge != "20" || status.Forward != "15" {
+			status.MaxAge != "20" || status.Forward != "15" || len(status.Ports) != 1 {
 			t.Fatalf("unexpected kernel STP status: %+v", status)
+		}
+		if port := status.Ports[0]; port.RoleKind != switches.STPPortRoleRoot || port.StateKind != switches.STPPortStateForwarding {
+			t.Errorf("expected typed root forwarding on lan1: %+v", port)
 		}
 		t.Setenv("FIXTURE_STP_MODE", "2")
 		status, err = connect(t).STP.SpanningTree(t.Context())

@@ -7,9 +7,9 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/apisession"
-	"github.com/cavanaug/switchctl/internal/wireless"
-	wifischema "github.com/cavanaug/switchctl/schemas/wifictl/v1"
+	"github.com/cavanaug/lancontrol/internal/apisession"
+	"github.com/cavanaug/lancontrol/internal/wireless"
+	wifischema "github.com/cavanaug/lancontrol/schemas/wireless/v1"
 )
 
 func writeOpenAPI(out io.Writer) error {
@@ -19,8 +19,7 @@ func writeOpenAPI(out io.Writer) error {
 		ExternalDocs map[string]any `json:"externalDocs"`
 		Components   map[string]any `json:"components"`
 		Paths        map[string]any `json:"paths"`
-		CLI          map[string]any `json:"x-cli"`
-		Transport    map[string]any `json:"x-switchctl-transport"`
+		Transport    map[string]any `json:"x-lanctl-transport"`
 	}
 	source, err := wifischema.Files.ReadFile("openapi.json")
 	if err != nil {
@@ -44,16 +43,18 @@ func writeOpenAPI(out io.Writer) error {
 		inlineReferences(schema, name)
 		schemas[name] = schema
 	}
-	document.ExternalDocs["url"] = "https://github.com/cavanaug/switchctl/blob/main/docs/wifictl/api-v1.md"
+	document.ExternalDocs["url"] = "https://github.com/cavanaug/lancontrol/blob/main/docs/wireless/api-v1.md"
 	defs := schemas["mutationDocument"].(map[string]any)["$defs"].(map[string]any)
 	document.Paths = make(map[string]any)
-	legacy := document.CLI["operations"].(map[string]any)
-	for _, name := range []string{"device", "capabilities", "wlans", "radios", "clients", "neighbors", "survey", "rf", "regulatory", "scan"} {
+	for name, data := range map[string]string{
+		"device": "Device", "capabilities": "Capabilities", "wlans": "WLANs", "radios": "Radios",
+		"clients": "Clients", "neighbors": "Scan", "survey": "Survey", "rf": "RFReport",
+		"regulatory": "Regulatory", "scan": "Scan",
+	} {
 		method := "GET"
 		if name == "scan" {
 			method = "POST"
 		}
-		data := legacy[name].(map[string]any)["data"].(string)
 		addWirelessOpenAPIPath(document.Paths, method, "/"+name, name, data, "", nil)
 	}
 	var routes []apisession.Route

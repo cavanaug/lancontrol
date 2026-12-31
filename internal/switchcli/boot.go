@@ -7,7 +7,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/shellio"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func parseBootCommand(words []string) (switches.Mutation, error) {
@@ -41,6 +42,9 @@ func parseBootCommand(words []string) (switches.Mutation, error) {
 }
 
 func (c *console) configureBoot(ctx context.Context, words []string) error {
+	if err := shellio.CheckApply(ctx); err != nil {
+		return err
+	}
 	if !c.liveConfig || c.configMode != "" {
 		return errors.New("boot selection requires global configure terminal mode")
 	}

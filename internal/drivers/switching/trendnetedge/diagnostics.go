@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
@@ -83,7 +83,9 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 	}
 	status.Ports = make([]switches.STPPort, len(table))
 	for i, row := range table {
-		status.Ports[i] = switches.STPPort{Port: strconv.Itoa(i + 1), State: states[*row[1]]}
+		status.Ports[i] = switches.STPPort{
+			Port: strconv.Itoa(i + 1), State: states[*row[1]],
+		}.WithTopologyKinds(status.Version)
 	}
 	return status, nil
 }

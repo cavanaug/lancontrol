@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 // VLANIntent omits membership sets with nil pointers. A pointer to an empty
@@ -315,7 +315,7 @@ func (c *Client) ChangeInterface(ctx context.Context, in InterfaceIntent, apply 
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.rpc(ctx, "BatchPost", []any{row}, nil); err != nil {
+			if err := s.rpc(ctx, "Apply port VLAN policy", "BatchPost", []any{row}, nil); err != nil {
 				return attempted(err)
 			}
 			current.PVID = desired.PVID
@@ -365,7 +365,7 @@ func (s *session) physicalFields(ctx context.Context, current, desired Interface
 		Media string          `json:"phyInfMediaType"`
 		Link  json.RawMessage `json:"phyInfLinkStatus"`
 	}
-	if err := s.fields(ctx, "/iss/specific/phyInfEntry.js", &rows); err != nil {
+	if err := s.fields(ctx, "Read physical ports", "/iss/specific/phyInfEntry.js", &rows); err != nil {
 		return nil, err
 	}
 	fields := map[string]string{"phyInfIndex": strconv.Itoa(current.Port)}
@@ -407,7 +407,7 @@ func (s *session) action(ctx context.Context, name string, fields map[string]str
 	if array {
 		params = []any{fields}
 	}
-	if err := s.rpc(ctx, "BatchPost", params, nil, timeout...); err != nil {
+	if err := s.rpc(ctx, actionDescription(name), "BatchPost", params, nil, timeout...); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
@@ -452,7 +452,7 @@ func (s *session) qualifyWebUI(ctx context.Context) error {
 }
 
 func (s *session) webUIPage(ctx context.Context) ([]byte, error) {
-	page, err := s.client.request(ctx, "/main.html", "", "")
+	page, err := s.client.request(ctx, "Read web capabilities", "/main.html", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +568,7 @@ func (s *session) startupBackup(ctx context.Context) ([]byte, error) {
 	}
 	// issN.conf is binary; validate the model marker and checksum without
 	// persisting or exposing any of its contents.
-	image, err := s.client.request(ctx, fmt.Sprintf("/iss%d.conf", config.Slot), url.Values{"Gambit": {s.token}}.Encode(), "")
+	image, err := s.client.request(ctx, "Verify startup config", fmt.Sprintf("/iss%d.conf", config.Slot), url.Values{"Gambit": {s.token}}.Encode(), "")
 	if err != nil {
 		return nil, err
 	}

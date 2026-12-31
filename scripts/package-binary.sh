@@ -2,23 +2,23 @@
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )); then
-  printf 'Usage: %s BINARY ARCHIVE [switchctl|wifictl|switchctl-snmpd]\n' "$0" >&2
+  printf 'Usage: %s BINARY ARCHIVE [lanctl|lanctl-snmpd]\n' "$0" >&2
   exit 1
 fi
 
 binary=$1
 archive=$2
-name=${3-switchctl}
+name=${3-${binary##*/}}
 case "$name" in
-  switchctl|wifictl|switchctl-snmpd) ;;
+  lanctl|lanctl-snmpd) ;;
   *)
-    printf 'Invalid executable name: %s (expected switchctl, wifictl, or switchctl-snmpd)\n' "$name" >&2
+    printf 'Invalid executable name: %s (expected lanctl or lanctl-snmpd)\n' "$name" >&2
     exit 1
     ;;
 esac
 
 snmpd_license=third_party/gosnmpserver/LICENSE
-if [[ $name == switchctl-snmpd && ! -s $snmpd_license ]]; then
+if [[ $name == lanctl-snmpd && ! -s $snmpd_license ]]; then
   printf 'Missing GoSNMPServer license: %s\n' "$snmpd_license" >&2
   exit 1
 fi
@@ -29,11 +29,7 @@ trap 'rm -rf -- "$work"' EXIT
 cp "$binary" "$work/$name"
 cp LICENSE "$work/"
 files=("$name" LICENSE THIRD-PARTY-NOTICES.txt)
-if [[ $name == switchctl ]]; then
-  "$work/$name" api openapi > "$work/switchctl-openapi.json"
-  files+=(switchctl-openapi.json)
-fi
-if [[ $name == switchctl-snmpd ]]; then
+if [[ $name == lanctl-snmpd ]]; then
   mkdir -p "$work/third_party/gosnmpserver"
   cp "$snmpd_license" "$work/$snmpd_license"
 fi
@@ -43,7 +39,7 @@ go mod vendor -o "$work/vendor"
   {
     find vendor -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' \
       -o -iname 'notice*' -o -iname 'patents*' \) -print
-    if [[ $name == switchctl-snmpd ]]; then
+    if [[ $name == lanctl-snmpd ]]; then
       printf '%s\n' "$snmpd_license"
     fi
   } |

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/wireless"
+	"github.com/cavanaug/lancontrol/internal/wireless"
 )
 
 type vlanAttachment struct {
@@ -87,9 +87,9 @@ func (d *Device) resolveWLANAttachment(ctx context.Context, network map[string]m
 	if err != nil {
 		return vlanAttachment{}, err
 	}
-	live, err := d.session.Read(ctx, "WLAN mutation attachment", attachment.runtimeCommand())
+	live, err := d.session.Command(ctx, "Read WLAN attachment", attachment.runtimeCommand())
 	if err != nil {
-		return vlanAttachment{}, wireless.Unavailable("could not read OpenWrt VLAN attachment status")
+		return vlanAttachment{}, wireless.OperationFailed("could not read OpenWrt VLAN attachment status")
 	}
 	var status struct {
 		Up       *bool  `json:"up"`
@@ -104,9 +104,9 @@ func (d *Device) resolveWLANAttachment(ctx context.Context, network map[string]m
 		status.Proto != attachment.proto || status.Device != attachment.device || status.L3Device != attachment.device {
 		return vlanAttachment{}, wlanConflict("the requested logical network is not running on the expected bridge VLAN device")
 	}
-	kernel, err := d.session.Read(ctx, "WLAN mutation bridge VLANs", attachment.kernelCommand())
+	kernel, err := d.session.Command(ctx, "Read bridge VLANs", attachment.kernelCommand())
 	if err != nil {
-		return vlanAttachment{}, wireless.Unavailable("could not read the VLAN-filtering bridge from the OpenWrt kernel")
+		return vlanAttachment{}, wireless.OperationFailed("could not read the VLAN-filtering bridge from the OpenWrt kernel")
 	}
 	if !kernelBridgePortsMatch(kernel, attachment, ports) {
 		return vlanAttachment{}, wlanConflict("OpenWrt bridge and wired port membership do not match the existing VLAN")
@@ -235,10 +235,10 @@ const wlanKernelVLANProbe = `read_bridge_vlan() (
    $1 == dev { seen++; if (NF == 3 && $2 == vid && $3 == lower) matched++; }
    END { exit !(seen == 1 && matched == 1); }
  ' /proc/net/vlan/config 2>/dev/null &&
- WIFICTL_BRIDGE="$bridge" ucode -e '
+ LANCTL_BRIDGE="$bridge" ucode -e '
    import * as r from "rtnl";
    import { stat } from "fs";
-   let bridge = getenv("WIFICTL_BRIDGE");
+   let bridge = getenv("LANCTL_BRIDGE");
    let rows = r.request(r.const.RTM_GETLINK, r.const.NLM_F_DUMP,
      { family: r.const.AF_BRIDGE, ext_mask: 2 });
   if (type(rows) != "array") exit(1);

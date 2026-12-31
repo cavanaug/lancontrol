@@ -12,8 +12,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 
-	"github.com/cavanaug/switchctl/internal/switches"
-	"github.com/cavanaug/switchctl/internal/transport/webmgmt"
+	"github.com/cavanaug/lancontrol/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/transport/webmgmt"
 )
 
 const (
@@ -52,11 +52,11 @@ func (d *device) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply
 			return switches.Result{}, fmt.Errorf("%w: NETGEAR identity changed before SNTP apply", switches.ErrConflict)
 		}
 	}
-	global, err := d.page(ctx, ntpGlobalPath, loginPath, nil)
+	global, err := d.page(ctx, "Read NTP", ntpGlobalPath, loginPath, nil)
 	if err != nil {
 		return switches.Result{}, err
 	}
-	servers, err := d.page(ctx, ntpServersPath, loginPath, nil)
+	servers, err := d.page(ctx, "List NTP servers", ntpServersPath, loginPath, nil)
 	if err != nil {
 		return switches.Result{}, err
 	}
@@ -115,12 +115,12 @@ func (d *device) MutateNTP(ctx context.Context, intent switches.NTPIntent, apply
 	if err := ctx.Err(); err != nil {
 		return switches.Result{}, err
 	}
-	response, err := d.page(ctx, path+"/a1", path, values)
+	response, err := d.postChange(ctx, "Apply NTP", path+"/a1", path, values)
 	if err != nil || !xuiAck(response, path) {
 		return switches.Result{}, fmt.Errorf("%w: NETGEAR did not acknowledge the SNTP change", switches.ErrApplyUncertain)
 	}
-	actualGlobal, globalErr := d.page(ctx, ntpGlobalPath, loginPath, nil)
-	actualServers, serversErr := d.page(ctx, ntpServersPath, loginPath, nil)
+	actualGlobal, globalErr := d.page(ctx, "Verify NTP", ntpGlobalPath, loginPath, nil)
+	actualServers, serversErr := d.page(ctx, "Verify NTP servers", ntpServersPath, loginPath, nil)
 	if globalErr != nil || serversErr != nil {
 		return switches.Result{}, fmt.Errorf("%w: NETGEAR SNTP readback failed", switches.ErrApplyUncertain)
 	}
@@ -163,7 +163,7 @@ func ntpUnicastForm(form *goquery.Selection, settings map[string]string) (url.Va
 }
 
 func (d *device) ntpWriteSerial(ctx context.Context) (string, error) {
-	page, err := d.page(ctx, identityPath, loginPath, nil)
+	page, err := d.page(ctx, "Verify identity", identityPath, loginPath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +240,7 @@ func ntpServerForm(form *goquery.Selection, intent switches.NTPIntent, added swi
 }
 
 func (d *device) ntpTimeSettings(ctx context.Context, global *goquery.Document) (map[string]string, error) {
-	daylight, err := d.page(ctx, ntpDaylightPath, loginPath, nil)
+	daylight, err := d.page(ctx, "Read daylight saving", ntpDaylightPath, loginPath, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func (d *device) PortCounters(ctx context.Context) ([]switches.PortCounters, error) {
@@ -226,7 +226,7 @@ func (d *device) SpanningTree(ctx context.Context) (switches.STPStatus, error) {
 		out.Ports = append(out.Ports, switches.STPPort{
 			Port: row.Port, State: row.State, Role: row.Role, PathCost: strconv.Itoa(*cost),
 			Priority: strconv.Itoa(*row.Priority), P2P: row.P2P, Edge: row.Edge,
-		})
+		}.WithTopologyKinds(out.Version))
 	}
 	for _, found := range seen[1 : p.physicalPorts+1] {
 		if !found {

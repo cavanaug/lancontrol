@@ -6,8 +6,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/cavanaug/switchctl/internal/display"
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/display"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 type portAdvisory struct {

@@ -3,13 +3,13 @@ package switchclient
 import (
 	"context"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func readService[S, T any](ctx context.Context, service S, read func(S, context.Context) (T, error)) (T, error) {
 	if any(service) == nil {
 		var zero T
-		return zero, ErrUnsupported
+		return zero, switches.MissingCapability("this read operation")
 	}
 	return read(service, ctx)
 }

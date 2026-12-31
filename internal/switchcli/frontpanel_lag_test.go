@@ -12,11 +12,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cavanaug/switchctl/internal/switches"
+	"github.com/cavanaug/lancontrol/internal/switches"
 )
 
 func TestFrontPanelLAGOneShotTPLink(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	const loginForm = `<FORM id="form0" method="POST" name="submitForm" action="%s"><input name="username"><input name="password"></FORM>`
 	const smartPortPage = `<script>var all_info = {
  state:[1,1,1,1,1,1,1,0,0,0], spd_cfg:[1,1,1,1,1,1,1,1,0,0],
@@ -126,7 +126,7 @@ func TestFrontPanelLAGOneShotTPLink(t *testing.T) {
 }
 
 func TestFrontPanelLAGOneShotTRENDnetRPC(t *testing.T) {
-	t.Setenv("SWITCHCTL_PASSWORD", "fixture-password")
+	t.Setenv("LANCONTROL_PASSWORD", "fixture-password")
 	for _, tc := range []struct {
 		name, right, wantLegend string
 	}{
@@ -148,7 +148,7 @@ func TestFrontPanelLAGOneShotTRENDnetRPC(t *testing.T) {
 			text := out.String()
 			// Ports 2 and 3 are configured; only port 2 forwards. The
 			// canonical group ID is 1, while its description row uses po1.
-			if !strings.Contains(text, " LAGG ") || strings.Count(text, "▌  1 ▐") != 2 ||
+			if !strings.Contains(text, " Visual-LAG ") || strings.Count(text, "▌  1 ▐") != 2 ||
 				!strings.Contains(text, "▌    ▐ ▌  1 ▐") || strings.Contains(text, "po1") {
 				t.Errorf("expected canonical ID in both member jacks and a blank ungrouped jack:\n%s", text)
 			}
